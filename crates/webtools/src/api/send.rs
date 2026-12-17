@@ -158,7 +158,9 @@ async fn drive(mut cmd: tokio::process::Command, body: Option<&[u8]>) -> Result<
     };
     // What it says to a person: read to the cap, and the rest drained so it never blocks. A task
     // of its own, so that stopping at the answer's cap doesn't wait for it.
-    let words = tokio::spawn(async move {
+    // In a set, so that a call that is dropped (cancelled, timed out) takes the reader with it.
+    let mut words = tokio::task::JoinSet::new();
+    words.spawn(async move {
         let mut said = Vec::new();
         let mut err = err;
         (&mut err).take(MAX_WORDS).read_to_end(&mut said).await?;
@@ -189,7 +191,7 @@ async fn drive(mut cmd: tokio::process::Command, body: Option<&[u8]>) -> Result<
     if answer.len() as u64 > MAX_ANSWER {
         // The command may be blocked on a full pipe: stop it now.
         let _ = child.kill().await;
-        words.abort();
+        words.abort_all();
         return Err(Failure::new(
             Code::Other,
             format!(
@@ -200,7 +202,10 @@ async fn drive(mut cmd: tokio::process::Command, body: Option<&[u8]>) -> Result<
         .into());
     }
     wrote?;
-    let said = words.await.ok().and_then(Result::ok).unwrap_or_default();
+    let said = (words.join_next().await)
+        .and_then(Result::ok)
+        .and_then(Result::ok)
+        .unwrap_or_default();
     let status = child.wait().await.context("waiting for ssoxy's request")?;
     Ok(Driven {
         code: status.code(),
@@ -232,35 +237,44 @@ fn reply(printed: Vec<u8>) -> Result<Reply> {
 /// The failure when `request` stopped for the user (exit 1, which is also the allow list's refusal
 /// and the extension's). The message is ssoxy's, with the host, never the command's words: a site
 /// can imitate the answer that makes it stop (ADR 0060), and what it printed would be the site's
-/// text in the agent's error. The words only pick which of three messages, by the sentences the
-/// command itself has for each (not by a word they may share): the allow list's refusal
-/// ([`ssoxy_core::allow::NOT_IN_ALLOW`], whose fix is `ssoxy allow add`), an expired session
-/// ([`ssoxy_core::expiry::EXPIRED_PREFIX`]), and anything else, which is the extension's per-site
-/// refusal, a consent or a question the user did not answer: the user acts in the browser.
+/// text in the agent's error. The words only pick which message, by the line each stop begins with
+/// (as `Failure::report` and `request` print them), so that a word in the middle of a line, which a
+/// site may have put there, picks nothing. An expired session is told first. Nothing else is
+/// known, so that stays the user acting in their browser.
 fn user_must(words: &str, host: &str) -> Failure {
-    let says = |marker: &str| words.lines().any(|l| l.contains(marker));
-    let f = if says(ssoxy_core::allow::NOT_IN_ALLOW) {
+    let lines = || words.lines().map(str::trim_start);
+    let ours = |l: &str| l.strip_prefix("ssoxy: ").unwrap_or_default().to_owned();
+    let f = if lines().any(|l| l.starts_with(ssoxy_core::expiry::EXPIRED_PREFIX)) {
+        Failure::needs_user(
+            crate::failure::Reason::SignIn,
+            format!("the user's session on {host} expired or was never there"),
+        )
+    } else if lines().any(|l| {
+        // `ssoxy: <host> is not in `allow` in <file>, ...`
+        let said = ours(l);
+        (said.split_once(' '))
+            .is_some_and(|(_, rest)| rest.starts_with(ssoxy_core::allow::NOT_IN_ALLOW))
+    }) {
         Failure::new(
             Code::SiteNotAllowed,
             format!("{host} is not in the user's allow list"),
         )
         .user(format!("allow it with `ssoxy allow add {host}`"))
-    } else if (words.lines()).any(|l| {
-        l.trim_start()
-            .starts_with(ssoxy_core::expiry::EXPIRED_PREFIX)
-    }) {
+    } else if lines().any(|l| ours(l).starts_with(crate::failure::EXTENSION_REFUSED)) {
+        Failure::new(
+            Code::SiteNotAllowed,
+            format!("the user hasn't allowed {host} in the ssoxy extension"),
+        )
+        .user(format!(
+            "click the ssoxy extension's icon in your browser and Allow {host}"
+        ))
+    } else {
         Failure::needs_user(
             crate::failure::Reason::SignIn,
-            format!("the user's session on {host} expired or was never there"),
-        )
-    } else {
-        Failure::new(
-            Code::NeedsUser,
             format!("ssoxy needs the user to act in their browser for {host}"),
         )
         .user(format!(
-            "in your browser: allow {host} in the ssoxy extension (its icon), sign in to it, or \
-             answer what it asks, then ask again"
+            "in your browser: sign in to {host} or answer what it asks, then ask again"
         ))
     };
     let mut f = f.host(host.to_owned());
@@ -391,14 +405,22 @@ mod tests {
         assert_eq!(f.code, Code::Other);
     }
 
+    /// What `ssoxy request` prints to stderr for `error`: `exit_as` does it with `Failure::report`.
+    fn stderr_of(error: anyhow::Error) -> String {
+        format!("ssoxy: {}\n", Failure::report(&error).text)
+    }
+
     #[test]
     fn each_refusal_of_request_gets_its_own_remedy() {
-        let allow_list = ssoxy_core::allow::NotAllowed {
-            host: "a.test".into(),
-            file: "C:/c.jsonc".into(),
-        }
-        .to_string();
-        let f = user_must(&format!("ssoxy: {allow_list}"), "a.test");
+        // What the command really prints, made by what makes it, not typed again here.
+        let allow_list = stderr_of(
+            ssoxy_core::allow::NotAllowed {
+                host: "a.test".into(),
+                file: "C:/c.jsonc".into(),
+            }
+            .into(),
+        );
+        let f = user_must(&allow_list, "a.test");
         assert_eq!(f.code, Code::SiteNotAllowed);
         assert!(
             f.user
@@ -406,17 +428,44 @@ mod tests {
                 .unwrap()
                 .contains("ssoxy allow add a.test")
         );
-        // The extension's refusal says "allow" too, and its fix is not `ssoxy allow add`.
-        let ext = "ssoxy: click the ssoxy icon in your browser and Allow a.test (it is not allowed \
-                   in the extension yet)";
-        let f = user_must(ext, "a.test");
+        // The extension's own words, for a site the user hasn't allowed (`background.js`): its fix
+        // is a click in the browser, not `ssoxy allow add`.
+        let real = "the ssoxy extension is not allowed to read cookies for a.test. Click the ssoxy \
+                    extension icon and click \"Allow a.test\" under \"Requested by ssoxy\", or open \
+                    https://a.test in the browser, click the icon and click \"Allow a.test\".";
+        let ext = stderr_of(ssoxy_extension::NotAllowed(real.into()).into());
+        let f = user_must(&ext, "a.test");
+        assert_eq!(f.code, Code::SiteNotAllowed);
+        let said = f.user.as_deref().unwrap();
+        assert!(
+            said.contains("extension") && !said.contains("ssoxy allow add"),
+            "{said}"
+        );
+        // An expired session: the line `request` prints, as the proxy words it.
+        let expired =
+            "ssoxy: the session for https://a.test expired; sign in at https://a.test/login\n";
+        let f = user_must(expired, "a.test");
         assert_eq!(f.code, Code::NeedsUser);
-        assert!(!f.user.as_deref().unwrap().contains("ssoxy allow add"));
-        assert!(f.user.as_deref().unwrap().contains("extension"));
-        // An expired session is told by the line `request` prints for it.
-        let expired = format!("{}a.test expired", ssoxy_core::expiry::EXPIRED_PREFIX);
-        let f = user_must(&expired, "a.test");
         assert_eq!(f.reason, Some(crate::failure::Reason::SignIn));
+        // Anything else is the user acting, with a reason, and no remedy ssoxy can't vouch for.
+        let f = user_must("ssoxy: something else\n", "a.test");
+        assert_eq!(f.code, Code::NeedsUser);
+        assert!(f.reason.is_some());
+    }
+
+    #[test]
+    fn a_word_in_the_middle_of_a_line_picks_no_remedy() {
+        // A site's text can end up in what the command printed: only a line that begins as one of
+        // ssoxy's own stops counts, and the expired one wins over the others.
+        let said = "the site said: a.test is not in `allow` in x\n\
+                    the ssoxy extension is not allowed, the user hasn't allowed the site\n";
+        let f = user_must(said, "a.test");
+        assert_eq!(f.code, Code::NeedsUser);
+        let both = format!(
+            "ssoxy: a.test {} x, so ...\nssoxy: the session for a.test expired\n",
+            ssoxy_core::allow::NOT_IN_ALLOW
+        );
+        assert_eq!(user_must(&both, "a.test").code, Code::NeedsUser);
     }
 
     /// The command that the tests of [`drive`] start: this test binary, which runs the test below

@@ -3,6 +3,7 @@
 //! param could change) fails when the catalog loads, or in `ssoxy web catalog add`.
 use super::body::{self, Given};
 use crate::actions::recipe::line;
+use crate::sites::{Site, hidden, shown};
 use anyhow::{Result, bail, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -302,6 +303,18 @@ pub fn placeholders(text: &str) -> Vec<&str> {
     out
 }
 
+/// `text` holds no control or invisible character: a terminal would act on it or hide it, and
+/// what a file writes in an address is shown to the person who adds it.
+fn plain(what: &str, text: &str) -> Result<()> {
+    ensure!(
+        !text.chars().any(hidden),
+        "{what} holds a control or invisible character (a line break, an escape, a bidirectional \
+         override): {}",
+        shown(text)
+    );
+    Ok(())
+}
+
 /// Whether `each`, a `fill`'s element, holds the string `{item}` somewhere.
 fn has_item(each: &Value) -> bool {
     match each {
@@ -399,51 +412,73 @@ impl Tool {
     /// What a person adding the file needs to see of this tool before they do, as lines: the
     /// request as written (the address with its `{name}`s, so what is the agent's choice shows),
     /// what the agent chooses and where it goes, which of the person's settings go to which host,
-    /// and the words that the agent is told about the tool. `entry` is the entry's id, `settings`
-    /// its settings.
-    pub fn disclosure(
-        &self,
-        entry: &str,
-        name: &str,
-        settings: &BTreeMap<String, Setting>,
-    ) -> String {
+    /// and every word the agent is told about the tool and its entry. What a file wrote is shown
+    /// with its control and invisible characters escaped: the person decides on this text, and a
+    /// file must not be able to erase or forge a line of it.
+    pub fn disclosure(&self, site: &Site, name: &str) -> String {
         let r = &self.request;
         let signed = (r.sapisid_origin.as_deref())
-            .map(|o| format!(", signed as {o}"))
+            .map(|o| format!(", signed as {}", shown(o)))
             .unwrap_or_default();
         let mut out = format!(
             "{}: {} {}{signed}",
-            Tool::mcp_name(entry, name),
+            Tool::mcp_name(&site.id, name),
             r.method(),
-            r.url
+            shown(&r.url)
         );
-        let mut chosen = Vec::new();
-        for p in self.params.keys() {
-            let mut places = Vec::new();
-            if placeholders(&r.url).contains(&p.as_str()) {
-                places.push("address".to_owned());
-            }
-            for (h, v) in &r.headers {
-                if placeholders(v).contains(&p.as_str()) {
-                    places.push(format!("header {h}"));
+        let chosen: Vec<String> = (self.params.iter())
+            .map(|(p, param)| {
+                let mut places = Vec::new();
+                if placeholders(&r.url).contains(&p.as_str()) {
+                    places.push("address".to_owned());
                 }
-            }
-            if r.fill.iter().any(|f| f.param == *p) {
-                places.push("body".to_owned());
-            }
-            chosen.push(format!("{p} ({})", places.join(", ")));
-        }
+                for (h, v) in &r.headers {
+                    if placeholders(v).contains(&p.as_str()) {
+                        places.push(format!("header {h}"));
+                    }
+                }
+                if r.fill.iter().any(|f| f.param == *p) {
+                    places.push("body".to_owned());
+                }
+                format!("{p} ({}) \"{}\"", places.join(", "), shown(&param.title))
+            })
+            .collect();
         if !chosen.is_empty() {
-            out += &format!("\n      the agent chooses: {}", chosen.join(", "));
+            out += &format!("\n      the agent chooses: {}", chosen.join("; "));
         }
-        let sent = self.needs(settings);
+        let sent = self.needs(&site.settings);
         if !sent.is_empty() {
             let host = self.host().unwrap_or_else(|| "?".to_owned());
-            out += &format!("\n      sends your setting {} to {host}", sent.join(", "));
+            let said: Vec<String> = (sent.iter())
+                .map(|n| match site.settings.get(n) {
+                    Some(s) => format!(
+                        "{n} (unset, the agent is told: \"{}: {}\")",
+                        shown(&s.title),
+                        shown(&s.about)
+                    ),
+                    None => n.clone(),
+                })
+                .collect();
+            out += &format!(
+                "\n      sends your setting {} to {}",
+                said.join(", "),
+                shown(&host)
+            );
         }
-        out += &format!("\n      tells the agent: {}", self.title);
-        if let Some(about) = &self.about {
-            out += &format!(" {about}");
+        out += &format!(
+            "\n      tells the agent: {} {}(of {}, an unofficial use of its web app API)",
+            shown(&self.title),
+            self.about
+                .as_deref()
+                .map_or(String::new(), |a| format!("{} ", shown(a))),
+            shown(&site.name)
+        );
+        if let Some(o) = &site.official {
+            out += &format!(
+                "\n      and of an official route: {} ({})",
+                shown(&o.note),
+                shown(&o.url)
+            );
         }
         out
     }
@@ -476,6 +511,9 @@ impl Request {
         params: &BTreeMap<String, Param>,
         settings: &BTreeMap<String, Setting>,
     ) -> Result<()> {
+        // What is shown to the person adding the file, and put in a request: `Url::parse` drops a
+        // tab or a line break and escapes the other controls, so it would let these through.
+        plain("`url`", &self.url)?;
         // The address, with each placeholder as a plain word, must be a web address.
         let names = placeholders(&self.url);
         for n in names
@@ -537,12 +575,10 @@ impl Request {
                 !REFUSED.contains(&name.to_ascii_lowercase().as_str()),
                 "header `{name}`: ssoxy sets that one, the session is the credential"
             );
-            ensure!(
-                !value.chars().any(char::is_control),
-                "header `{name}` holds a control character"
-            );
+            plain(&format!("header `{name}`"), value)?;
         }
         if let Some(origin) = &self.sapisid_origin {
+            plain("`sapisid_origin`", origin)?;
             let o = Url::parse(origin).ok();
             ensure!(
                 o.as_ref().is_some_and(|o| o.scheme() == "https"
@@ -731,6 +767,7 @@ impl Official {
     /// Checks the words and the address.
     pub fn validate(&self) -> Result<()> {
         line("`official.note`", &self.note, ABOUT_MAX)?;
+        plain("`official.url`", &self.url)?;
         let url = Url::parse(&self.url).ok();
         ensure!(
             url.is_some_and(|u| u.scheme() == "https" && u.host().is_some()),

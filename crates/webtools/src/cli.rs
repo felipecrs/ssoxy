@@ -1633,9 +1633,7 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
             );
         }
         let tools: Vec<String> = (sites.iter())
-            .flat_map(|s| {
-                (s.tools.iter()).map(move |(name, t)| t.disclosure(&s.id, name, &s.settings))
-            })
+            .flat_map(|s| (s.tools.iter()).map(move |(name, t)| t.disclosure(s, name)))
             .collect();
         if !tools.is_empty() {
             eprintln!(

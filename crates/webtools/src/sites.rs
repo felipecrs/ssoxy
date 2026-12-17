@@ -991,7 +991,7 @@ pub(crate) fn hidden(c: char) -> bool {
 const NAME_MAX: usize = 64;
 
 /// `text` with every [`hidden`] character written as its `\u{…}` escape.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     text.chars()
         .map(|c| match hidden(c) {
             true => c.escape_unicode().to_string(),

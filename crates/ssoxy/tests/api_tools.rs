@@ -132,13 +132,16 @@ fn endless(at_once: usize, promised: usize) -> (u16, Watch) {
                     ok = out.write_all(&chunk[..n]).is_ok();
                     sent += n;
                 }
-                // Then it trickles, so that a reader that is still there keeps it going.
-                while ok && sent < promised && sent < at_once + 3000 {
+                // Then it trickles for minutes, so that a reader that is still there keeps it
+                // going: `gone` is only ever set by a write that fails.
+                while ok && sent < promised && sent < at_once + 15_000 {
                     std::thread::sleep(Duration::from_millis(20));
                     ok = out.write_all(b"1").is_ok();
                     sent += 1;
                 }
-                watch.gone.store(true, Ordering::SeqCst);
+                if !ok {
+                    watch.gone.store(true, Ordering::SeqCst);
+                }
             });
         }
     });
@@ -167,19 +170,25 @@ fn silent() -> (u16, Watch) {
                     .unwrap();
                 let mut one = [0u8; 1];
                 let mut stream = stream;
-                for _ in 0..600 {
+                // Five minutes at most; `gone` is only set by the other side closing.
+                for _ in 0..3000 {
                     match stream.read(&mut one) {
-                        Ok(0) => break,
+                        Ok(0) => {
+                            watch.gone.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        Ok(_) => {}
                         Err(e)
                             if matches!(
                                 e.kind(),
                                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                             ) => {}
-                        Ok(_) => {}
-                        Err(_) => break,
+                        Err(_) => {
+                            watch.gone.store(true, Ordering::SeqCst);
+                            break;
+                        }
                     }
                 }
-                watch.gone.store(true, Ordering::SeqCst);
             });
         }
     });
@@ -491,13 +500,14 @@ fn an_answer_over_the_cap_ends_the_call_with_that_error_and_stops_the_command() 
         .as_str()
         .unwrap();
     assert!(said.contains("16 MiB"), "{got}");
+    // Far under the 330 s a call may take: it was cut at the cap, not at the end of the answer.
     assert!(
-        started.elapsed() < Duration::from_secs(60),
+        started.elapsed() < Duration::from_secs(120),
         "it took {:?}",
         started.elapsed()
     );
     assert!(
-        Watch::wait(&watch.gone, 30),
+        Watch::wait(&watch.gone, 60),
         "the command is still reading the answer"
     );
 }
@@ -515,7 +525,7 @@ fn a_call_the_host_cancels_stops_its_command() {
     assert!(!watch.gone.load(Ordering::SeqCst));
     mcp.cancel(id);
     assert!(
-        Watch::wait(&watch.gone, 30),
+        Watch::wait(&watch.gone, 60),
         "the command is still waiting for the answer of a call nobody wants"
     );
 }

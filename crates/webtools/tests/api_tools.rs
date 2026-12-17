@@ -794,20 +794,26 @@ fn the_google_home_tools_fit_the_result_budget_with_room() {
 }
 
 #[test]
-fn a_result_past_the_budget_is_cut_and_says_so() {
+fn a_result_past_the_budget_is_cut_between_items_and_says_so() {
     let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
         "title": "t", "request": {"url": "https://a.test/"},
         "result": {"each": "/items", "max": 200, "fields": {
             "a": "/a", "list": {"each": "/l", "fields": {"v": "/v"}}}}
     }))
     .unwrap();
-    let long = "x".repeat(200);
+    let long = "x\"y".repeat(60);
     let items: Vec<Value> = (0..200)
-        .map(|_| json!({"a": long, "l": (0..50).map(|_| json!({"v": long})).collect::<Vec<_>>()}))
+        .map(|_| json!({"a": long, "l": (0..30).map(|_| json!({"v": long})).collect::<Vec<_>>()}))
         .collect();
     let got = map::result(&tool, &json!({"items": items})).unwrap();
-    let size = got.to_string().len();
-    assert!(size <= map::RESULT_BYTES + 1024, "{size} bytes");
+    // Exact: the items as they are written fit, and no item is half of one.
+    let kept = got["items"].as_array().unwrap();
+    let written = serde_json::to_string(&got["items"]).unwrap().len();
+    assert!(written <= map::RESULT_BYTES, "{written} bytes");
+    assert!(!kept.is_empty() && kept.len() < 200, "{} kept", kept.len());
+    assert!(kept.iter().all(|i| i == &kept[0]), "an item was cut in two");
+    // One more item would not have fit.
+    assert!(written + serde_json::to_string(&kept[0]).unwrap().len() + 1 > map::RESULT_BYTES);
     assert_eq!(got["more"], true, "{got}");
     assert_eq!(got["items_total"], 200);
     assert!(
@@ -860,7 +866,8 @@ fn an_only_that_meets_a_value_that_is_not_a_string_leaves_that_element_out() {
 #[test]
 fn what_a_person_sees_before_adding_a_file_names_the_address_the_choices_and_the_setting() {
     let text = json!({"entries": [{"id": "x", "name": "X",
-        "settings": {"key": {"title": "k", "about": "a"}},
+        "official": {"note": "A paid plan", "url": "https://example.test/pricing"},
+        "settings": {"key": {"title": "k", "about": "Where to find it."}},
         "tools": {"get": {
             "title": "Get a thing", "about": "Say which one.",
             "params": {"op": {"title": "o"}, "ids": {"title": "i", "type": "list"}},
@@ -871,13 +878,84 @@ fn what_a_person_sees_before_adding_a_file_names_the_address_the_choices_and_the
     .to_string();
     let sites = Sites::parse(&text).unwrap();
     let site = sites.iter().next().unwrap();
-    let said = site.tools["get"].disclosure(&site.id, "get", &site.settings);
+    let said = site.tools["get"].disclosure(site, "get");
     for part in [
         "x_get: POST https://api.example.test/v1/{op}, signed as https://example.test",
-        "the agent chooses: ids (body), op (address)",
-        "sends your setting key to api.example.test",
-        "tells the agent: Get a thing Say which one.",
+        "the agent chooses: ids (body) \"i\"; op (address) \"o\"",
+        "sends your setting key (unset, the agent is told: \"k: Where to find it.\") to api.example.test",
+        "tells the agent: Get a thing Say which one. (of X, an unofficial use of its web app API)",
+        "an official route: A paid plan (https://example.test/pricing)",
     ] {
         assert!(said.contains(part), "wanted {part:?} in\n{said}");
     }
+    assert!(
+        !said.chars().any(|c| c.is_control() && c != '\n'),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn an_address_that_can_write_over_the_screen_is_refused_and_never_shown_raw() {
+    let load = |tool: Value| Sites::parse(&entry(&tool)).map(|_| ());
+    let with_url = |url: &str| {
+        json!({"title": "t", "request": {"url": url},
+            "result": {"fields": {"n": "/n"}}})
+    };
+    // Escape sequences that move the cursor and erase lines, a line break that starts a forged
+    // line, a bidirectional override, and the tab that `Url::parse` drops without a word: none is
+    // an address a person can be shown or a request can hold.
+    for hostile in [
+        "https://a.test/\u{1b}[1A\u{1b}[2Kforged",
+        "https://a.test/ok\nforged: line",
+        "https://a.test/\u{202e}gnp.exe",
+        "https://a.test/a\tb",
+    ] {
+        let e = format!("{:#}", load(with_url(hostile)).unwrap_err());
+        assert!(e.contains("control or invisible"), "{hostile:?}: {e}");
+        // The refusal itself shows the address with the characters spelt out.
+        assert!(!e.chars().any(|c| c.is_control()), "{e:?}");
+    }
+    // The same for a header's value, the origin it signs as, and the official address.
+    let mut tool = with_url("https://a.test/");
+    tool["request"]["headers"] = json!({"X-A": "v\u{1b}[2K"});
+    assert!(format!("{:#}", load(tool).unwrap_err()).contains("control or invisible"));
+    let mut tool = with_url("https://a.test/");
+    tool["request"]["sapisid_origin"] = json!("https://a.test\t");
+    assert!(format!("{:#}", load(tool).unwrap_err()).contains("control or invisible"));
+    let official = json!({"entries": [{"id": "x", "name": "X",
+        "official": {"note": "n", "url": "https://a.test/\u{1b}[2K"},
+        "tools": {"t": with_url("https://a.test/")}}]})
+    .to_string();
+    assert!(format!("{:#}", Sites::parse(&official).unwrap_err()).contains("control or invisible"));
+}
+
+#[test]
+fn the_disclosure_escapes_whatever_a_file_wrote_even_if_it_got_past_loading() {
+    // A site that never went through the checks of loading: every word the disclosure prints from
+    // the file is written with its control and invisible characters spelt out.
+    let evil = "\u{1b}[2K\u{202e}\nforged";
+    let site: ssoxy_webtools::sites::Site = serde_json::from_value(json!({
+        "id": "x", "name": format!("X{evil}"),
+        "official": {"note": evil, "url": format!("https://a.test/{evil}")},
+        "settings": {"key": {"title": evil, "about": evil}},
+        "tools": {"t": {
+            "title": evil, "about": evil,
+            "params": {"p": {"title": evil}},
+            "request": {"url": format!("https://a.test/{{p}}{evil}"),
+                "headers": {"X-A": "{key}"}, "sapisid_origin": format!("https://a.test{evil}")},
+            "result": {"fields": {"n": "/n"}}}}
+    }))
+    .unwrap();
+    let said = site.tools["t"].disclosure(&site, "t");
+    assert_eq!(
+        said.lines().count(),
+        5,
+        "a file can't add a line of its own:\n{said}"
+    );
+    assert!(
+        !said.chars().any(|c| c.is_control() && c != '\n'),
+        "{said:?}"
+    );
+    assert!(!said.contains('\u{202e}'), "{said:?}");
+    assert!(said.contains("\\u{1b}"), "{said}");
 }

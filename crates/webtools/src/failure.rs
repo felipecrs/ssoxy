@@ -216,6 +216,11 @@ impl Failure {
     }
 }
 
+/// What a failure says first when the extension refused a site: `ssoxy web mcp` reads it back from
+/// a `ssoxy request` it ran, to tell this stop from the allow list's.
+pub(crate) const EXTENSION_REFUSED: &str =
+    "the user hasn't allowed the site in the ssoxy extension";
+
 /// `cause` as a failure when it is a refusal of a site the user hasn't allowed: by ssoxy's own
 /// `allow` list or by the extension (ADR 0040). It is `site_not_allowed`, which is the user's to
 /// fix, so a command exits 1 for it, as for a sign-in.
@@ -223,7 +228,8 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     if let Some(n) = cause.downcast_ref::<ssoxy_core::allow::NotAllowed>() {
         let host = &n.host;
         let message = format!(
-            "{host} is not in `allow` in {}, so ssoxy won't use your session there",
+            "{host} {} {}, so ssoxy won't use your session there",
+            ssoxy_core::allow::NOT_IN_ALLOW,
             n.file.display()
         );
         return Some(
@@ -237,12 +243,9 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     }
     let n = cause.downcast_ref::<ssoxy_extension::NotAllowed>()?;
     Some(
-        Failure::new(
-            Code::SiteNotAllowed,
-            "the user hasn't allowed the site in the ssoxy extension",
-        )
-        .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
-        .user(n.0.clone()),
+        Failure::new(Code::SiteNotAllowed, EXTENSION_REFUSED)
+            .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
+            .user(n.0.clone()),
     )
 }
 

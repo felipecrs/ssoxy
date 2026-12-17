@@ -124,8 +124,8 @@ Telling a host that a tool from a user's file only reads would be that author's 
 ssoxy's, and would defeat the confirmation of ADR 0019. So the hints are set (read only, not
 destructive, idempotent) for an entry that ships with ssoxy and was reviewed, and left out for one that
 comes from a user's file: the MCP default is the cautious one (it may change things). A user's file in
-place of a built-in entry is a user's file. `ssoxy web catalog add` prints each tool's method, host and
-path (and the origin it signs as) before the file is saved, and says that `read` is the author's word.
+place of a built-in entry is a user's file. `ssoxy web catalog add` prints each tool (its method, address, what the agent chooses, what it
+sends, and what the agent is told) before the file is saved, and says that `read` is the author's word.
 
 **Logs.** `ssoxy web mcp` writes its usual `tool` line (the tool's name, the MCP client, the outcome and
 the time). Nothing of the params, the URL, the settings or the answer is logged (ADR 0044): a test
@@ -163,7 +163,8 @@ Nothing here ran against a real Google Home session: the live check is the owner
   key header and the body arrive, and ssoxy's own token does not.
 - The load-time checks: a placeholder in a host, a `GET` with a body, a header `Cookie`, a pointer that
   isn't one, a `fill` that finds nothing in the template, a tool name over 52 characters, `write`, a param
-  that goes nowhere, an `each` without `{item}`, a misspelt key inside a field.
+  that goes nowhere, an `each` without `{item}`, a misspelt key inside a field, an address with an escape
+  sequence, a line break or a bidirectional override in it.
 
 The recipe was run by hand through `ssoxy request` on 2026-12-16 ([#339](https://github.com/felipecrs/ssoxy/issues/339)):
 `GetHomeGraph` answered 200 with homes, rooms and devices, and `GetTraits` answered 200 for seven devices.
@@ -210,12 +211,13 @@ Found in the reviews of the first version, and settled after it:
 
 - **Calls and results are bounded.** At most four calls are in flight at once (`CALLS_AT_ONCE`); the
   others wait their turn, and a call cancelled while it waits gives nothing up. Each call is a process
-  and holds up to 16 MiB of answer, and a `Value` several times that. A result is cut at 64 KiB of
-  names and values (`RESULT_BYTES`), `more` is true and a warning says so. The numbers come from
-  what Google Home needs: 200 devices listed (the most `list_devices` keeps) come to about 35 KiB and the
-  state of 20 devices (the most `get_device_state` takes) with every trait the entry keeps, about
-  15 KiB, so 64 KiB is nearly twice the first, and a test builds both. It is also what an agent's context can
-  take with room left. A body is bounded as well: the template, plus for each `fill` a value of the
+  and holds up to 16 MiB of answer, and a `Value` several times that. A result is cut at 64 KiB
+  (`RESULT_BYTES`): each item is written as JSON, and the first that would take the items past the
+  cap, and every one after it, is left out, so `more` is true, a warning says so, and no item is half
+  of one. The numbers come from what Google Home needs: 200 devices listed (the most `list_devices`
+  keeps) come to about 35 KiB and the state of 20 devices (the most `get_device_state` takes) with every
+  trait the entry keeps, about 15 KiB, so 64 KiB is nearly twice the first, and a test builds both. It
+  is also what an agent's context can take with room left. A body is bounded as well: the template, plus for each `fill` a value of the
   most characters for each of the most items (`each` copies included), at most 64 KiB, checked when
   the file loads.
 - **`Field` is read by hand.** As an untagged enum its unknown keys are invisible to the check that
@@ -226,13 +228,25 @@ Found in the reviews of the first version, and settled after it:
   written, and the body is written concurrently: a command that fills stderr before it reads, or stops
   without reading (a broken pipe, with its reason on stderr), no longer leaves the call waiting on a
   pipe nobody empties.
-- **A stop for the user is told by the command's own sentences**, not by a word they share. `request`
-  exits 1 for the allow list's refusal, an expired session and the extension's per-site refusal, so
-  the exit code can't tell them apart. The allow list's refusal contains `is not in `allow` in` (a
-  constant of `ssoxy-core`, `ssoxy allow add` is its fix), an expired session starts with
-  `ssoxy: the session for ` (a constant of `expiry`, sign in), and the rest, the extension's, is
-  told as the user acting in the browser, since its words are the extension's and can't be told from a
-  question the user left unanswered.
+- **A stop for the user is told by the line the command begins it with**, not by a word in it.
+  `request` exits 1 for the allow list's refusal, an expired session and the extension's per-site
+  refusal, so the exit code can't tell them apart. Each is a line `exit_as` prints as `ssoxy: <text>`,
+  and the text is made by `Failure::report`, so the markers are constants that the writer and the
+  reader share: an expired session starts with `ssoxy: the session for ` (`expiry::EXPIRED_PREFIX`,
+  sign in, read first), the allow list's with `ssoxy: <host> is not in `allow` in`
+  (`allow::NOT_IN_ALLOW`, whose fix is `ssoxy allow add`) and the extension's with `ssoxy: the user
+  hasn't allowed the site in the ssoxy extension` (`failure::EXTENSION_REFUSED`, a click in the
+  browser). The last two are `site_not_allowed`, as everywhere else in ssoxy. A word in the middle of
+  a line, which a site may have put there, picks nothing; what is left is `needs_user` with the
+  reason `sign_in` (`consent` is a site's cookie banner, which this isn't).
+- **What the person who adds a file reads is safe to read.** `catalog add` shows the address as
+  written, the params with their titles, the settings sent with the words the agent is told if one
+  is missing, the tool's title and description, the entry's name and the official route. An address
+  (`url`), a header value, `sapisid_origin` and `official.url` are refused when the file loads if they
+  hold a control or invisible character: `Url::parse` drops a tab or a line break and escapes the
+  other controls without a word, so the check on the parsed address would not see them. Whatever the
+  disclosure prints from the file is also written with those characters spelt out, so a file that got
+  past loading still can't erase or forge a line of what the person decides on.
 - **The name limit** is 52 for `<entry id>_<tool>`: hosts refuse a tool name over 64, and the one they
   build is `mcp__<server>__<name>`, 12 characters for a server called `ssoxy`. A server with a longer
   name takes more of the 52.
@@ -247,5 +261,6 @@ Found in the reviews of the first version, and settled after it:
 ## Deferred
 
 Found in review and left for later: no progress report for a long call; a 404 is `http_status` with
-no more said; helpers that `actions/recipe.rs` and this module share are written twice
-(`body::plain`, `body::fill`, the refused headers).
+no more said; the error of a bad field doesn't name the tool and the field it is in; the wait for one
+of the four places is outside the call's five minutes; helpers that `actions/recipe.rs` and this
+module share are written twice (`body::plain`, `body::fill`, the refused headers).

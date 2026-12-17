@@ -55,10 +55,12 @@ ssoxy tells your MCP host that its tools only read. A tool from a file you added
 such hint, and your host treats it like any tool that may change things, and may ask before a call.
 `ssoxy web catalog add` lists each tool before it saves the file: its method and address as the file
 writes it (a `{name}` in it is the agent's choice or one of your settings), what the agent chooses and
-where it goes, which of your settings it sends to which host, and the words the agent is told about it.
-Read them.
+where it goes, which of your settings it sends to which host, and every word the agent is told about it
+and its entry (titles, descriptions, the official route). What a file wrote is shown with its control and
+invisible characters spelt out, and an address, a header value or an official address that holds one is
+refused when the file loads. Read them.
 
-At most four calls run at once, and a result is cut at 64 KiB (`more` and a warning say so), so an
+At most four calls run at once, and a result is cut between items at 64 KiB (`more` and a warning say so), so an
 agent can't ask for a stream of them or for the whole answer of a big account.
 
 ## Write one
