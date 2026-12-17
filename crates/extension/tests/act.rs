@@ -208,11 +208,20 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
     }
     // A host that doesn't exist, so the browser starts none, not even one the user registered.
     let background = std::fs::read_to_string(extension.join("background.js")).unwrap();
-    std::fs::write(
-        extension.join("background.js"),
-        background.replace(HOST_NAME, "io.example.none"),
-    )
-    .unwrap();
+    let background = background.replace(HOST_NAME, "io.example.none");
+    // How long the extension lets one script in a tab run (`RUN_MS`, 10 s) is sized for a user's
+    // browser, where a script that long means a frozen tab. A hosted macOS runner under load answers
+    // later: `a_click_lands_in_a_frame_from_another_site` lost the 10 s to one script twice, in its
+    // `aim` and in its `click`, with the same frame answering before and after. The click's script
+    // had run (the frame read `Placed` afterwards), so only its answer was late. One scenario took
+    // 24.8 s (#319, #213). The tests give a script the minute that `until` and the popup tests wait
+    // for a page. What they assert is unchanged.
+    let sized = background.replace("const RUN_MS = 10000;", "const RUN_MS = 60000;");
+    assert_ne!(
+        sized, background,
+        "background.js has no `const RUN_MS = 10000;`"
+    );
+    std::fs::write(extension.join("background.js"), sized).unwrap();
     // The user allowed 127.0.0.1 and b.test in the popup; an unpacked extension gets the host
     // permissions its manifest requires without a prompt.
     let manifest = std::fs::read_to_string(extension.join("manifest.json")).unwrap();
@@ -660,21 +669,29 @@ async fn a_click_lands_in_a_frame_from_another_site() {
         .run(
             r##"
   const out = {};
-  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1", "b.test"] });
-  await act({ op: "goto", run, tab, url: "BASE/frame", challenge: "" });
-  const { frame } = await act({ op: "frame", run, tab, css: "#f" });
+  // How long each step took, so that a step that runs out says how long the others took.
+  const ms = (out.ms = []);
+  const step = async (a) => {
+    const t = Date.now();
+    const r = await act(a);
+    ms.push(`${a.op} ${Date.now() - t}`);
+    return r;
+  };
+  const { run, tab } = await step({ op: "open", scope: ["127.0.0.1", "b.test"] });
+  await step({ op: "goto", run, tab, url: "BASE/frame", challenge: "" });
+  const { frame } = await step({ op: "frame", run, tab, css: "#f" });
   out.frame = typeof frame;
-  out.notFrame = await act({ op: "frame", run, tab, css: "main" });
-  const read = await act({ op: "read", run, tab, frame, challenge: "" });
+  out.notFrame = await step({ op: "frame", run, tab, css: "main" });
+  const read = await step({ op: "read", run, tab, frame, challenge: "" });
   out.read = [read.page.url, read.page.html.includes("Place"), read.page.top.html.includes("outer")];
   const target = { origins: ["BASE", "BTEST"], css: "#c", text: null };
   const at = { run, tab, frame, frame_css: "#f", target };
-  out.aim = await act({ op: "aim", ...at });
-  out.click = await act({ op: "click", ...at, text: "Place", leaves: false });
-  out.placed = (await act({ op: "read", run, tab, frame, challenge: "" })).page.html.includes("Placed");
-  await act({ op: "goto", run, tab, url: "BASE/frameout", challenge: "" });
-  out.notAllowed = await act({ op: "frame", run, tab, css: "#f" });
-  await act({ op: "close", run });
+  out.aim = await step({ op: "aim", ...at });
+  out.click = await step({ op: "click", ...at, text: "Place", leaves: false });
+  out.placed = (await step({ op: "read", run, tab, frame, challenge: "" })).page.html.includes("Placed");
+  await step({ op: "goto", run, tab, url: "BASE/frameout", challenge: "" });
+  out.notAllowed = await step({ op: "frame", run, tab, css: "#f" });
+  await step({ op: "close", run });
   return out;
 "##,
         )

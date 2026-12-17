@@ -177,6 +177,8 @@ struct H2 {
     window_update: u32,
     /// The request's header names in the order they were sent, pseudo-headers first.
     headers: Vec<String>,
+    /// The value of its `cache-control` header, empty when it sent none.
+    cache_control: String,
     user_agent: String,
     sec_ch_ua: String,
     accept_language: String,
@@ -200,6 +202,9 @@ struct Lab {
     /// SHA-256 of its public key, as Chrome's `--ignore-certificate-errors-spki-list` takes it.
     spki: String,
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// How each connection ended, for a test that fails to say what the client did (a handshake
+    /// that failed, a client that closed before it asked).
+    ends: Arc<Mutex<Vec<String>>>,
 }
 
 async fn lab() -> Lab {
@@ -225,12 +230,17 @@ async fn lab() -> Lab {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
-    let record = seen.clone();
+    let (record, ends) = (seen.clone(), Arc::<Mutex<Vec<String>>>::default());
+    let ended = ends.clone();
     tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
-            let (acceptor, record) = (acceptor.clone(), record.clone());
+            let (acceptor, record, ended) = (acceptor.clone(), record.clone(), ended.clone());
             tokio::spawn(async move {
-                let _ = answer(tcp, acceptor, record).await;
+                let end = match answer(tcp, acceptor, record).await {
+                    Ok(()) => "ok".to_owned(),
+                    Err(e) => e.to_string(),
+                };
+                lock(&ended).push(end);
             });
         }
     });
@@ -239,6 +249,7 @@ async fn lab() -> Lab {
         cert: der.as_ref().to_vec(),
         spki,
         seen,
+        ends,
     }
 }
 
@@ -321,6 +332,7 @@ async fn answer(
                         "sec-ch-ua" => seen.h2.sec_ch_ua = value,
                         "accept-language" => seen.h2.accept_language = value,
                         "accept-encoding" => seen.h2.accept_encoding = value,
+                        "cache-control" => seen.h2.cache_control = value,
                         _ => {}
                     }
                     seen.h2.headers.push(name);
@@ -498,6 +510,50 @@ async fn a_language_set_changes_the_value_and_not_the_order_of_the_headers() {
     assert_eq!(with.hello.ja4, without.hello.ja4);
 }
 
+/// A request's header names, without the `cache-control: max-age=0` of a reload, and whether it
+/// had one. Now and then the first request the lab sees from Chrome is a reload of the page, as
+/// if the first load had failed before the lab saw it (#308: twice on Linux CI, each time that
+/// header and no other difference). Chromium adds it in `HttpNetworkTransaction::BuildRequestHeaders`
+/// (net/http/http_network_transaction.cc) for `LOAD_VALIDATE_CACHE`, which the browser sets for a
+/// reload and a POST, not for the first load of a page, and before the request's own headers, so
+/// it comes first after the pseudo-headers. The quiet client asks as a first load does, so that
+/// header, there and with that value, is left out of Chrome's order. Anything else still differs:
+/// another value (`no-cache`, with `pragma`, is a hard reload), or the header anywhere else.
+fn without_reload(headers: &[String], cache_control: &str) -> (Vec<String>, bool) {
+    let mut headers = headers.to_vec();
+    let first = headers.iter().position(|h| !h.starts_with(':'));
+    match first {
+        Some(at) if headers[at] == "cache-control" && cache_control == "max-age=0" => {
+            headers.remove(at);
+            (headers, true)
+        }
+        _ => (headers, false),
+    }
+}
+
+/// What #308 saw (the quiet client's headers plus `cache-control` right after the pseudo-headers) is
+/// what `without_reload` takes out, and nothing else.
+#[test]
+fn a_reload_is_the_one_difference_a_chrome_request_may_have() {
+    let names = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+    let quiet = ":method :authority :scheme :path sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform upgrade-insecure-requests user-agent accept sec-fetch-site sec-fetch-mode sec-fetch-user sec-fetch-dest accept-encoding accept-language priority";
+    let reload = quiet.replace(":path ", ":path cache-control ");
+    let (kept, reloaded) = without_reload(&names(&reload), "max-age=0");
+    assert_eq!((kept.join(" "), reloaded), (quiet.to_owned(), true));
+    // A first load has none, so nothing goes.
+    assert_eq!(without_reload(&names(quiet), ""), (names(quiet), false));
+    // Another value, or one that is not the first after the pseudo-headers, is a difference.
+    assert_eq!(
+        without_reload(&names(&reload), "no-cache"),
+        (names(&reload), false)
+    );
+    let later = quiet.replace("priority", "cache-control priority");
+    assert_eq!(
+        without_reload(&names(&later), "max-age=0"),
+        (names(&later), false)
+    );
+}
+
 /// The same page from the headless Chrome that ssoxy's own browser starts, on a throwaway profile
 /// with no window, and from the quiet client, side by side.
 #[tokio::test(flavor = "multi_thread")]
@@ -538,7 +594,7 @@ async fn chrome_and_the_quiet_client_send_the_same_connection() {
     let chrome = first(&lab).await;
     mux.close(Duration::from_secs(2)).await;
     // What else Chrome asked for (its icon, say) is not the page.
-    lock(&lab.seen).clear();
+    let others = std::mem::take(&mut *lock(&lab.seen));
     let quiet = client(&lab);
     let ours = quiet_sends(&lab, &quiet).await;
 
@@ -619,9 +675,10 @@ async fn chrome_and_the_quiet_client_send_the_same_connection() {
         q.window_update.to_string(),
         true,
     );
+    let (chrome_headers, reloaded) = without_reload(&c.headers, &c.cache_control);
     row(
         "request header order",
-        c.headers.join(" "),
+        chrome_headers.join(" "),
         q.headers.join(" "),
         true,
     );
@@ -634,6 +691,21 @@ async fn chrome_and_the_quiet_client_send_the_same_connection() {
     println!(
         "Chrome {major} against the quiet client sending Chrome {}:\n\n| | Chrome | quiet | |\n|---|---|---|---|\n{table}",
         quiet.major()
+    );
+    // What a failure needs to say how Chrome got here, whichever row differs.
+    println!(
+        "Chrome's request, as sent: {}{}\nChrome's other requests: {:?}\nHow the lab's connections ended: {:?}",
+        c.headers.join(" "),
+        if reloaded {
+            " (a reload: its `cache-control: max-age=0` is left out of the order above)"
+        } else {
+            ""
+        },
+        others
+            .iter()
+            .map(|s| s.h2.headers.join(" "))
+            .collect::<Vec<_>>(),
+        lock(&lab.ends),
     );
     if let Some(path) = std::env::var_os("SSOXY_WRITE_FINGERPRINT") {
         let wrote = json!({ "chrome": major, "quiet": quiet.major(), "table": table,
