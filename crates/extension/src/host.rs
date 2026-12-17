@@ -2,7 +2,8 @@
 //! the extension disconnects. Every message has a `type` (docs/adr/0036-extension-protocol-v2.md).
 //! The extension first says `hello`: its `protocol`, its `version` and the `browser` it runs in, and
 //! the host listens on that browser's endpoint. It sends the extension `ready`, with its own
-//! `protocol` and `version`, once it listens, or `error` with a `code` when it cannot, then relays
+//! `protocol` and `version` (and `update_extension`, the version an older extension must update to:
+//! ADR 0079), once it listens, or `error` with a `code` when it cannot, then relays
 //! each request of `ssoxy` (`cookies`, `read`, `act`) as `{type, id, ..}` and the extension's
 //! answer back. A request `status` it answers itself, with who it serves and what the extension
 //! said it is: what `ssoxy web` lists when it can't reach a browser.
