@@ -25,7 +25,7 @@ bytes = "1.12.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "query", "stream", "http2"] }
 # rustls' crypto provider: aws-lc-rs, which rustls recommends since 0.23.48 deprecated ring (no
 # post-quantum key exchange; aws-lc-rs prefers X25519MLKEM768). It costs ~400 KB per binary and
-# ~30 s of C in a clean build; the glibc 2.28 builds need mise.toml's `build:linux` workaround.
+# ~30 s of C in a clean build.
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
@@ -70,7 +70,7 @@ psl = "=2.1.273"
 # Reads Grafana's gzipped 401, which says whether its session token wants rotating.
 flate2 = "1.1.11"
 # SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 # HTTPS through {proxy} (src/proxy/tunnel.rs): a per-run CA, limited to the site's host, signs the
 # site's certificate, and tokio-rustls serves it with aws-lc-rs, the provider above. tokio-rustls and
 # time are already in the tree, through reqwest and rcgen.
