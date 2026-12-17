@@ -277,15 +277,15 @@ impl HostBrowser {
         self.kind().id()
     }
 
-    /// The browser the extension runs in, when it says it is `self` and `exe` is the browser that
-    /// started the host. Brave Origin has Brave's brands and `navigator.brave`, so its extension says
-    /// it is Brave (checked in both 159.0.8154.107, headless), and the executable, named as Brave's
-    /// is, tells by where it is installed (ADR 0083).
-    pub(crate) fn started_by(self, exe: Option<&Path>) -> Self {
-        let origin =
-            exe.is_some_and(|e| ssoxy_core::browser::is_brave_origin(&e.to_string_lossy()));
+    /// The browser the extension runs in, when it says it is `self` and `exe` gives the executable
+    /// of the browser that started the host. Brave Origin has Brave's brands and `navigator.brave`,
+    /// so its extension says it is Brave (checked in both 159.0.8154.107, headless), and the
+    /// executable, named as Brave's is, tells by where it is installed (ADR 0083). Only a Brave is
+    /// asked for it: finding it can take a snapshot of every process.
+    pub(crate) fn started_by(self, exe: impl FnOnce() -> Option<PathBuf>) -> Self {
+        let origin = |e: PathBuf| ssoxy_core::browser::is_brave_origin(&e.to_string_lossy());
         match self {
-            Self::Brave if origin => Self::BraveOrigin,
+            Self::Brave if exe().is_some_and(origin) => Self::BraveOrigin,
             other => other,
         }
     }
@@ -1252,25 +1252,29 @@ mod tests {
     /// host, named as Brave's, says which it is. Another browser's word stands, whoever started it.
     #[test]
     fn the_extension_that_says_brave_runs_in_brave_origin_when_that_started_the_host() {
-        let origin =
-            Path::new(r"C:\Program Files\BraveSoftware\Brave-Origin\Application\brave.exe");
-        let brave = Path::new("/opt/brave.com/brave/brave");
+        let origin = || {
+            Some(PathBuf::from(
+                r"C:\Program Files\BraveSoftware\Brave-Origin\Application\brave.exe",
+            ))
+        };
+        let brave = || Some(PathBuf::from("/opt/brave.com/brave/brave"));
         assert_eq!(
-            HostBrowser::Brave.started_by(Some(origin)),
+            HostBrowser::Brave.started_by(origin),
             HostBrowser::BraveOrigin
         );
-        assert_eq!(
-            HostBrowser::Brave.started_by(Some(brave)),
-            HostBrowser::Brave
-        );
+        assert_eq!(HostBrowser::Brave.started_by(brave), HostBrowser::Brave);
         // Not told, as in a sandbox: it is the one the extension says.
-        assert_eq!(HostBrowser::Brave.started_by(None), HostBrowser::Brave);
+        assert_eq!(HostBrowser::Brave.started_by(|| None), HostBrowser::Brave);
+        // Another browser's word stands, and nothing is looked up for it.
         for other in [
             HostBrowser::Chrome,
             HostBrowser::Edge,
             HostBrowser::Chromium,
         ] {
-            assert_eq!(other.started_by(Some(origin)), other);
+            assert_eq!(
+                other.started_by(|| panic!("looked up for {other:?}")),
+                other
+            );
         }
     }
 

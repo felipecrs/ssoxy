@@ -266,7 +266,13 @@ pub async fn browser_apps(a11y: &A11y, browser: BrowserKind) -> Vec<Node> {
                 .trim_end_matches(" (deleted)")
                 .to_owned()
         });
-        if file.is_some_and(|f| exe_names(browser).contains(&f.as_str())) {
+        // Brave Origin's executable is named as Brave's: where it is installed tells which it is.
+        let origin = exe
+            .as_deref()
+            .is_some_and(|e| ssoxy_core::browser::is_brave_origin(&e.to_string_lossy()));
+        if file.is_some_and(|f| exe_names(browser).contains(&f.as_str()))
+            && origin == (browser == BrowserKind::BraveOrigin)
+        {
             found.push(app);
         }
     }

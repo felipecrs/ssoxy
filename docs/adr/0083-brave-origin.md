@@ -78,7 +78,8 @@ Windows: its own manifest under ssoxy's data folder and the registry key Brave a
 browser that shares it still has a manifest. macOS and Linux (machine-wide): Chrome's folder, as
 brave-core points it, which Brave, Brave Origin and Chrome share, and `uninstall` warns about the
 others as it does for Brave and Chrome. Linux (user): Brave Origin's own data folder. The store
-entry is the Chrome Web Store's, with the same `Google\Chrome` key.
+entry is the Chrome Web Store's, under the same `Google\Chrome` key as Brave's. That Brave Origin
+reads that key is from the source and was not run.
 
 **The cookies method reads Brave Origin with a small module of its own, in `crates/cookies`**, which
 lists the profiles in `Local State`, keeps those with a `Network/Cookies` database, and reads each
@@ -106,6 +107,9 @@ folders (`Brave-Origin-Beta`) do match the host's check, so the host says `brave
   Linux, where Brave Origin's user folder is its own (`setup --browser brave-origin` writes it). Once connected, the popup says "brave-origin" because it
   shows the name the host gives. Making the popup say it earlier is a change of `sites.js` and
   `background.js`, to ship with the next store review.
+- A user of the standalone Brave Origin who has `--browser brave` or `"browser": "brave"` set now
+  gets "not connected in Brave" and must name `brave-origin`. Before this, the host called it
+  `brave`. ssoxy is before 1.0, so no migration is owed.
 - A host started by something other than the browser (a script, a test) is `brave` when the
   extension says it, as it was.
 - The upgrade-in-place Brave Origin stays Brave, for it is the same files, so a user who has both

@@ -20,6 +20,9 @@ program that started it
 ([ADR 0083](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0083-brave-origin.md)). ssoxy
 looks for the stable channel of the standalone Brave Origin, as it does for Brave.
 
+A Brave Origin that was set up before this, with `--browser brave` or `"browser": "brave"`, now
+reads "not connected in Brave": the extension in it is known as `brave-origin`, so change the name.
+
 ## The cookies method
 
 ssoxy reads the cookie store with [`rookie-cookies`](https://github.com/teng-lin/rookie-cookies).

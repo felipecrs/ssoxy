@@ -85,8 +85,9 @@ impl HostBrowser {
         }
     }
 
-    /// The registry key of the entry for `id`, under `HKCU`. Chrome, Brave, Brave Origin and Chromium all
-    /// read Google's, which Chromium names in [`external_registry_loader_win.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95).
+    /// The registry key of the entry for `id`, under `HKCU`. Chrome, Brave and Chromium all read
+    /// Google's, which Chromium names in [`external_registry_loader_win.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95).
+    // Brave Origin has the same code as Brave, so it takes Brave's key; that was not run.
     #[cfg(windows)]
     pub(crate) fn entry_key(self, id: &str) -> String {
         let vendor = match self {

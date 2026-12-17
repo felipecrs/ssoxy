@@ -201,15 +201,22 @@ fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
 }
 
 /// Whether the browser executable at `path` is the standalone Brave Origin's. Its `brave.exe` and
-/// `brave` are named as Brave's are, so only where it is installed tells them apart: the folder
-/// that holds the executable's own (`Application` on Windows, `MacOS/..` in an app bundle on macOS)
-/// is named `Brave-Origin`, `brave-origin` or `Brave Origin.app`, with `-Beta` and the other
-/// channels after it (docs/adr/0083).
+/// `brave` are named as Brave's are, so only where it is installed tells them apart, in the layout
+/// of each OS and no other (docs/adr/0083), with `-Beta` and the other channels after the name:
+/// - Windows: `...\Brave-Origin\Application\brave.exe`, the folder two above the executable.
+/// - Linux: `/opt/brave.com/brave-origin/brave` and the AUR's `/opt/brave-origin-bin/brave`, the
+///   executable's own folder.
+/// - macOS: a `Brave Origin.app` bundle anywhere in the path.
 pub fn is_brave_origin(path: &str) -> bool {
-    path.rsplit(['/', '\\']).skip(1).take(3).any(|dir| {
-        let dir = dir.to_ascii_lowercase();
-        dir.starts_with("brave-origin") || dir.starts_with("brave origin")
-    })
+    let named = |dir: &str, name: &str| dir.to_ascii_lowercase().starts_with(name);
+    let mut up = path.rsplit(['/', '\\']).skip(1);
+    let (parent, grandparent) = (up.next().unwrap_or(""), up.next().unwrap_or(""));
+    let windows = parent.eq_ignore_ascii_case("Application") && named(grandparent, "brave-origin");
+    let linux = named(parent, "brave-origin");
+    let mac = path
+        .rsplit(['/', '\\'])
+        .any(|dir| named(dir, "brave origin") && dir.to_ascii_lowercase().ends_with(".app"));
+    windows || linux || mac
 }
 
 /// The scheme of the browser's internal pages, as in `edge://inspect`.
@@ -649,7 +656,9 @@ mod origin_tests {
             r"C:\Users\me\AppData\Local\BraveSoftware\Brave-Origin-Beta\Application\brave.exe",
             "/opt/brave.com/brave-origin/brave",
             "/opt/brave.com/brave-origin-nightly/brave",
+            "/opt/brave-origin-bin/brave",
             "/Applications/Brave Origin.app/Contents/MacOS/Brave Origin",
+            "/Users/me/Applications/brave origin nightly.app/Contents/MacOS/Brave Origin Nightly",
             "/Applications/Brave Origin Beta.app/Contents/MacOS/Brave Origin Beta",
         ] {
             assert!(is_brave_origin(origin), "{origin}");
@@ -659,8 +668,13 @@ mod origin_tests {
             r"C:\Users\me\AppData\Local\BraveSoftware\Brave-Browser-Beta\Application\brave.exe",
             "/opt/brave.com/brave/brave",
             "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            // A folder far above the install is the user's own business.
+            // A folder above the install is the user's own business, wherever it is.
             r"C:\brave-origin-notes\tools\Brave\Application\x\brave.exe",
+            r"D:\brave-origin-old\Brave-Browser\Application\brave.exe",
+            "/home/me/brave-origin/tools/brave/brave",
+            "/home/me/brave-origin/brave-browser/brave",
+            "/Users/me/brave-origin/Brave Browser.app/Contents/MacOS/Brave Browser",
+            r"C:\Brave-Origin\Other\brave.exe",
             "brave.exe",
             "",
         ] {

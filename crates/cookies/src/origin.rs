@@ -18,7 +18,7 @@ use anyhow::{Result, bail};
 use rookie_cookies::direct_path::{PathExtractRequest, extract_from_path};
 use serde_json::Value;
 use ssoxy_core::{browser::default_user_data_dir, config::BrowserKind, cookie::select_cookies};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// One profile folder of the browser.
 struct Profile {
@@ -45,6 +45,16 @@ impl Profile {
     }
 }
 
+/// Whether `dir`, as `Local State` names a profile's folder, is one folder of the user data folder:
+/// no root, drive, `..` or separator that would take it somewhere else.
+fn is_folder_name(dir: &str) -> bool {
+    let mut parts = Path::new(dir).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
 /// The profiles `Local State` in `root` lists, which has the key to decrypt their cookies too. The
 /// folders of the guest and system profiles are not among them.
 fn profiles(root: &Path) -> Vec<Profile> {
@@ -54,6 +64,7 @@ fn profiles(root: &Path) -> Vec<Profile> {
     let mut profiles: Vec<_> = listed
         .into_iter()
         .flatten()
+        .filter(|(dir, _)| is_folder_name(dir))
         .map(|(dir, info)| Profile {
             dir: dir.clone(),
             name: info["name"].as_str().unwrap_or(dir).to_owned(),
@@ -109,6 +120,10 @@ fn load_from(root: Option<&Path>, target: &Url, host: &str, want: Option<&str>) 
         }
     }
     // The browser keeps its database locked while it runs, on Windows: rookie says "share-locked".
+    // TODO: remove this shortcut once https://github.com/teng-lin/rookie-cookies/issues/105 is fixed
+    // and released, and ssoxy requires that version: rookie has to give a database a running browser
+    // holds open a code of its own, which this then matches instead of the message (as lib.rs's
+    // `share_locked` has it).
     let locked = failed.iter().any(|(_, why)| why.contains("share-locked"));
     let quit = locked.then_some(name);
     let tried = |profiles: &[(String, String)]| {
@@ -220,6 +235,36 @@ mod tests {
         assert!(profiles(&root.path().join("nowhere")).is_empty());
         fs::write(root.path().join("Local State"), "{ not json").unwrap();
         assert!(profiles(root.path()).is_empty());
+    }
+
+    #[test]
+    fn a_profile_folder_that_leaves_the_user_data_folder_is_not_one() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("User Data");
+        let outside = base.path().join("outside");
+        for dir in [root.join("Default"), outside.clone()] {
+            fs::create_dir_all(dir.join("Network")).unwrap();
+            fs::write(dir.join("Network").join("Cookies"), "").unwrap();
+        }
+        let names = [
+            "Default",
+            "../outside",
+            "a/../../outside",
+            outside.to_str().unwrap(),
+            "Default/Network/..",
+            "Default/..",
+            "..",
+            ".",
+            "",
+        ];
+        let cache: serde_json::Map<_, _> = names
+            .iter()
+            .map(|dir| ((*dir).to_owned(), serde_json::json!({ "name": "x" })))
+            .collect();
+        let state = serde_json::json!({ "profile": { "info_cache": cache } });
+        fs::write(root.join("Local State"), state.to_string()).unwrap();
+        let all = profiles(&root);
+        assert_eq!(all.iter().map(|p| &*p.dir).collect::<Vec<_>>(), ["Default"]);
     }
 
     #[test]

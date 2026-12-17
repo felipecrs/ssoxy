@@ -137,9 +137,7 @@ async fn serve() -> Result<()> {
     };
     // The extension in Brave Origin says it is Brave: the browser that started this host says which.
     let hello = Hello {
-        browser: hello
-            .browser
-            .map(|b| b.started_by(launcher_exe().as_deref())),
+        browser: hello.browser.map(|b| b.started_by(launcher_exe)),
         ..hello
     };
     let listener = match Listener::bind(hello.browser) {
@@ -1042,46 +1040,55 @@ mod ask_tests {
 #[cfg(test)]
 mod launcher_tests {
     use super::*;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     const ROLE: &str = "SSOXY_TEST_LAUNCHER_ROLE";
     const HOST: &str = "SSOXY_TEST_LAUNCHER_HOST";
-    const TEST: &str = "host::launcher_tests::the_host_knows_the_browser_that_started_it";
+    const OUT: &str = "SSOXY_TEST_LAUNCHER_OUT";
+    const ARGS: [&str; 2] = [
+        "--exact",
+        "host::launcher_tests::the_host_knows_the_browser_that_started_it",
+    ];
 
-    /// A Brave Origin and a host it starts, as a process tree: this test, which copies its own
-    /// executable to where Brave Origin installs, runs the copy as "the browser", which starts the
-    /// original as "the host", through `cmd.exe` on Windows as the browser does (Chromium's
-    /// `launch_context_win.cc`). The host says who started it.
+    /// Windows starts a native host as the browser does, through `cmd.exe /d /s /c "<host>"`
+    /// (Chromium's `launch_context_win.cc`).
+    #[cfg(windows)]
+    fn start(host: &Path) -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("cmd");
+        cmd.raw_arg(format!(
+            "/d /s /c \"\"{}\" {}\"",
+            host.display(),
+            ARGS.join(" ")
+        ));
+        cmd
+    }
+
+    #[cfg(not(windows))]
+    fn start(host: &Path) -> Command {
+        let mut cmd = Command::new(host);
+        cmd.args(ARGS);
+        cmd
+    }
+
+    /// A Brave Origin and a host it starts, as a process tree: this test copies its own executable
+    /// to where Brave Origin installs and runs the copy as "the browser", which starts the original
+    /// as "the host". The host writes who started it, and whom the extension of that browser, which
+    /// says "brave", is told to be, to a file of the test's own.
     #[test]
     fn the_host_knows_the_browser_that_started_it() {
-        let args = ["--exact", TEST, "--nocapture"];
         match std::env::var(ROLE).as_deref() {
             Ok("host") => {
                 let exe = launcher_exe().map(|p| p.display().to_string());
-                println!("LAUNCHER={}", exe.unwrap_or_default());
+                let told = HostBrowser::Brave.started_by(launcher_exe);
+                let said = format!("{}\n{}", exe.unwrap_or_default(), told.name());
+                std::fs::write(std::env::var_os(OUT).unwrap(), said).unwrap();
             }
             Ok(_) => {
-                let host = std::env::var_os(HOST).unwrap();
-                let mut start = if cfg!(windows) {
-                    let mut cmd = Command::new("cmd");
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        let line = format!(
-                            "/d /s /c \"\"{}\" {}\"",
-                            host.to_string_lossy(),
-                            args.join(" ")
-                        );
-                        cmd.raw_arg(line);
-                    }
-                    cmd
-                } else {
-                    let mut cmd = Command::new(&host);
-                    cmd.args(args);
-                    cmd
-                };
-                let out = start.env(ROLE, "host").output().unwrap();
-                print!("{}", String::from_utf8_lossy(&out.stdout));
+                let host = PathBuf::from(std::env::var_os(HOST).unwrap());
+                let status = start(&host).env(ROLE, "host").status().unwrap();
+                assert!(status.success());
             }
             Err(_) => {
                 let home = tempfile::tempdir().unwrap();
@@ -1094,26 +1101,23 @@ mod launcher_tests {
                 std::fs::create_dir_all(browser.parent().unwrap()).unwrap();
                 let host = std::env::current_exe().unwrap();
                 std::fs::copy(&host, &browser).unwrap();
-                let out = Command::new(&browser)
-                    .args(args)
+                let out = home.path().join("said");
+                let status = Command::new(&browser)
+                    .args(ARGS)
                     .env(ROLE, "browser")
                     .env(HOST, &host)
-                    .output()
+                    .env(OUT, &out)
+                    .status()
                     .unwrap();
-                let out = String::from_utf8_lossy(&out.stdout);
-                let said = out
-                    .lines()
-                    .find_map(|l| l.strip_prefix("LAUNCHER="))
-                    .unwrap_or("");
-                let said = std::path::Path::new(said);
+                assert!(status.success());
+                let said = std::fs::read_to_string(&out).unwrap();
+                let (exe, told) = said.split_once('\n').unwrap();
+                let exe = Path::new(exe);
                 assert!(
-                    said.file_name() == browser.file_name() && said.exists(),
-                    "{out}"
+                    exe.file_name() == browser.file_name() && exe.exists(),
+                    "{said}"
                 );
-                assert_eq!(
-                    HostBrowser::Brave.started_by(Some(said)),
-                    HostBrowser::BraveOrigin
-                );
+                assert_eq!(told, "brave-origin");
             }
         }
     }

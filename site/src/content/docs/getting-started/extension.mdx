@@ -32,9 +32,9 @@ extension once per browser profile.
 
    - On Windows the browser adds the extension within a minute, and elsewhere the next time it
      starts. On Windows and macOS it adds the extension turned off and asks first: open the
-     browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave,
-     Brave Origin and Chromium read the same entry, so each of them that is installed offers the
-     extension.
+     browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave
+     and Chromium read the same entry, so each of them that is installed offers the extension;
+     Brave Origin runs the same code, but that was not run.
    - Brave and Brave Origin on macOS read native messaging hosts from Chrome's folder
      (`~/Library/Application Support/Google/Chrome/NativeMessagingHosts`), not its own, and on Linux
      it reads machine-wide hosts from Chrome's `/etc/opt/chrome/native-messaging-hosts`

@@ -80,7 +80,7 @@ that ID:
 
 | Where the extension comes from | ID |
 |---|---|
-| The Chrome Web Store, for Chrome, Brave and Chromium | `bmebbacmkblggiimciojidobpipgoedi` |
+| The Chrome Web Store, for Chrome, Brave, Brave Origin and Chromium | `bmebbacmkblggiimciojidobpipgoedi` |
 | Edge Add-ons, for Edge | `jiblljakhldaophnamgbdkkalifdfgnj` |
 | Loaded unpacked (`setup --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
 

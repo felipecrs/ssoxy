@@ -30,7 +30,8 @@ serde_json = "1.0.157"
 # Locating the host endpoint and the native messaging manifest directories.
 dirs = "7.0.0"
 
-# The host's socket directory, /run/user/<uid>, needs the user ID.
+# The host's socket directory, /run/user/<uid>, needs the user ID, and on macOS the browser that
+# started the host is named by proc_pidpath (src/host.rs).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
