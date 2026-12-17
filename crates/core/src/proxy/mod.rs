@@ -9,6 +9,7 @@ use crate::{
     ask,
     config::RunArgs,
     expiry::{
+        EXPIRED_PREFIX,
         detect::{self, Observed, Verdict},
         login,
     },
@@ -364,7 +365,7 @@ fn renewing_answer<U: Upstream>(state: &State<U>, json: Json) -> Response<RespBo
         state.target_origin
     );
     let msg = format!(
-        "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry. \
+        "{EXPIRED_PREFIX}{} expired; log in at {login_url} in your browser, then retry. \
          ssoxy also opened the site in your browser to renew the session itself: retry in a \
          moment, and log in only if that still fails",
         state.target_origin
@@ -1300,7 +1301,7 @@ async fn handle<U: Upstream>(
                 "session_expired",
                 None,
                 &format!(
-                    "ssoxy: the session for {} expired; sign in at {login_url} as ssoxy's dialog \
+                    "{EXPIRED_PREFIX}{} expired; sign in at {login_url} as ssoxy's dialog \
                      asks, then retry",
                     state.target_origin
                 ),
@@ -1320,26 +1321,26 @@ async fn handle<U: Upstream>(
         if host_signs_in {
             let msg = match &state.page {
                 Some(page) => format!(
-                    "ssoxy: the session for {} expired; sign in at {}",
+                    "{EXPIRED_PREFIX}{} expired; sign in at {}",
                     state.target_origin,
                     page.url(&state.local_url)
                 ),
                 // An MCP host signs in through serve's or the bridge's own sign-in; a browser
                 // request in the tunnel is a scraper's, whose user signs in to the site.
                 None if state.serve || signs_in.is_some() => format!(
-                    "ssoxy: the session for {} expired; sign in again from your MCP host",
+                    "{EXPIRED_PREFIX}{} expired; sign in again from your MCP host",
                     state.target_origin
                 ),
                 // A quiet request reads the session again only where a read shows nothing.
                 None if state.upstream.reads_silently() => format!(
-                    "ssoxy: the session for {0} expired; sign in to {0} again, then retry",
+                    "{EXPIRED_PREFIX}{0} expired; sign in to {0} again, then retry",
                     state.target_origin
                 ),
                 // Running the command again reads the session where the method reads at start
                 // (cookies); where only a request with the user in it reads (capture's
                 // dialog, --read-on-request), a method that reads silently is the way.
                 None => format!(
-                    "ssoxy: the session for {} expired, and a request that a page may have sent \
+                    "{EXPIRED_PREFIX}{} expired, and a request that a page may have sent \
                      (with Sec-Fetch-Site, or a browser's User-Agent) doesn't make ssoxy read \
                      your browser with this method: sign in and run the command again, or use a \
                      method that reads silently (cookies with Firefox, or extension)",
@@ -1357,7 +1358,7 @@ async fn handle<U: Upstream>(
             return Ok(retry_after(resp));
         }
         let mut expired = format!(
-            "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry{}",
+            "{EXPIRED_PREFIX}{} expired; log in at {login_url} in your browser, then retry{}",
             state.target_origin,
             after.map(|s| format!(" in {s}s")).unwrap_or_default()
         );
@@ -2967,6 +2968,7 @@ mod tests {
     impl crate::cookie::CookieSource for Browser {
         fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
             Ok(crate::cookie::Found {
+                warnings: Vec::new(),
                 profile: "test".into(),
                 cookies: vec![crate::cookie::Cookie {
                     name: self.name.into(),
@@ -4125,6 +4127,7 @@ mod tests {
         fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
             self.0.fetch_add(1, SeqCst);
             Ok(crate::cookie::Found {
+                warnings: Vec::new(),
                 profile: "test".into(),
                 cookies: vec![crate::cookie::Cookie {
                     name: "sid".into(),

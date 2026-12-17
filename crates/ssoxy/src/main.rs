@@ -140,9 +140,10 @@ struct Source {
     browser: Option<Browser>,
     /// `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or
     /// full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the
-    /// site, and stops if another could not be read (its database locked, say), since the session
-    /// may be in that one. Firefox is the exception when its profiles.ini names the profile of
-    /// exactly one installation (a removed one counts): then it reads that profile.
+    /// site, and stops if another profile could not be read (its database locked or denied, or its
+    /// rows won't decrypt), since the session may be in that one. Firefox is the exception when its
+    /// profiles.ini names the profile of exactly one installation (a removed one counts): then it
+    /// reads that profile.
     #[arg(long)]
     profile: Option<String>,
     /// The name of a cookie that is your login, such as the one the site's own page sets when you

@@ -32,6 +32,7 @@ Tools: `search_products`, `ssoxy web products`.
 | [Magazine Luiza](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/magalu.jsonc) (`magalu`) | www.magazineluiza.com.br | yes | no | not checked yet | - |
 | [Casas Bahia](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/casasbahia.jsonc) (`casasbahia`) | www.casasbahia.com.br | yes | no | not checked yet | - |
 | [Shopee](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/shopee.jsonc) (`shopee`) | shopee.com.br | no | yes | not checked yet | - |
+| [OLX](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/olx.jsonc) (`olx`) | www.olx.com.br | no | no | not checked yet | - |
 | [Google Shopping](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/google-shopping.jsonc) (`google_shopping`) | www.google.com | yes | no | not checked yet | - |
 
 ## Places to stay

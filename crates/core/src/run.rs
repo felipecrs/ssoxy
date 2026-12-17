@@ -251,8 +251,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     serve(args, upstream, sign_in).await
 }
 
-/// What ssoxy prints at start about the session it read: the cookies it sends, by name, and the note
-/// of ADR 0053 when none looks like a login.
+/// What ssoxy prints at start about the session it read: the cookies it sends, by name, what the
+/// read warned of, and the note of ADR 0053 when none looks like a login.
 fn sending_lines(found: &Found, origin: &str, flags: bool) -> Vec<String> {
     let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
     let sending = format!(
@@ -262,9 +262,10 @@ fn sending_lines(found: &Found, origin: &str, flags: bool) -> Vec<String> {
         names.join(", ")
     );
     let note = anonymous_note(origin, &found.cookies, flags);
+    let warnings = found.warnings.iter().cloned().chain(note);
     [sending]
         .into_iter()
-        .chain(note.map(|n| format!("ssoxy: {n}")))
+        .chain(warnings.map(|w| format!("ssoxy: {w}")))
         .collect()
 }
 
@@ -607,6 +608,7 @@ struct SeedSource(Vec<String>);
 impl CookieSource for SeedSource {
     fn load(&self, target: &url::Url) -> Result<crate::cookie::Found> {
         Ok(crate::cookie::Found {
+            warnings: Vec::new(),
             profile: "seed cookies".to_string(),
             cookies: parse_seed_cookies(&self.0, target),
         })
@@ -863,6 +865,7 @@ mod tests {
     impl CookieSource for Guest {
         fn load(&self, target: &url::Url) -> anyhow::Result<Found> {
             Ok(Found {
+                warnings: Vec::new(),
                 profile: "test".into(),
                 cookies: vec![Cookie {
                     name: "_ga".into(),
@@ -905,6 +908,11 @@ mod tests {
                 "{said:?}"
             );
         }
+        // What the read warned of comes after the cookies line.
+        let mut found = Guest(false).load(&target).unwrap();
+        found.warnings.push("a folder was not listed".into());
+        let said = sending_lines(&found, "https://app.test", false);
+        assert_eq!(said[1], "ssoxy: a folder was not listed", "{said:?}");
     }
 
     /// The command is looked up on the `PATH` it will get: `tool.cmd` is found by `tool`, `.exe`

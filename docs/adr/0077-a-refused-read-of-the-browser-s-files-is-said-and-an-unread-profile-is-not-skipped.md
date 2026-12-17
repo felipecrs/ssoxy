@@ -53,8 +53,34 @@ with mode 000 under a temporary `HOME` gave the same issue code.
 - **A profile ssoxy was to read that gave nothing and has an error-severity issue** stops the read
   when another profile has cookies and the user named none with `--profile`. With `--profile` naming
   the readable one, the others are not asked about, and it still works. The error's first line says
-  what happened and what to do, with no path (a notification and a `401` show only that line), and
-  on Windows to quit the browser; the profiles come on the lines after.
+  what happened and what to do, with no path (a notification and a `401` show only that line); the
+  profiles come on the lines after. It says to quit the browser only for a Chromium database that
+  Windows reports as share-locked, which is what quitting mends. For any other cause, and for
+  Firefox, which keeps no lock, it says to pick a profile or to use `--method extension`. It does
+  not say to run `ssoxy cookies` to see why: that is the command that may be failing, and the lines
+  under the first already have what it would print.
+- **The refusal is checked before `--profile` is matched,** but only where no profile could be
+  listed at all: the profile the user names may be in the folder the OS hid, and "no chrome profile
+  matches" would blame the name. With a profile listed, a name that matches none is a wrong name
+  (its answer notes that another folder could not be listed). For Firefox, the profile folder named
+  by `--profile`, and the default profile's own folder, are tried again before the name or "has no
+  cookies yet" is said.
+- **A named profile asks the OS about itself only.** The databases of the profiles `--profile` does
+  not name, and a folder rookie could not list, are no refusal for it: a named profile that read
+  and has no session is "not logged in" (a `NoCookies`, so that core opens the login page), not
+  "the OS refused".
+- **A folder rookie could not list, beside a profile that read, is a warning, not a stop.** Chrome
+  Beta's folder denied next to Chrome's may hold the session, but stopping would turn a read that
+  worked into an error for anyone with a stale, root-owned or other-channel folder (rookie raises
+  the issue for a permission denial, an I/O error, or a network home that stats and fails to list).
+  So the read goes on with a note, "Another Chrome folder could not be listed ...", in the
+  `warnings` of `--json` and on stderr at the start of `ssoxy run` (`Found.warnings`). Where nothing
+  was found, the folder is one of the lines under the error. Only where no profile could be listed
+  at all is it a refusal.
+- **The other first lines carry no path either**, and do not repeat what was typed after
+  `--profile` (a full path has the user's name): "no profile matches", "no Firefox profile was
+  found" and "has no cookies yet" put the paths on the lines under them (`Named:`, `Available:`,
+  `Looked in:`, `Profile:`).
 
 ## Alternatives
 
@@ -64,6 +90,8 @@ with mode 000 under a temporary `HOME` gave the same issue code.
   none, as above.
 - **Naming the app that needs the grant** (walking `ppid` to the nearest `.app`). TCC picks the
   responsible process, not the parent, so a walk would sometimes name the wrong app. Left out.
+- **Stopping the read for a folder rookie could not list,** as for an unread profile. Tried in a
+  first draft and dropped, for the reason above: it is a bigger change than the problem asks for.
 - **A privileged helper that holds the grant** (the issue's fourth idea). Not built.
 
 ## Cost
@@ -72,12 +100,27 @@ A refusal costs a few `open` calls when a read has already failed. A profile wit
 site and an error of its own (a database locked or denied, a row that wouldn't decrypt) now stops a
 read that used to take another profile's cookies, so a user with two profiles and one of them broken
 (Firefox too: a profile whose store rookie fails to read) has to pass `--profile`, which the message
-says. The rows of a profile that does have cookies are not
-looked at: a partly decrypted profile is still taken.
+says. The rows of a profile that does have cookies are not looked at: a partly decrypted profile is
+still taken. A session kept only in a folder rookie could not list is not seen, and the note is the
+whole of what says so.
 
 ## Not measured
 
 macOS itself. The grant, its stale toggle and `tccutil reset` come from the issue's follow-up (macOS
-27.2.1), and the macOS text was never printed by a Mac. A browser that is denied next to one that
-reads (Chrome Beta next to Chrome) still takes the readable one: rookie reports the denied
-installation on the report, not on a profile.
+27.2.1), and the macOS text was never printed by a Mac.
+
+The `share-locked` test is a substring of the message rookie's `WindowsDatabaseLocked` prints, so a
+rookie that rewords it hides the advice to quit the browser; the tests use an invented message of
+that shape.
+
+The upstream issue stands: on 2026-12-17, with rookie-cookies 0.6.0 on Linux, a mode-000 browser
+folder gave `samples: ["<path>"]` and the message `<path>: read directory <path>`, with no real
+path and no error kind, so `replay` can't try the folder again.
+
+Three refusals are still not told from what rookie says, all for the same reason as the shortcut
+above (the report keeps neither the path nor the error). A profile folder, or its `Network` folder,
+with mode 000 gives `profile_has_no_cookie_source` with `<path>`, the same as a profile with no
+cookies, so ssoxy says no profile was found (measured on Linux). A `Local State` the OS refuses
+gives `local_state_invalid` and a failed database query, with no refusal text. A refused `stat` of
+the browser's root (`installation_metadata_failed`) was not tried. Each needs rookie to keep the
+path and the error kind.
