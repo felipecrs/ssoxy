@@ -5,7 +5,9 @@ on:
     tags: ["v*.*.*"]
   # Every pull request, including one stacked on another's branch.
   pull_request:
-  # Builds the release archives without publishing them, to check every target before a tag.
+  # Builds the release archives without publishing them, to check every target before a tag. Only a
+  # tag push signs, publishes or updates anything: each of those jobs checks `github.event_name ==
+  # 'push'` too, so a run from a tag (the UI offers them) leaves that release as it is.
   workflow_dispatch:
 # Jobs that need more ask for it.
 permissions:
@@ -606,12 +608,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
+    # Every action is pinned to a commit, as in the packslip job: these are the files that ship.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # On a tag, the tags and history, to find the tag that last changed the extension.
           fetch-depth: ${{ !startsWith(github.ref, 'refs/tags/v') && 1 || 0 }}
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Stamp the version from the tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -695,7 +698,7 @@ jobs:
           else
             tar -czf "$GITHUB_WORKSPACE/${asset}.tar.gz" ssoxy Inter-LICENSE.txt
           fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: assets-${{ matrix.target }}
           path: ssoxy-${{ matrix.target }}.*
@@ -707,7 +710,7 @@ jobs:
   # waits for it while it is still going; packslip and release need it, so nothing is signed or
   # published without it. The build runs beside it.
   tested:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -791,8 +794,9 @@ jobs:
 
   release:
     # build needs changes, which tag pushes skip, and a skipped job skips every job after it unless
-    # its `if` checks status itself.
-    if: ${{ !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    # its `if` checks status itself. A tag push only: a run by hand from a tag would rebuild the
+    # archives and overwrite the published ones, whose digests users pin.
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     # After packslip, so the release goes up with its signed bundles or not at all.
     needs: [tested, build, packslip, extension]
     runs-on: ubuntu-latest
@@ -801,6 +805,7 @@ jobs:
     permissions:
       contents: write # create the release and upload its assets
       pull-requests: read # read the release notes in the merged pull requests' bodies
+    # Every action is pinned to a commit, as in the packslip job: this one can change the release.
     steps:
       # The tags and history, to find the previous release for the notes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -808,7 +813,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # The archives and the packslip bundle (`packslip.sigstore.json`).
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
       - name: Check that the packslip is there
@@ -823,7 +828,7 @@ jobs:
           EXTENSION_CHANGED: ${{ needs.extension.outputs.changed }}
         shell: bash
         run: bash .github/release-notes/notes.sh "$GITHUB_REF_NAME" | tee "$RUNNER_TEMP/notes.md"
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           make_latest: true
           body_path: ${{ runner.temp }}/notes.md
@@ -850,8 +855,8 @@ jobs:
   # for every existing user. See https://packslip.dev/docs/trust/#no-downgrade-and-approvals.
   packslip:
     # build needs changes, which tag pushes skip, and a skipped job skips every job after it unless
-    # its `if` checks status itself.
-    if: ${{ !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    # its `if` checks status itself. A tag push only, as the release job.
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     needs: [tested, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -892,8 +897,8 @@ jobs:
   # repository's release tags in this environment.
   chrome-web-store:
     if: >-
-      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true' &&
-      vars.CHROME_WEB_STORE == 'true'
+      !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.extension.outputs.changed == 'true' && vars.CHROME_WEB_STORE == 'true'
     needs: [extension, release]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -947,8 +952,8 @@ jobs:
   # (https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api).
   edge-add-ons:
     if: >-
-      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true' &&
-      vars.EDGE_ADD_ONS == 'true'
+      !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.extension.outputs.changed == 'true' && vars.EDGE_ADD_ONS == 'true'
     needs: [extension, release]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1010,7 +1015,8 @@ jobs:
   # change the release (packaging/README.md).
   homebrew-tap:
     if: >-
-      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && vars.HOMEBREW_TAP == 'true'
+      !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      vars.HOMEBREW_TAP == 'true'
     needs: [release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1077,7 +1083,8 @@ jobs:
   # change the release (packaging/README.md).
   agent-plugins:
     if: >-
-      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && vars.AGENT_PLUGINS == 'true'
+      !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      vars.AGENT_PLUGINS == 'true'
     needs: [release]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1098,7 +1105,7 @@ jobs:
             echo "::error title=Agent plugins::The agent-plugins environment needs the secret AGENT_PLUGINS_DEPLOY_KEY (packaging/README.md)."
             exit 1
           fi
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       # Built before the deploy key is checked out, so that the key is not on disk while crates build.
       - name: Write the plugin tree
         shell: bash

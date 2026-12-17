@@ -115,6 +115,18 @@ pub fn emit_error(json: Json, error: &Value, warnings: &[String]) {
     }
 }
 
+/// Whether the command line `args` asks for the envelope, for a failure before clap has parsed
+/// them: `--json` before any `--`, after which the arguments are a command's own. `--json=true`
+/// too: clap rejects the value, but the caller asked. Never for `request`, whose `--json` is curl's,
+/// a body to send.
+pub fn json_asked(args: &[std::ffi::OsString]) -> bool {
+    let json = |a: &std::ffi::OsString| {
+        a.to_str()
+            .is_some_and(|a| a == "--json" || a.starts_with("--json="))
+    };
+    !args.get(1).is_some_and(|a| a == "request") && args.iter().take_while(|a| *a != "--").any(json)
+}
+
 /// `text` with its control characters but line breaks and tabs escaped, for the terminal: what a
 /// page or a cookie says must not drive it. Format characters stay, as emoji and Persian or Indic
 /// text need ZWJ and ZWNJ, and they don't drive a terminal.
