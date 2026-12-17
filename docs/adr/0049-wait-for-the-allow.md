@@ -196,7 +196,7 @@ with `--notify always`) `run` still exits 1 after one look. The real browser's p
 were not exercised.
 
 
-## Amendment: only what ssoxy asked for is listed ([#287](https://github.com/felipecrs/ssoxy/issues/287))
+## Amendment: only what ssoxy asked for is listed (2026-12-17, [#287](https://github.com/felipecrs/ssoxy/issues/287))
 
 `allowed()` listed the host of every refusal, including the address a page chose: a click's link
 (`act.js` checks it as any other, and stops with `blocked` when it is on the run's sites and the user
@@ -205,7 +205,8 @@ of ssoxy's, and a page on an allowed site could put a host of its choice under "
 ssoxy" (a host of the run's sites, the scope the caller named), from where "Allow all N sites"
 (ADR 0061) would take it in with the rest.
 
-Chosen: `allowed()` takes a fourth argument, `asked` (true unless said otherwise), and a click's
+Chosen: `allowed()` takes a fourth argument, `asked` (false unless said otherwise, so that a caller
+that forgets it lists nothing), and the callers that carry ssoxy's own URL pass true. A click's
 check passes false, so that a page's host is never written to the list. It was simpler and safer
 than the other way the issue offers, listing such a host as asked for by the page: that needs a new
 field in the entry, a second kind of row in the popup, and a rule for "Allow all", where this

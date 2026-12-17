@@ -328,7 +328,7 @@ function loaded(tabId, start, ms = LOAD_MS, begun = false) {
 }
 
 async function actGoto(r, a) {
-  const checked = await allowed(a.url, "pages", r.scope);
+  const checked = await allowed(a.url, "pages", r.scope, true);
   if (checked.error) return checked;
   const u = checked.url;
   if (!inScope(r.scope, u.href)) return fail("out_of_scope", `${u.hostname} is not one of the action's sites`);
