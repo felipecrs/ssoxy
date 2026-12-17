@@ -16,24 +16,23 @@ use url::Url;
 /// every other one readable: the session may be in one it could not read.
 pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<Found> {
     let roots = roots();
-    // rookie says nothing of why it found no profile, so the folders it looks in are tried again.
-    let refused = || {
-        let replays = roots.iter().map(|r| crate::replay(r));
+    // rookie says nothing of why it found no profile, so the folders it looks in are tried again,
+    // and `also` is one more.
+    let refused = |also: Option<&Path>| {
+        let paths = roots.iter().map(PathBuf::as_path).chain(also);
+        let replays = paths.map(crate::replay);
         crate::denied(replays).then(|| crate::refused("Firefox", cfg!(target_os = "macos")))
     };
     let profiles = match rookie_cookies::browser_profiles("firefox") {
         Ok(profiles) => profiles,
         Err(e) => {
-            if let Some(why) = refused() {
+            if let Some(why) = refused(None) {
                 bail!("could not read the Firefox cookies for {host}: {why}");
             }
             return Err(e).context("finding Firefox's profiles");
         }
     };
-    let all = || {
-        let names = profiles.iter().map(|p| crate::path(&p.profile));
-        names.collect::<Vec<_>>().join(", ")
-    };
+    let all: Vec<_> = profiles.iter().map(|p| crate::path(&p.profile)).collect();
     let defaults = install_defaults(&roots);
     let chosen: Vec<_> = profiles
         .iter()
@@ -44,11 +43,15 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         .collect();
     if chosen.is_empty() {
         if let Some(want) = want {
-            bail!("no Firefox profile matches {want:?}; available: {}", all());
+            bail!("{}", crate::no_match("Firefox", want, &all));
         }
         // rookie lists only the profiles with a cookie store, which Firefox writes once it has a
         // cookie to keep.
         if let [default] = defaults.as_slice() {
+            // The folder of a profile the OS refuses has no store to list.
+            if let Some(why) = refused(Some(default.as_path())) {
+                bail!("could not read the Firefox cookies for {host}: {why}");
+            }
             // The answer quotes the first line: the profile's path is for the lines under it.
             let default = default.display();
             return Err(NoCookies(format!(
@@ -57,13 +60,14 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
             ))
             .into());
         }
-        if let Some(why) = refused() {
+        if let Some(why) = refused(None) {
             bail!("could not read the Firefox cookies for {host}: {why}");
         }
-        let looked: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
+        let looked: Vec<_> = roots.iter().map(|r| format!("  {}", r.display())).collect();
         bail!(
-            "no Firefox profile was found. ssoxy looked in: {}",
-            looked.join(", ")
+            "no Firefox profile was found: start Firefox, visit a site and try again, or pick \
+             another browser with --browser.\nLooked in:\n{}",
+            looked.join("\n")
         );
     }
     let (mut found, mut checked) = (Vec::new(), Vec::new());
@@ -110,7 +114,7 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         }
         bail!(
             "{}",
-            crate::unsure(&found.profile, "Firefox", host, None, &checked)
+            crate::unsure(&found.profile, "Firefox", target, None, &checked)
         );
     }
     if blocked {
@@ -120,14 +124,20 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
     if failed {
         bail!("could not read the Firefox cookies for {host}.\nChecked:\n{checked}");
     }
-    let other = if chosen.len() < profiles.len() {
-        format!(" (or pick another profile with --profile: {})", all())
+    // The first line is quoted by the answer, so the other profiles' paths come under it.
+    let (other, available) = if chosen.len() < profiles.len() {
+        let list: Vec<_> = all.iter().map(|p| format!("  {p}")).collect();
+        let list = format!("\nAvailable:\n{}", list.join("\n"));
+        (
+            " (or pick another profile with --profile, listed below)",
+            list,
+        )
     } else {
-        String::new()
+        ("", String::new())
     };
     Err(NoCookies(format!(
         "no Firefox profile has cookies for {host}. Log in to {target} in Firefox{other}, then try \
-         again.\nChecked:\n{checked}"
+         again.\nChecked:\n{checked}{available}"
     ))
     .into())
 }

@@ -53,8 +53,20 @@ with mode 000 under a temporary `HOME` gave the same issue code.
 - **A profile ssoxy was to read that gave nothing and has an error-severity issue** stops the read
   when another profile has cookies and the user named none with `--profile`. With `--profile` naming
   the readable one, the others are not asked about, and it still works. The error's first line says
-  what happened and what to do, with no path (a notification and a `401` show only that line), and
-  on Windows to quit the browser; the profiles come on the lines after.
+  what happened and what to do, with no path (a notification and a `401` show only that line); the
+  profiles come on the lines after. It says to quit the browser only for a Chromium database that
+  Windows reports as share-locked, which is what quitting mends. For any other cause, and for
+  Firefox, which keeps no lock, it says to pick a profile, to use `--method extension` or to run
+  `ssoxy cookies <url> --method cookies --browser <browser>` to see why.
+- **A folder rookie could not list, beside a profile that read, counts as a profile it could not
+  read** (a report-level `installation_enumeration_failed`): Chrome Beta's folder denied next to
+  Chrome's may hold the session. `--profile` skips it, as it skips an unread profile.
+- **The refusal is checked before `--profile` is matched.** The profile the user names may be in
+  the folder the OS hid, so "no chrome profile matches" would blame the name. For Firefox, the
+  default profile's own folder is tried again before it is called a profile with no cookies yet.
+- **The other first lines carry no path either**: "no profile matches", "no Firefox profile was
+  found" and "has no cookies yet" put the paths on the lines under them (`Available:`,
+  `Looked in:`, `Profile:`).
 
 ## Alternatives
 
@@ -78,6 +90,12 @@ looked at: a partly decrypted profile is still taken.
 ## Not measured
 
 macOS itself. The grant, its stale toggle and `tccutil reset` come from the issue's follow-up (macOS
-27.2.1), and the macOS text was never printed by a Mac. A browser that is denied next to one that
-reads (Chrome Beta next to Chrome) still takes the readable one: rookie reports the denied
-installation on the report, not on a profile.
+27.2.1), and the macOS text was never printed by a Mac.
+
+Three refusals are still not told from what rookie says, all for the same reason as the shortcut
+above (the report keeps neither the path nor the error). A profile folder, or its `Network` folder,
+with mode 000 gives `profile_has_no_cookie_source` with `<path>`, the same as a profile with no
+cookies, so ssoxy says no profile was found (measured on Linux). A `Local State` the OS refuses
+gives `local_state_invalid` and a failed database query, with no refusal text. A refused `stat` of
+the browser's root (`installation_metadata_failed`) was not tried. Each needs rookie to keep the
+path and the error kind.

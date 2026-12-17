@@ -50,10 +50,17 @@ without starting anything.
 Without `--profile`, ssoxy reads every profile of the browser and needs exactly one with cookies for
 the site. It also stops when another profile that has none could not be read, such as one whose
 cookie database is locked or denied, or whose rows won't decrypt, since the session you are signed
-in with may be in that one. The error lists the profile that has cookies and each one it could not
-read. It does not take the profile that reads fine, which could be an old session or another
-account. To go on, fix what stopped the read (on Windows, quit the browser), or pick the profile
-with `--profile`, which reads only that one.
+in with may be in that one. So does a browser folder it could not list beside one it read (Chrome
+Beta's beside Chrome's), which may hold profiles too. The error lists the profile that has cookies
+and each one it could not read. It does not take the profile that reads fine, which could be an old
+session or another account.
+
+The first line of the error says what to do, and has no path, since a notification and an answer to
+a tool show only that line. For a Chromium browser on Windows with a database the running browser
+holds locked, it is to quit the browser. Otherwise it is to pick the profile with `--profile`, which
+reads only that one, to use `--method extension`, or to run
+`ssoxy cookies <url> --method cookies --browser <browser>`, which lists what stopped each read.
+Firefox keeps no lock, so it always says the second.
 
 ### When the OS blocks the read
 
@@ -62,7 +69,8 @@ it. It asks about the app that runs ssoxy (Terminal, your editor, your agent's h
 ssoxy, so the same ssoxy reads Chrome from one app and fails from another. Where macOS shows no
 dialog, it denies the read without a word. Older versions of ssoxy then printed `local_state_invalid`
 and `no chrome profile was found`, which reads like a broken or missing Chrome. Now it says that the
-OS denied the read, for every browser and on every OS:
+OS denied the read, for every browser and on every OS, and also when `--profile` names a profile in
+the folder the OS hid:
 
 ```text
 ssoxy: could not read the chrome cookies for app.example.org: macOS is blocking the app that runs ssoxy from reading Chrome's files. ...
@@ -72,10 +80,10 @@ Either of these fixes it:
 
 - Allow the read. In System Settings > Privacy & Security > Files and Folders, find the app that
   runs ssoxy and turn on the browser's toggle under it ("Google Chrome.app" for Chrome), then quit
-  and reopen that app. Full Disk Access isn't needed. If the toggle was already on and reads still fail, macOS kept the grant for an older build
-  of that app, as happens to an app that rebuilds itself on each update. Reset it with
-  `sudo tccutil reset SystemPolicyAppDataDetailed <bundle id>`, run ssoxy once so macOS records the
-  denial again, and turn the toggle back on.
+  and reopen that app. Full Disk Access isn't needed. If the toggle was already on and reads still
+  fail, macOS kept the grant for an older build of that app, as happens to an app that rebuilds
+  itself on each update. Reset it with `sudo tccutil reset SystemPolicyAppDataDetailed <bundle id>`,
+  run ssoxy once so macOS records the denial again, and turn the toggle back on.
 - Use the [extension method](/getting-started/extension/). It gets the cookies from the browser
   and never opens its files, so macOS has nothing to ask.
 
@@ -121,8 +129,8 @@ ssoxy reads the profile Firefox opens, unless `--profile` names another. Firefox
 Developer Edition and Nightly share one list of profiles, `profiles.ini`, where each installation
 that has run names the profile it opens, even after it is removed. When the list names more than
 one, or none, ssoxy reads every profile and needs exactly one logged in to the site, and every other
-one readable (see [Profiles](#profiles)). It sends the cookies a normal window sends: not those of containers or private windows, and a partitioned cookie
-only to the site it was set under. See
+one readable (see [Profiles](#profiles)). It sends the cookies a normal window sends: not those of
+containers or private windows, and a partitioned cookie only to the site it was set under. See
 [Firefox](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#firefox) in the security model.
 
 - Session-only cookies reach the disk with Firefox's next session save, at most 15 seconds after a
