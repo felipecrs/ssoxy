@@ -58,7 +58,8 @@ writes it (a `{name}` in it is the agent's choice or one of your settings), what
 where it goes, which of your settings it sends to which host, and the titles and descriptions the agent is
 told about the tool, its params, its entry and its settings, with the official route. What a file wrote is
 shown with its control and invisible characters spelt out, and an address, a header value or an official
-address that holds one, or is over 2048 characters, is refused when the file loads. Read them.
+address that holds one, or is over 2048 characters, is refused when the file loads, and so is a tool with
+more than 32 params. Read them.
 
 At most four calls run at once, and a result is cut between items at 64 KiB (`more` and a warning say so), so an
 agent can't ask for a stream of them or for the whole answer of a big account.
@@ -121,9 +122,11 @@ does not pass for an empty account.
 `ssoxy web catalog check` loads pages and does not run API tools: a tool reads your account.
 
 - `ssoxy web catalog add file.jsonc` checks the file before it saves it: a placeholder in a host, a
-  `GET` with a body, a `fill` that finds nothing in `json` or an `each` with no `{item}`, a param that no
-  address, header or `fill` uses, a misspelt key in a field, a pointer that isn't one, an item that could hold over 8192 values and a name over 52
-  characters (a host adds `mcp__<server>__` and refuses a name over 64) all fail then, with the reason.
+  `GET` with a body, a `fill` that finds nothing in `json` or an `each` with no `{item}`, a param that
+  no address, header or `fill` uses, a misspelt key in a field, a pointer that isn't one, an item that
+  could hold over 8192 values, a tool with over 32 params, a param, setting, field or list name over
+  64 characters, and a tool name over 52 characters (a host adds `mcp__<server>__` and refuses a name
+  over 64) all fail then, with the reason.
 - A built-in entry comes with an answer recorded with invented values
   (`crates/webtools/tests/fixtures/api/<entry id>-<tool>.json`), and this repository's tests read it with
   the entry's mapping and fail unless every mapped field is in some item. That is how a change to a

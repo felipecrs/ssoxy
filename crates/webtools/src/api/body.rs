@@ -45,7 +45,7 @@ fn plain(what: &str, v: &str, max: usize) -> Result<()> {
     );
     ensure!(
         !v.chars().any(crate::sites::hidden),
-        "{what} holds an invisible formatting character"
+        "{what} holds a line separator or an invisible character"
     );
     ensure!(v != "." && v != "..", "{what} can't be `.` or `..`");
     ensure!(v.chars().count() <= max, "{what} is over {max} characters");

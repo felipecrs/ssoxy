@@ -287,12 +287,25 @@ pub struct Only {
     pub values: Vec<String>,
 }
 
-/// Whether `name` is lowercase letters, digits and `_`, starting with a letter: a param, a
-/// setting or a field.
+/// The longest param, setting, field or list name. A field name is a key in every item of an
+/// answer, so one of 100 KiB inside two lists in lists would be written thousands of times; the
+/// longest name a recipe has is 16.
+pub const KEY_MAX: usize = 64;
+
+/// Whether `name` is lowercase letters, digits and `_`, starting with a letter, and at most
+/// [`KEY_MAX`] long: a param, a setting or a field.
 pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+    name.len() <= KEY_MAX
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// A name a refusal quotes: escaped, and cut so that a name of 100 KiB isn't printed back whole.
+fn quoted(name: &str) -> String {
+    let head: String = name.chars().take(KEY_MAX).collect();
+    let more = if head.len() < name.len() { "…" } else { "" };
+    format!("{}{more}", shown(&head))
 }
 
 /// The names `{…}` in `text` holds, in order.
@@ -386,7 +399,9 @@ impl Tool {
         for (p, param) in &self.params {
             ensure!(
                 is_name(p) && !RESERVED.contains(&p.as_str()),
-                "param `{p}` is lowercase letters, digits and `_`, and not one of {RESERVED:?}"
+                "param `{}` is lowercase letters, digits and `_`, at most {KEY_MAX} of them, and not \
+                 one of {RESERVED:?}",
+                quoted(p)
             );
             ensure!(
                 !settings.contains_key(p),
@@ -683,7 +698,7 @@ impl Mapping {
         if let Some(list) = &self.list {
             ensure!(
                 is_name(list),
-                "`result.list` is lowercase letters, digits and `_`"
+                "`result.list` is lowercase letters, digits and `_`, at most {KEY_MAX} of them"
             );
             ensure!(
                 !["more", "warnings"].contains(&list.as_str()) && !list.ends_with("_total"),
@@ -739,7 +754,8 @@ fn check_fields(fields: &BTreeMap<String, Field>, depth: usize) -> Result<()> {
     for (name, field) in fields {
         ensure!(
             is_name(name),
-            "field `{name}` is lowercase letters, digits and `_`"
+            "field `{}` is lowercase letters, digits and `_`, at most {KEY_MAX} of them",
+            quoted(name)
         );
         match field {
             Field::Pointer(p) => {
@@ -787,7 +803,8 @@ impl Setting {
     pub fn validate(&self, name: &str) -> Result<()> {
         ensure!(
             is_name(name),
-            "setting `{name}` is lowercase letters, digits and `_`"
+            "setting `{}` is lowercase letters, digits and `_`, at most {KEY_MAX} of them",
+            quoted(name)
         );
         line(
             &format!("setting `{name}`'s `title`"),
