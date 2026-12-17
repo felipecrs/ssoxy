@@ -62,8 +62,9 @@ with mode 000 under a temporary `HOME` gave the same issue code.
 - **The refusal is checked before `--profile` is matched,** but only where no profile could be
   listed at all: the profile the user names may be in the folder the OS hid, and "no chrome profile
   matches" would blame the name. With a profile listed, a name that matches none is a wrong name
-  (its answer notes that another folder could not be listed). For Firefox, the profile folder named
-  by `--profile`, and the default profile's own folder, are tried again before the name or "has no
+  (its answer notes that another folder could not be listed). For Firefox, the profile folder that
+  `--profile` names by its full path (a relative path such as `Profiles/bad` never matched a
+  profile), and the default profile's own folder, are tried again before the name or "has no
   cookies yet" is said.
 - **A named profile asks the OS about itself only.** The databases of the profiles `--profile` does
   not name, and a folder rookie could not list, are no refusal for it: a named profile that read
@@ -74,11 +75,12 @@ with mode 000 under a temporary `HOME` gave the same issue code.
   worked into an error for anyone with a stale, root-owned or other-channel folder (rookie raises
   the issue for a permission denial, an I/O error, or a network home that stats and fails to list).
   So the read goes on with a note, "Another Chrome folder could not be listed ...", which
-  `ssoxy cookies` (stderr, and `warnings` with `--json`) and `ssoxy run` (at start) say
-  (`Found.warnings`). The lazy first read, the re-read lines and `ssoxy web` don't carry it. Where
-  nothing was found, the note is a line under the first of the error, which stays as it is: a
-  session that is later signed in in the browser that owns the folder is never seen, and the login
-  wait would run to its end. Only where no profile could be listed at all is it a refusal.
+  `ssoxy cookies` (stderr, and `warnings` with `--json`) and `ssoxy run` (at start, and not with
+  `--quiet`) say (`Found.warnings`). The lazy first read, the re-read lines and `ssoxy web` don't
+  carry it. Where nothing was found, the note is a line under the first of the error, which stays
+  as it is: a session that is later signed in in the browser that owns the folder is never seen,
+  and the login wait would run to its end. Only where no profile could be listed at all is it a
+  refusal.
 - **The other first lines carry no path either**, and do not repeat what was typed after
   `--profile` (a full path has the user's name): "no profile matches", "no Firefox profile was
   found" and "has no cookies yet" put the paths on the lines under them (`Named:`, `Available:`,

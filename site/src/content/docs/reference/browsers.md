@@ -62,9 +62,10 @@ second. The lines under the first have each profile and what went wrong with it.
 
 A browser folder ssoxy could not list, beside one it read (Chrome Beta's beside Chrome's), does not
 stop a read that worked, for it may be a stale folder, or one that belongs to another user.
-`ssoxy cookies` and `ssoxy run` say so in a note, since the session you meant could be in it:
-`--method extension` reads the whole browser, and `--profile` names the profile you meant. If
-nothing was found anywhere else, the error carries the same note on a line under its first.
+`ssoxy cookies` and `ssoxy run` say so in a note, since the session you meant could be in it, and
+`--quiet` hides the one `ssoxy run` prints at start. `--method extension` reads the browser profile
+that has the ssoxy extension. If nothing was found anywhere else, the error carries the same note on
+a line under its first.
 
 ### When the OS blocks the read
 

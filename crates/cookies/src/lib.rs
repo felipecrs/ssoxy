@@ -209,8 +209,8 @@ fn from_report(
 fn unlisted_note(name: &str) -> String {
     format!(
         "Another {name} folder could not be listed, so ssoxy did not look in it. If the session you \
-         meant is there, use --method extension to read the whole browser; if it is in a profile \
-         ssoxy did list, name it with --profile."
+         meant is there, use --method extension, which reads the browser profile that has the ssoxy \
+         extension."
     )
 }
 
@@ -1136,8 +1136,8 @@ mod tests {
         let note = &found.warnings[0];
         assert!(
             note.starts_with("Another Chrome folder could not be listed")
-                && note.contains("use --method extension to read the whole browser")
-                && note.contains("name it with --profile")
+                && note.contains("use --method extension, which reads the browser profile")
+                && !note.contains("--profile")
                 && !note.contains("/b/"),
             "{note}"
         );
