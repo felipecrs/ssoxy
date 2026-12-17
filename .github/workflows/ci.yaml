@@ -630,6 +630,21 @@ jobs:
           manifest=crates/extension/extension/manifest.json
           perl -pi -e "s/^  \"version\": \"0\.0\.1\",\$/  \"version\": \"${extension}\",/" "$manifest"
           grep -q "^  \"version\": \"${extension}\",\$" "$manifest"
+          # The extension that ssoxy asks for (MIN_EXTENSION, ADR 0079) can't be newer than the one this
+          # release ships: the extension keeps the version of the release that changed it, so ssoxy would
+          # ask for a version that no release carries. Compared as numbers, a part at a time.
+          min=$(sed -n 's/^pub const MIN_EXTENSION: &str = "\([0-9.]*\)";.*/\1/p' crates/extension/src/protocol.rs)
+          if [ -z "$min" ]; then
+            echo "::error title=MIN_EXTENSION::crates/extension/src/protocol.rs has no MIN_EXTENSION version to check"
+            exit 1
+          fi
+          if ! awk -v a="$min" -v b="$extension" 'BEGIN {
+            n = split(a, x, "."); m = split(b, y, ".")
+            for (i = 1; i <= (n > m ? n : m); i++) if (x[i] + 0 != y[i] + 0) exit ((x[i] + 0 > y[i] + 0) ? 1 : 0)
+          }'; then
+            echo "::error title=MIN_EXTENSION::MIN_EXTENSION is $min, newer than the $extension this release gives the extension. Tag $min or later, or lower the constant (CONTRIBUTING.md, Releases)."
+            exit 1
+          fi
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
       # BoringSSL (the quiet fetch's TLS) builds its ARM64 assembly with clang, not with the Visual

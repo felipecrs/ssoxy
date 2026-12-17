@@ -205,19 +205,20 @@ pull request changes what they test (the `changes` job in `.github/workflows/ci.
 Leave the extension's `version` in `manifest.json` at `0.0.1`. A release gives it the version of
 the tag that last changed `crates/extension/extension`.
 
-A pull request that makes ssoxy rely on something new in the extension (a field of a request that
-only a newer extension acts on, a new kind of request) sets `MIN_EXTENSION` in
+A pull request that makes ssoxy rely on something in the extension that an older extension ignores
+without a word (a field of a request that it drops) sets `MIN_EXTENSION` in
 `crates/extension/src/protocol.rs` to the version of the release that will carry that change: the
 next minor, `0.N.0`. ssoxy then tells the extension, and says in `ssoxy setup` and the dashboard,
 when it is older than that, as a note and never as a failure: after the release, users keep the old
-extension for the days a store's review takes. Only such a pull request touches it: a change that only fixes or hardens
-the extension leaves it alone ([ADR 0079](docs/adr/0079-the-binary-tells-the-extension-when-to-update.md)).
+extension for the days a store's review takes. Only such a pull request touches it. A new kind of
+request doesn't: an older extension answers it `unsupported`, and ssoxy already says to update the
+extension ([ADR 0036](docs/adr/0036-extension-protocol-v2.md)). Nor does a change that only fixes or
+hardens the extension ([ADR 0079](docs/adr/0079-the-binary-tells-the-extension-when-to-update.md)).
 
 ## Releases
 
 A maintainer pushes a `vX.Y.Z` tag on a master commit, right after its merge: there is no need to
-wait for master's CI run (a release that would send the extension does wait for the other extension
-changes that are ready, below). The release workflow's `tested` job waits for that run and fails the
+wait for master's CI run. The release workflow's `tested` job waits for that run and fails the
 release if the run fails; re-run the run's failed jobs, then the `tested` job. It also fails when
 the run takes longer than the job's 40 minutes (about one master run in ten did in December 2026) or
 does not exist yet when the tag is pushed; re-run the `tested` job. The workflow
@@ -226,6 +227,9 @@ attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store a
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how
 publishing works. It also updates the Homebrew tap, [felipecrs/tap](https://github.com/felipecrs/tap)
 ([packaging/README.md](packaging/README.md)).
+
+The one thing to wait for before tagging is the extension. A release that would send it to the stores
+waits for the other extension changes that are ready (below).
 
 ### Version numbers
 
@@ -250,6 +254,10 @@ changes into few releases:
    A change that waits for a review can ride in the next release, and one that makes ssoxy rely on
    the extension (`MIN_EXTENSION`) goes out in the release it names.
 3. Tag a version that is at least `MIN_EXTENSION`
-   (`grep MIN_EXTENSION crates/extension/src/protocol.rs`). The extension is stamped with the tag,
-   so a lower one would have users told to update to a version that no release carries, and no
-   later release without an extension change fixes it.
+   (`grep MIN_EXTENSION crates/extension/src/protocol.rs`). The extension is stamped with the
+   version of the release that changed it, and no later release without an extension change stamps
+   it again, so a lower tag would have users told to update to a version that no release carries.
+   The `build` job checks this where it stamps the version, and fails the release when
+   `MIN_EXTENSION` is newer than the extension's: delete the tag and push a higher one, or, when
+   the extension change shipped in an earlier release, lower the constant in a pull request. It
+   can't tell a constant that is too low or was never raised, which only means no note.

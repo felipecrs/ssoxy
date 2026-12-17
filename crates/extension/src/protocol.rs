@@ -14,9 +14,10 @@ pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The oldest extension that has everything this ssoxy uses (ADR 0079). An extension's version is
 /// that of the release that last changed it (`.github/extension-version.sh`), so this is a
-/// release's version too. A pull request that makes ssoxy rely on something new in the extension
-/// sets it to the release that will carry that change, and no other pull request touches it
-/// (CONTRIBUTING.md, "Releases"). 0.12.1 is the first extension that acts on `prompt` (ADR 0061).
+/// release's version too. A pull request that makes ssoxy rely on something that an older extension
+/// ignores without a word sets it to the release that will carry that change, and no other pull
+/// request touches it (CONTRIBUTING.md, "Pull requests"). 0.12.1 is the first extension that acts on
+/// `prompt` (ADR 0061). The release's `build` job fails when it is newer than the extension it ships.
 pub const MIN_EXTENSION: &str = "0.12.1";
 
 /// What an unpacked development build of the extension says (`manifest.json` before a release
@@ -143,16 +144,7 @@ mod tests {
 
     #[test]
     fn only_an_extension_older_than_the_minimum_is_told_to_update() {
-        let min = numbers(MIN_EXTENSION).expect("the minimum is a version");
-        // It can't be newer than the ssoxy that asks for it, since the extension that comes with
-        // an ssoxy is at most its version. A development build has none that parses, and only a
-        // release's tree is held to this.
-        if let Some(own) = numbers(VERSION) {
-            assert!(
-                min <= own,
-                "MIN_EXTENSION {MIN_EXTENSION} is newer than ssoxy {VERSION}"
-            );
-        }
+        assert!(numbers(MIN_EXTENSION).is_some(), "the minimum is a version");
         assert_eq!(update_to(Some("0.0.2")), Some(MIN_EXTENSION));
         assert_eq!(update_to(Some("0.4.0")), Some(MIN_EXTENSION));
         // The minimum itself, anything newer, and the same with more zeros or parts.

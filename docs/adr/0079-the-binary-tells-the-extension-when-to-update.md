@@ -68,11 +68,14 @@ to update to a version that does not exist yet.
 
 ### When it changes
 
-A pull request that makes ssoxy rely on a new capability of the extension sets `MIN_EXTENSION` to
-the version of the release that will carry that capability, which is the next minor, since a new
-feature is a minor release before 1.0. No other pull request touches it. A change that only fixes or
-hardens the extension changes nothing here: its users update when the store does. CONTRIBUTING.md,
-"Releases", has the rule and the checks for the person who tags.
+A pull request that makes ssoxy rely on a capability of the extension that an older one ignores
+without a word, such as a field of a request that it drops, sets `MIN_EXTENSION` to the version of
+the release that will carry that capability, which is the next minor, since a new feature is a minor
+release before 1.0. No other pull request touches it. A new kind of request doesn't: an older
+extension answers it `unsupported`, and ssoxy already says to update the extension (ADR 0036), so a
+bump would send every user a notice for nothing. Nor does a change that only fixes or hardens the
+extension: its users update when the store does. CONTRIBUTING.md has the rule under "Pull requests"
+and the checks for the person who tags under "Releases".
 
 ## Alternatives
 
@@ -100,9 +103,11 @@ hardens the extension changes nothing here: its users update when the store does
 - A pull request that bumps `MIN_EXTENSION` must be released as that version or a later one. If the
   release is a patch release (0.12.8 when the constant says 0.13.0), the extension is stamped 0.12.8
   and no later release without an extension change re-stamps it, so it would be told to update to a
-  version that never ships. A unit test holds the constant to the crate's version when that is a
-  release's (a development build says `0.0.0-development`, which has none); CONTRIBUTING.md asks the
-  person who tags to check it before the tag.
+  version that never ships. The `build` job checks it on a tag, where it stamps the extension's
+  version, and fails the release when the constant is newer. No unit test can: a development build
+  says `0.0.0-development`, and nothing tests after the stamp. The check can't tell a constant that
+  is too low or was never raised, which only means no note. CONTRIBUTING.md asks the person who tags
+  to look first.
 - A release that changes the extension sends it to the two stores, and a review is days. That is why
   extension changes are batched (CONTRIBUTING.md, "Releases").
 - **After a release that raises `MIN_EXTENSION`, users have the old extension for those days and
