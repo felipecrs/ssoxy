@@ -573,14 +573,19 @@ jobs:
   # manifest of them, from which mise's packslip backend picks the asset for the user's OS and
   # architecture (packslip reads them from the target triple).
   #
-  # Also on pushes to master and on pull requests that change dependencies or build settings: the ci
-  # job tests one target per OS, so this is where a dependency that breaks another target's build
-  # (aws-lc-sys and clang on Windows ARM64, say) shows up before a tag.
+  # Also on pull requests and master pushes that change dependencies or build settings (the
+  # `changes` job says): the ci job tests one target per OS, so this is where a dependency that
+  # breaks another target's build (aws-lc-sys and clang on Windows ARM64, say) shows up before a tag.
+  # A master push that changes none of them skips it, which keeps master's run off the macOS runners
+  # that a tag pushed right after the merge needs: GitHub runs 5 macOS jobs at a time per account
+  # (https://docs.github.com/en/actions/reference/limits), and v0.12.7's two macOS builds waited 36
+  # and 39 minutes for a slot (docs/adr/0073-build-on-master-only-when-the-build-changed.md).
+  # A tag can't reuse master's build: the version stamped below is compiled into the binary.
   build:
     needs: changes
     if: >-
       ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' || needs.changes.outputs.build == 'true') }}
+      needs.changes.outputs.build == 'true') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
