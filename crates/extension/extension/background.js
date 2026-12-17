@@ -180,8 +180,10 @@ function grant(host, scope) {
   return parents.sort((a, b) => a.length - b.length)[0] ?? host;
 }
 
-// The URL, if it is an http(s) URL of a site the user allowed; else {code, error}.
-async function allowed(url, what, scope) {
+// The URL, if it is an http(s) URL of a site the user allowed; else {code, error}. A refusal lists
+// the host for the popup only when ssoxy asked for the URL: with `asked` false it is an address a
+// page chose (a click's link), and a page on an allowed site must not put a host there.
+async function allowed(url, what, scope, asked = true) {
   let u;
   try {
     u = new URL(url);
@@ -201,7 +203,7 @@ async function allowed(url, what, scope) {
     const site = grant(u.hostname, scope);
     // The popup lists it under "Requested by ssoxy", so the user needn't open the site first. A
     // storage failure changes nothing about the answer.
-    await wanted.ask(chrome.storage.session, u.hostname, site).catch(() => {});
+    if (asked) await wanted.ask(chrome.storage.session, u.hostname, site).catch(() => {});
     return fail(
       "site_not_allowed",
       `the ssoxy extension is not allowed to read ${what} for ${u.hostname}. Click the ssoxy ` +

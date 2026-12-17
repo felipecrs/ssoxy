@@ -1336,6 +1336,9 @@ mod tests {
             ("example.org", None),
             ("a.b.example.co.uk", Some("example.co.uk")),
             ("example.co.uk", None),
+            // A trailing dot names the same host: the popup offers no parent for `example.org`.
+            ("example.org.", None),
+            ("a.example.org.", Some("example.org")),
             ("localhost", None),
             ("127.0.0.1", None),
         ] {

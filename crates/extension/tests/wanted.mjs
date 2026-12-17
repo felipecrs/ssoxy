@@ -1,8 +1,11 @@
 // Runs the extension's wanted.js (the "Requested by ssoxy" list, ADR 0049)
-// against an in-memory storage area, for tests/wanted.rs. Exits non-zero, saying what failed.
+// against an in-memory storage area, and the worker (background.js, act.js) against a few fakes of
+// chrome.* for what it puts in that list, for tests/wanted.rs. Exits non-zero, saying what failed.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import vm from "node:vm";
 
 const dir = join(import.meta.dirname, "..", "extension");
 await import(pathToFileURL(join(dir, "suffixes.js")));
@@ -260,5 +263,59 @@ const action = (opens = () => true) => {
   const notes = await W.diagnostics(s);
   assert.equal(notes.length, 8);
   assert.match(notes.at(-1).text, /refusal 19$/);
+}
+
+// The list is what ssoxy asked for. A page that opens an address on the run's sites that the user
+// didn't allow (a click on its link) stops there and lists nothing: any page on an allowed site
+// could otherwise put a host in the popup, to be taken in by "Allow all". A page ssoxy asked for
+// itself (`goto`) is listed. The real background.js and act.js run in a context whose `chrome` is
+// a few fakes, and anything else does nothing.
+{
+  const session = area();
+  const stub = (own = {}) =>
+    new Proxy(() => {}, {
+      get: (_, k) => (k in own ? own[k] : k === "then" || typeof k === "symbol" ? undefined : stub()),
+      apply: () => undefined,
+    });
+  const LINK = "http://sub.a.test/pay";
+  const chrome = stub({
+    runtime: stub({ getURL: (p) => `chrome-extension://x/${p}`, getManifest: () => ({ version: "0.0.1" }), connectNative: () => stub() }),
+    storage: stub({ session, local: area() }),
+    permissions: stub({ contains: async () => false, getAll: async () => ({ origins: [] }) }),
+    declarativeNetRequest: stub({ getSessionRules: async () => [], updateSessionRules: async () => {} }),
+    tabs: stub({ TAB_ID_NONE: -1, get: async (id) => ({ id, groupId: -1 }), query: async () => [] }),
+    // What the click's scripts answer in the page: the link is there, and it opens LINK.
+    scripting: stub({
+      executeScript: async ({ func }) => [
+        { result: func.name === "locate" ? { x: 1, y: 1, totals: [], text: "go" } : func.name === "read" ? { urls: [LINK], empty: false } : undefined },
+      ],
+    }),
+  });
+  const ctx = vm.createContext({
+    chrome,
+    URL,
+    console,
+    crypto,
+    navigator: {},
+    // A run's idle timer (an hour here) must not keep node running.
+    setTimeout: (f, ms) => (ms >= 3_600_000 ? setTimeout(f, ms).unref() : setTimeout(f, ms)),
+    clearTimeout,
+    importScripts: (...names) => names.forEach((n) => vm.runInContext(readFileSync(join(dir, n), "utf8"), ctx, { filename: n })),
+  });
+  vm.runInContext(readFileSync(join(dir, "background.js"), "utf8"), ctx, { filename: "background.js" });
+  // A run on a.test and its subdomains with one tab, as `open` makes it.
+  vm.runInContext(
+    `runs.set(1, { scope: ["a.test", "*.a.test"], domains: ["a.test"], tabs: new Set([7]), handed: new Set(), unguarded: new Set(), idle: 3_600_000 })`,
+    ctx,
+  );
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+
+  const click = { op: "click", run: 1, tab: 7, text: "go", target: { origins: ["http://a.test"], css: "a", text: "go" } };
+  assert.deepEqual(plain(await ctx.act(click)), { opened: null, blocked: true, url: LINK }, "the click opens nothing");
+  assert.deepEqual(await hosts(session, Date.now()), [], "a host the page chose is not listed");
+
+  const goto = await ctx.act({ op: "goto", run: 1, tab: 7, url: "http://sub.a.test/start" });
+  assert.equal(goto.code, "site_not_allowed");
+  assert.deepEqual(plain(await W.list(session)).map((e) => [e.host, e.allow]), [["sub.a.test", "*.a.test"]], "a host ssoxy asked for is");
 }
 console.log("ok");
