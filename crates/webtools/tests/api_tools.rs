@@ -316,6 +316,7 @@ fn a_missing_setting_says_what_it_is_and_where_to_put_it_and_holds_no_value() {
             &values,
             "C:/c.jsonc",
         )
+        .map(|_| ())
         .unwrap_err();
         let f = Failure::of(&e);
         assert_eq!(f.code, Code::InvalidInput);
@@ -442,7 +443,7 @@ fn a_recipe_that_could_go_wrong_live_is_refused_when_it_loads() {
 }
 
 #[test]
-fn every_built_in_tool_has_a_recorded_answer_that_meets_its_test() {
+fn every_built_in_tool_has_a_recorded_answer_that_its_mapping_reads_whole() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/api");
     let all = Sites::built_in().unwrap();
     let mut tools = 0;
@@ -465,16 +466,140 @@ fn every_built_in_tool_has_a_recorded_answer_that_meets_its_test() {
                 "{}_{name} read no item of its recorded answer",
                 site.id
             );
-            for field in tool.test.iter().flat_map(|t| &t.fields) {
-                for item in items {
-                    assert!(
-                        item.get(field).is_some(),
-                        "{}_{name}: an item lacks `{field}`: {item}",
-                        site.id
-                    );
-                }
+            // Every mapped field is in some item: a pointer that finds nothing is a recipe that
+            // has drifted from the answer it was written for.
+            for field in tool.result.fields.keys() {
+                assert!(
+                    items.iter().any(|item| item.get(field).is_some()),
+                    "{}_{name}: no item of the recorded answer has `{field}`",
+                    site.id
+                );
             }
         }
     }
     assert!(tools >= 2, "the built-in catalog ships a tool entry");
+}
+
+/// A tool as a file says it, without the checks of loading: what a call must survive if a file
+/// ever got past them.
+fn unchecked(json: Value) -> ssoxy_webtools::api::recipe::Tool {
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn a_fill_that_takes_away_the_place_of_the_next_one_is_refused_when_it_loads() {
+    let two = |template: &str, first: &str, second: &str| {
+        format!(
+            r#"{{"entries": [{{"id": "x", "name": "X", "tools": {{"t": {{
+            "title": "t",
+            "params": {{"a": {{"title": "a"}}, "b": {{"title": "b"}}}},
+            "request": {{"url": "https://a.test/", "json": {template},
+                "fill": [{{"at": "{first}", "param": "a"}}, {{"at": "{second}", "param": "b"}}]}},
+            "result": {{"fields": {{"n": "/n"}}}}}}}}}}]}}"#
+        )
+    };
+    // `/0` is a string after the first fill: there is no `/0/0` in it.
+    let e = format!(
+        "{:#}",
+        Sites::parse(&two("[[null]]", "/0", "/0/0")).unwrap_err()
+    );
+    assert!(e.contains("finds nothing in `json`"), "{e}");
+    // The other way round, and two places that don't overlap, are fine.
+    assert!(Sites::parse(&two("[[null]]", "/0/0", "/0")).is_ok());
+    assert!(Sites::parse(&two("[null, null]", "/0", "/1")).is_ok());
+}
+
+#[test]
+fn a_call_that_finds_no_place_for_a_fill_fails_and_does_not_panic() {
+    // Past the checks of loading, as if a file had got by: the place of the second fill is gone.
+    let tool = unchecked(json!({
+        "title": "t",
+        "params": {"a": {"title": "a"}, "b": {"title": "b"}},
+        "request": {"url": "https://a.test/", "json": [[null]],
+            "fill": [{"at": "/0", "param": "a"}, {"at": "/0/0", "param": "b"}]},
+        "result": {"fields": {"n": "/n"}}
+    }));
+    let given = body::given(&tool, args(json!({"a": "1", "b": "2"})).as_ref()).unwrap();
+    let e = body::prepare("x", &tool, &BTreeMap::new(), &given, &BTreeMap::new(), "c")
+        .map(|_| ())
+        .unwrap_err();
+    let f = Failure::of(&e);
+    assert_eq!(f.code, Code::InvalidInput, "{f:?}");
+    assert!(f.message.contains("finds nothing"), "{}", f.message);
+}
+
+#[test]
+fn a_value_that_looks_like_json_stays_in_its_place_in_the_body() {
+    let tool = unchecked(json!({
+        "title": "t",
+        "params": {"q": {"title": "q"}, "ids": {"title": "i", "type": "list"}},
+        "request": {"url": "https://a.test/", "json": [[null], []],
+            "fill": [{"at": "/0/0", "param": "q"}, {"at": "/1", "param": "ids", "each": ["{item}"]}]},
+        "result": {"fields": {"n": "/n"}}
+    }));
+    let evil = r#""],[null"#;
+    let other = r#"}, {\"#;
+    let given = body::given(
+        &tool,
+        args(json!({"q": evil, "ids": [evil, other]})).as_ref(),
+    )
+    .unwrap();
+    let req = body::prepare("x", &tool, &BTreeMap::new(), &given, &BTreeMap::new(), "c").unwrap();
+    let sent: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        sent,
+        json!([[evil], [[evil], [other]]]),
+        "the body grew a place of its own: {sent}"
+    );
+}
+
+#[test]
+fn a_value_is_filled_once_and_never_read_for_a_name_of_its_own() {
+    let tool = unchecked(json!({
+        "title": "t",
+        "params": {"q": {"title": "q"}},
+        "request": {"url": "https://a.test/{q}", "headers": {"X-Note": "{q}-{key}"}, "method": "GET"},
+        "result": {"fields": {"n": "/n"}}
+    }));
+    let settings = BTreeMap::from([(
+        "key".to_owned(),
+        ssoxy_webtools::api::Setting {
+            title: "k".into(),
+            about: "a".into(),
+        },
+    )]);
+    let given = body::given(&tool, args(json!({"q": "{key}"})).as_ref()).unwrap();
+    let req = body::prepare("x", &tool, &settings, &given, &key(), "c").unwrap();
+    let note = &req.headers.iter().find(|(n, _)| n == "X-Note").unwrap().1;
+    assert_eq!(note, "{key}-AIzaInventedKey");
+    assert!(!req.url.as_str().contains("AIza"), "{}", req.url);
+}
+
+#[test]
+fn only_the_traits_the_recipe_knows_reach_the_agent() {
+    let sites = home();
+    let site = sites.iter().next().unwrap();
+    let tool = &site.tools["get_device_state"];
+    let mut a = answer(STATE);
+    // A trait the recipe has no fixture for, with a value that must never come through.
+    a[0][0][1].as_array_mut().unwrap().push(json!([
+        "home.platform.traits.CameraStream",
+        [[
+            "streamUrl",
+            [null, null, "https://stream.invalid/SECRETSTREAM"]
+        ]],
+        null
+    ]));
+    let got = map::result(tool, &a).unwrap();
+    let all = got.to_string();
+    assert!(
+        !all.contains("SECRETSTREAM") && !all.contains("CameraStream"),
+        "{all}"
+    );
+    assert_eq!(got["devices"][0]["traits"].as_array().unwrap().len(), 3);
+    let said = got["warnings"].to_string();
+    assert!(
+        said.contains("left out") && said.contains("`traits`"),
+        "{said}"
+    );
 }

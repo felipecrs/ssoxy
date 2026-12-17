@@ -166,11 +166,19 @@ fn describe(site: &Site, name: &str, tool: &Recipe) -> Tool {
         tool.title.trim_end_matches('.'),
         site.name
     );
-    let annotations = ToolAnnotations::with_title(format!("{}: {}", site.name, tool.title))
-        .read_only(true)
-        .destructive(false)
-        .idempotent(true)
-        .open_world(true);
+    // `access: read` is the file author's word, and a `POST` to a `$rpc` endpoint reads as well as
+    // writes. So only an entry that ships with ssoxy, which was reviewed, tells the host that its
+    // tools only read; a user's file leaves the hints out, and the host takes the cautious default
+    // (it may change things), so it asks before a call as it would for any tool it can't vouch for.
+    let title = format!("{}: {}", site.name, tool.title);
+    let annotations = match site.source {
+        None => ToolAnnotations::with_title(title)
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(true),
+        Some(_) => ToolAnnotations::with_title(title),
+    };
     let output = or_failure(&output_schema(tool));
     let mut route = Tool::new(
         Recipe::mcp_name(&site.id, name),
@@ -335,6 +343,31 @@ mod tests {
     async fn call(host: &mut TestHost, tool: &str, args: Value) -> Value {
         host.ask("tools/call", json!({ "name": tool, "arguments": args }))
             .await
+    }
+
+    /// `access: read` is a file's own word: only a built-in entry tells the host a tool reads.
+    #[test]
+    fn a_users_file_gets_no_read_only_hint_and_a_built_in_one_does() {
+        let hints = |sites: &crate::sites::Sites| {
+            let site = sites.iter().find(|s| s.id == "google-home").unwrap();
+            let (name, tool) = site.tools.iter().next().unwrap();
+            let a = describe(site, name, tool).annotations.unwrap();
+            (a.read_only_hint, a.destructive_hint, a.idempotent_hint)
+        };
+        assert_eq!(
+            hints(&crate::sites::Sites::built_in().unwrap()),
+            (Some(true), Some(false), Some(true))
+        );
+        // The same file as the user's, in place of the built-in one.
+        let dir = tempfile::tempdir().unwrap();
+        let text = crate::sites::BUILT_IN
+            .iter()
+            .find(|(n, _)| *n == "google-home")
+            .unwrap()
+            .1;
+        std::fs::write(dir.path().join("google-home.jsonc"), text).unwrap();
+        let theirs = crate::sites::Sites::load(dir.path()).unwrap();
+        assert_eq!(hints(&theirs), (None, None, None));
     }
 
     #[tokio::test]

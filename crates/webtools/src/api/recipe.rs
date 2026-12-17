@@ -1,6 +1,7 @@
 //! The format of an API tool (ADR 0076), and the checks a file passes when it loads: what would
 //! otherwise only fail on a live call (a bad pointer, a placeholder nothing fills, a host that a
 //! param could change) fails when the catalog loads, or in `ssoxy web catalog add`.
+use super::body::{self, Given};
 use crate::actions::recipe::line;
 use anyhow::{Result, bail, ensure};
 use schemars::JsonSchema;
@@ -29,6 +30,8 @@ pub const RESULT_MAX: usize = 200;
 pub const NESTED_MAX: usize = 50;
 /// The longest an MCP tool's name is (what hosts accept).
 pub const NAME_MAX: usize = 64;
+/// The most values an `only` lists.
+pub const ONLY_MAX: usize = 50;
 /// The most bytes of a request body template.
 const BODY_MAX: usize = 16 * 1024;
 /// Headers a recipe can't set: the session is the credential, and `ssoxy request` refuses them.
@@ -62,7 +65,9 @@ pub struct Tool {
     /// characters, one line.
     #[serde(default)]
     pub about: Option<String>,
-    /// `read` (the default) is the only one served.
+    /// `read` (the default) is the only one served. It is the file author's word: a request can't
+    /// tell ssoxy whether it changes anything (every call of a Google `$rpc` API is a `POST`), so
+    /// only an entry that ships with ssoxy tells the MCP host that its tools only read.
     #[serde(default)]
     pub access: Access,
     /// What the agent gives, by name. `{name}` in the `url` and the `headers` takes it, and
@@ -73,23 +78,6 @@ pub struct Tool {
     pub request: Request,
     /// What of the answer reaches the agent.
     pub result: Mapping,
-    /// What a good answer has, for `ssoxy web catalog check`.
-    #[serde(default)]
-    pub test: Option<ToolTest>,
-}
-
-/// What `ssoxy web catalog check` runs a tool with, and what it expects.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
-pub struct ToolTest {
-    /// The params to call it with, by name. The check reads the user's own account, so it uses
-    /// no value of a real person: a param that needs one is left to the user (`ssoxy web catalog
-    /// check` skips such a tool).
-    #[serde(default)]
-    pub params: BTreeMap<String, Value>,
-    /// The fields that an item of a good answer holds. At least one item must come back.
-    #[serde(default)]
-    pub fields: Vec<String>,
 }
 
 /// The type of a param.
@@ -240,6 +228,21 @@ pub struct Nested {
     /// At most this many ([`NESTED_MAX`] when left out, and never more).
     #[serde(default)]
     pub max: Option<usize>,
+    /// Keep only the elements whose value at a pointer is in a list. An element that is not in it
+    /// is left out, and the answer says how many were: a list of things the recipe knows keeps a
+    /// field it never saw (a stream's address, a network's name) from reaching the agent.
+    #[serde(default)]
+    pub only: Option<Only>,
+}
+
+/// Which elements of a list inside an item to keep.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Only {
+    /// The pointer, relative to the element, to a string.
+    pub at: String,
+    /// The values to keep: at least one, at most [`ONLY_MAX`].
+    pub values: Vec<String>,
 }
 
 /// Whether `name` is lowercase letters, digits and `_`, starting with a letter: a param, a
@@ -329,14 +332,6 @@ impl Tool {
         }
         self.request.validate(&self.params, settings)?;
         self.result.validate()?;
-        if let Some(test) = &self.test {
-            for field in &test.fields {
-                ensure!(
-                    self.result.fields.contains_key(field),
-                    "`test` expects the field `{field}`, which `result` doesn't have"
-                );
-            }
-        }
         Ok(())
     }
 
@@ -435,6 +430,8 @@ impl Request {
                 BODY_MAX / 1024
             );
         }
+        // Each fill is made on the template as the fills before it left it, with a value of its
+        // param's kind: a place that an earlier fill took away is a place that isn't there.
         let mut template = self.json.clone();
         for fill in &self.fill {
             let Some(body) = template.as_mut() else {
@@ -451,27 +448,18 @@ impl Request {
                     fill.param
                 );
             };
-            let at = body.pointer_mut(&fill.at);
-            match (&fill.each, param.kind) {
-                (Some(_), Kind::List) => {
-                    ensure!(
-                        at.is_some_and(|v| v.is_array()),
-                        "`fill` at {:?} with `each` needs an array there in `json`",
-                        fill.at
-                    );
-                }
-                (Some(_), _) => bail!(
-                    "`fill`'s `each` is for a `list` param, `{}` isn't",
-                    fill.param
-                ),
-                (None, _) => {
-                    ensure!(
-                        at.is_some(),
-                        "`fill` at {:?} finds nothing in `json`: put a `null` where the value goes",
-                        fill.at
-                    );
-                }
-            }
+            ensure!(
+                fill.each.is_none() || param.kind == Kind::List,
+                "`fill`'s `each` is for a `list` param, `{}` isn't",
+                fill.param
+            );
+            let sample = match param.kind {
+                Kind::String => Given::Text("x".into()),
+                Kind::Integer => Given::Int(0),
+                Kind::Boolean => Given::Bool(false),
+                Kind::List => Given::List(vec!["x".into()]),
+            };
+            body::apply(body, fill, &sample).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
         Ok(())
     }
@@ -549,6 +537,20 @@ fn check_fields(fields: &BTreeMap<String, Field>, depth: usize) -> Result<()> {
                     n.max.is_none_or(|m| (1..=NESTED_MAX).contains(&m)),
                     "field `{name}`: `max` is 1 to {NESTED_MAX}"
                 );
+                if let Some(only) = &n.only {
+                    ensure!(
+                        is_pointer(&only.at),
+                        "field `{name}`: `only.at` {:?} is no JSON Pointer",
+                        only.at
+                    );
+                    ensure!(
+                        (1..=ONLY_MAX).contains(&only.values.len()),
+                        "field `{name}`: `only.values` holds 1 to {ONLY_MAX} values"
+                    );
+                    for v in &only.values {
+                        line(&format!("field `{name}`'s `only` value"), v, VALUE_MAX)?;
+                    }
+                }
                 check_fields(&n.fields, depth + 1)?;
             }
         }

@@ -684,6 +684,17 @@
             "integer",
             "null"
           ]
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Only"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keep only the elements whose value at a pointer is in a list. An element that is not in it is left out, and the answer says how many were: a list of things the recipe knows keeps a field it never saw (a stream's address, a network's name) from reaching the agent."
         }
       },
       "required": [
@@ -708,6 +719,28 @@
       "required": [
         "url",
         "note"
+      ],
+      "type": "object"
+    },
+    "Only": {
+      "additionalProperties": false,
+      "description": "Which elements of a list inside an item to keep.",
+      "properties": {
+        "at": {
+          "description": "The pointer, relative to the element, to a string.",
+          "type": "string"
+        },
+        "values": {
+          "description": "The values to keep: at least one, at most [`ONLY_MAX`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "values"
       ],
       "type": "object"
     },
@@ -1684,7 +1717,7 @@
               "$ref": "#/definitions/Access"
             }
           ],
-          "description": "`read` (the default) is the only one served."
+          "description": "`read` (the default) is the only one served. It is the file author's word: a request can't tell ssoxy whether it changes anything (every call of a Google `$rpc` API is a `POST`), so only an entry that ships with ssoxy tells the MCP host that its tools only read."
         },
         "params": {
           "additionalProperties": {
@@ -1709,17 +1742,6 @@
           ],
           "description": "What of the answer reaches the agent."
         },
-        "test": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ToolTest"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "What a good answer has, for `ssoxy web catalog check`."
-        },
         "title": {
           "description": "What the tool does, said to the agent in its list: one line.",
           "type": "string"
@@ -1730,27 +1752,6 @@
         "request",
         "result"
       ],
-      "type": "object"
-    },
-    "ToolTest": {
-      "additionalProperties": false,
-      "description": "What `ssoxy web catalog check` runs a tool with, and what it expects.",
-      "properties": {
-        "fields": {
-          "default": [],
-          "description": "The fields that an item of a good answer holds. At least one item must come back.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "params": {
-          "additionalProperties": true,
-          "default": {},
-          "description": "The params to call it with, by name. The check reads the user's own account, so it uses no value of a real person: a param that needs one is left to the user (`ssoxy web catalog check` skips such a tool).",
-          "type": "object"
-        }
-      },
       "type": "object"
     },
     "Unwrap": {

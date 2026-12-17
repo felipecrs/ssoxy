@@ -316,6 +316,7 @@ mod tests {
             replaces_built_in: false,
             sign_in: false,
             actions: Vec::new(),
+            tools: false,
         };
         let action = |id: &str, param: &str| ActionRow {
             id: id.to_owned(),

@@ -198,6 +198,12 @@ fn a_call_reaches_the_service_with_the_session_and_gives_back_only_the_mapped_fi
         said.contains("Unofficial") && said.contains("the official one, paid"),
         "{said}"
     );
+    // `access: read` is a user file's own word: the host is not told that the tool only reads.
+    let hints = &tool["annotations"];
+    assert!(
+        hints.get("readOnlyHint").is_none() && hints.get("destructiveHint").is_none(),
+        "{tool}"
+    );
 
     // Without the setting: a failure that says where to put it, and no request.
     let ids = json!({"ids": ["dev-001", "dev-002"]});
@@ -299,4 +305,63 @@ fn a_recipe_whose_host_is_not_allowed_is_not_served() {
         "{tools}"
     );
     assert!(seen.lock().unwrap().is_empty());
+}
+
+/// The files of a run that has the recipe, the key and the host allowed.
+fn ready(port: u16) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("catalog")).unwrap();
+    std::fs::write(dir.path().join("catalog/fake.jsonc"), recipe(port)).unwrap();
+    let config = dir.path().join("config.jsonc");
+    std::fs::write(
+        &config,
+        r#"{"allow": ["127.0.0.1"], "web": {"settings": {"fake": {"key": "AIzaInventedKey"}}}}"#,
+    )
+    .unwrap();
+    (dir, config)
+}
+
+#[test]
+fn an_allow_taken_away_while_the_server_runs_stops_the_next_call() {
+    let (port, seen) = upstream(LIST);
+    let (dir, config) = ready(port);
+    let mut mcp = Mcp::start(dir.path());
+    let ids = json!({"ids": ["dev-001"]});
+    assert_eq!(mcp.call("fake_list_things", ids.clone())["isError"], false);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    // The tool is still in the list the host read, but the user took the host out of `allow`.
+    std::fs::write(
+        &config,
+        r#"{"allow": ["example.org"], "web": {"settings": {"fake": {"key": "AIzaInventedKey"}}}}"#,
+    )
+    .unwrap();
+    let refused = mcp.call("fake_list_things", ids);
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(
+        refused["structuredContent"]["error"]["code"], "site_not_allowed",
+        "{refused}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "no second request was made");
+}
+
+#[test]
+fn an_answer_over_the_cap_ends_the_call_with_that_error_and_does_not_hang() {
+    // 17 MiB of answer, one over the 16 the tool reads: the command is stopped, not waited for.
+    let big: &'static str =
+        Box::leak(format!("[{}]", "1,".repeat(9 * 1024 * 1024)).into_boxed_str());
+    let (port, _) = upstream(big);
+    let (dir, _) = ready(port);
+    let mut mcp = Mcp::start(dir.path());
+    let started = std::time::Instant::now();
+    let got = mcp.call("fake_list_things", json!({"ids": ["dev-001"]}));
+    assert_eq!(got["isError"], true, "{got}");
+    let said = got["structuredContent"]["error"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(said.contains("16 MiB"), "{got}");
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "it took {:?}",
+        started.elapsed()
+    );
 }

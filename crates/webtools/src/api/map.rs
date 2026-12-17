@@ -15,9 +15,8 @@ const TEXT_MAX: usize = 200;
 pub fn result(tool: &Tool, answer: &Value) -> anyhow::Result<Value> {
     let m = &tool.result;
     let mut warnings = BTreeSet::new();
-    let whole = [answer.clone()];
     let elements: &[Value] = match &m.each {
-        None => &whole,
+        None => std::slice::from_ref(answer),
         Some(at) => match answer.pointer(at) {
             Some(Value::Array(all)) => all,
             // The service leaves out an empty list as often as it sends one.
@@ -105,11 +104,26 @@ fn object(
                         &[]
                     }
                 };
-                let max = n.max.unwrap_or(NESTED_MAX).min(NESTED_MAX);
-                if all.len() > max {
-                    warnings.insert(format!("field `{name}` was cut at {max} of {}", all.len()));
+                // Only what the recipe knows: the rest is counted, never read.
+                let kept: Vec<&Value> = all
+                    .iter()
+                    .filter(|e| match &n.only {
+                        Some(only) => (e.pointer(&only.at).and_then(Value::as_str))
+                            .is_some_and(|v| only.values.iter().any(|o| o == v)),
+                        None => true,
+                    })
+                    .collect();
+                if kept.len() < all.len() {
+                    warnings.insert(format!(
+                        "some elements of `{name}` were left out: the recipe keeps only the ones \
+                         it knows"
+                    ));
                 }
-                let nested: Vec<Value> = (all.iter().take(max))
+                let max = n.max.unwrap_or(NESTED_MAX).min(NESTED_MAX);
+                if kept.len() > max {
+                    warnings.insert(format!("field `{name}` was cut at {max} of {}", kept.len()));
+                }
+                let nested: Vec<Value> = (kept.into_iter().take(max))
                     .map(|e| object(&n.fields, e, warnings))
                     .filter(|o| !o.is_empty())
                     .map(Value::Object)

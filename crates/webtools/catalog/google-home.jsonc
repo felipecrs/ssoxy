@@ -44,12 +44,11 @@
               "maker": "/16/0",
               "model": "/16/1"
             }
-          },
-          "test": { "fields": ["id", "name"] }
+          }
         },
         "get_device_state": {
           "title": "Get the state of some devices of the user's Google Home",
-          "about": "Each device comes with its traits (such as volume, on and off, media, online), and each trait with its parameters as key and value.",
+          "about": "Each device comes with its traits (on and off, volume, media state, device status), and each trait with its parameters as key and value. Other traits are left out.",
           "params": {
             "device_ids": {
               "title": "The `id` of each device, from `google-home_list_devices`",
@@ -77,6 +76,17 @@
               "id": "/0/0",
               "traits": {
                 "each": "/1",
+                // Only the traits whose values this recipe has been checked against. A device has
+                // others (a camera's stream address, a network's name), which never reach the agent.
+                "only": {
+                  "at": "/0",
+                  "values": [
+                    "home.platform.traits.OnOff",
+                    "home.platform.traits.Volume",
+                    "home.platform.traits.MediaState",
+                    "home.platform.traits.DeviceStatus"
+                  ]
+                },
                 "fields": {
                   "name": "/0",
                   "parameters": {

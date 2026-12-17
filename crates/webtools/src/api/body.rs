@@ -1,7 +1,7 @@
 //! The agent's values into the request of an API tool: the URL, the headers and the body. A value is
 //! checked as an action's param is (ADR 0019), goes into a URL percent-encoded, and never reaches
 //! the scheme or the host, so it can't send the session elsewhere.
-use super::recipe::{Kind, LIST_MAX, Tool, VALUE_MAX, placeholders};
+use super::recipe::{Fill, Kind, LIST_MAX, Tool, VALUE_MAX};
 use crate::failure::{Code, Failure};
 use anyhow::{Result, ensure};
 use serde_json::{Map, Value};
@@ -17,8 +17,8 @@ pub enum Given {
     List(Vec<String>),
 }
 
-/// A request ready to go out: what `ssoxy request` is told.
-#[derive(Debug)]
+/// A request ready to go out: what `ssoxy request` is told. It has no `Debug`: it holds the
+/// user's settings and the agent's values, and nothing should print them by accident.
 pub struct Prepared {
     pub url: Url,
     pub method: String,
@@ -161,7 +161,9 @@ pub fn prepare(
                 Given::Text(s) => s.clone(),
                 Given::Int(i) => i.to_string(),
                 Given::Bool(b) => b.to_string(),
-                Given::List(_) => unreachable!("a list is no placeholder: checked at load"),
+                Given::List(_) => {
+                    return Err(invalid(format!("`{name}` is a list: it goes in the body")));
+                }
             };
             return Ok(match encode {
                 true => encoded(&text),
@@ -181,7 +183,9 @@ pub fn prepare(
             ))
             .into());
         }
-        secrets.push(v.to_owned());
+        if !secrets.iter().any(|s| s == v) {
+            secrets.push(v.to_owned());
+        }
         Ok(match encode {
             true => encoded(v),
             false => v.to_owned(),
@@ -203,32 +207,10 @@ pub fn prepare(
         Some(template) => {
             let mut body = template.clone();
             for f in &req.fill {
-                let g = given
-                    .get(&f.param)
-                    .expect("a fill's param is the tool's: checked at load");
-                match &f.each {
-                    None => {
-                        let at = body
-                            .pointer_mut(&f.at)
-                            .expect("a fill's place is in the body: checked at load");
-                        *at = match g {
-                            Given::Text(s) => Value::String(s.clone()),
-                            Given::Int(i) => Value::from(*i),
-                            Given::Bool(b) => Value::Bool(*b),
-                            Given::List(all) => {
-                                Value::Array(all.iter().cloned().map(Value::String).collect())
-                            }
-                        };
-                    }
-                    Some(each) => {
-                        let Given::List(items) = g else {
-                            unreachable!("`each` is for a list: checked at load")
-                        };
-                        let at = body.pointer_mut(&f.at).and_then(Value::as_array_mut);
-                        let at = at.expect("a fill's place is an array: checked at load");
-                        at.extend(items.iter().map(|item| with_item(each, item)));
-                    }
-                }
+                let Some(g) = given.get(&f.param) else {
+                    return Err(invalid(format!("`fill` names the param `{}`", f.param)));
+                };
+                apply(&mut body, f, g).map_err(invalid)?;
             }
             if !headers
                 .iter()
@@ -255,12 +237,56 @@ fn encoded(text: &str) -> String {
     e.replace('+', "%20")
 }
 
-/// `template` with each `{name}` replaced by what `get` says.
-fn fill(template: &str, mut get: impl FnMut(&str) -> Result<String>) -> Result<String> {
-    let mut out = template.to_owned();
-    for name in placeholders(template) {
-        out = out.replace(&format!("{{{name}}}"), &get(name)?);
+/// What `fill` of a tool's `request` puts into `body`: one value at its place, or for a list one
+/// element per item onto the array there. The same code runs when the file loads (with a sample
+/// value, fill after fill) and at a call, so a place that is there for one is there for the other;
+/// a failure says which place is missing and never panics.
+pub fn apply(body: &mut Value, fill: &Fill, given: &Given) -> std::result::Result<(), String> {
+    match (&fill.each, given) {
+        (None, g) => {
+            let Some(at) = body.pointer_mut(&fill.at) else {
+                return Err(format!(
+                    "`fill` at {:?} finds nothing in `json` (after the fills before it): put a \
+                     `null` where the value goes",
+                    fill.at
+                ));
+            };
+            *at = match g {
+                Given::Text(s) => Value::String(s.clone()),
+                Given::Int(i) => Value::from(*i),
+                Given::Bool(b) => Value::Bool(*b),
+                Given::List(all) => Value::Array(all.iter().cloned().map(Value::String).collect()),
+            };
+        }
+        (Some(each), Given::List(items)) => {
+            let Some(at) = body.pointer_mut(&fill.at).and_then(Value::as_array_mut) else {
+                return Err(format!(
+                    "`fill` at {:?} with `each` needs an array there in `json` (after the fills \
+                     before it)",
+                    fill.at
+                ));
+            };
+            at.extend(items.iter().map(|item| with_item(each, item)));
+        }
+        (Some(_), _) => return Err("`fill`'s `each` is for a `list` param".to_owned()),
     }
+    Ok(())
+}
+
+/// `template` with each `{name}` replaced by what `get` says, in one pass: what `get` gives is
+/// never read again for a `{name}` of its own, so a value can't name another one.
+fn fill(template: &str, mut get: impl FnMut(&str) -> Result<String>) -> Result<String> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&get(&rest[open + 1..open + close])?);
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
     Ok(out)
 }
 

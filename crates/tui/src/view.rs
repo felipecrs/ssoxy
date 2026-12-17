@@ -861,6 +861,7 @@ mod tests {
     fn a_secret_in_the_log_or_the_config_never_reaches_the_screen() {
         let secret_config = r#"{
   "allow": ["a.example"],
+  "web": { "settings": { "google-home": { "key": "SETTINGSECRET" } } },
   "sites": { "a": {
     "url": "https://user:hunter2pw@a.example/path?access_token=QUERYSECRET",
     "env": { "API_TOKEN": "ENVSECRET" },
@@ -886,7 +887,8 @@ mod tests {
             }
             all.push_str(&screen(&a, 80, 24, &theme()));
         }
-        // The site's own keys, in the Settings tab: its address, and `env` and `command`.
+        // The site's own keys, in the Settings tab: its address, `env` and `command`, and the
+        // `web.settings` of the API tools.
         a.tab = Tab::Settings;
         a.key(press(KeyCode::Char('s')));
         for _ in 0..30 {
@@ -905,6 +907,7 @@ mod tests {
             "hunter2pw",
             "ENVSECRET",
             "ARGSECRET",
+            "SETTINGSECRET",
         ] {
             assert!(!all.contains(secret), "{secret} is on the screen");
         }
