@@ -28,6 +28,10 @@ pub const READ_ONLY: &[(&str, &str)] = &[
         "web.settings",
         "the file: it holds what API tools need, such as a key",
     ),
+    (
+        "web.extensions",
+        "the file: each folder runs in ssoxy's own browser, where it reads what the browser holds",
+    ),
 ];
 
 /// What a field holds, and so how it is edited.

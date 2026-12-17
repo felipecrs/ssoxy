@@ -277,8 +277,9 @@ they would refuse, such as a `profile` on a site that no longer reads cookies, F
 extension or Vivaldi with it, or a port out of range, is refused with the reason and the file is
 not touched. A key set to `false` in the file shows as `false`, not as unset. Each change
 is a `tui set <key>` or `tui site set <key>` line in the log, with the key and never the value. A
-list (`allow`, edited in the Sites tab, and a site's `login-cookie`) or a map (`points-value`) is
-read only here, and `Enter` on it says where to change it; a site's `env` and `command` are never
+list (`allow`, edited in the Sites tab, `web.extensions` and a site's `login-cookie`) or a map
+(`points-value`) is read only here, and `Enter` on it says where to change it. `web.extensions`
+shows how many folders it lists and never which, since each folder runs in ssoxy's own browser; a site's `env` and `command` are never
 shown; and a key this version skips reading the file is listed at the bottom with where it is.
 Every key of the config file's schema is a row, the quiet fetch (`web.quiet`) and the overlay's
 `notify` included: a test fails on a key that has neither a row nor a place in that list. A row

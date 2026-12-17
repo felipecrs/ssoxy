@@ -157,8 +157,8 @@ pub struct Config {
     warnings: Vec<String>,
 }
 
-/// `ssoxy web`'s own `method`, `browser`, `render` and `quiet` (ADR 0050, ADR 0068), and the
-/// `settings` of API tools (ADR 0076).
+/// `ssoxy web`'s own `method`, `browser`, `render` and `quiet` (ADR 0050, ADR 0068), the
+/// `extensions` of its own browser (ADR 0078) and the `settings` of API tools (ADR 0076).
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
@@ -194,6 +194,17 @@ pub struct Web {
     /// another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
+    /// Folders of unpacked browser extensions that ssoxy loads into its own browser, the one it
+    /// starts without a window (see `render`): `["~/ssoxy/ublock-origin-lite"]`. Each is a full
+    /// path, or one under `~/`, to a folder with a `manifest.json`. An extension reads what the
+    /// browser holds: every page it loads, and the session ssoxy copies into it for the hosts in
+    /// `allow`. List only extensions you trust. ssoxy loads nothing you did not list and
+    /// downloads nothing. A folder that is missing or that the browser refuses is left out, and
+    /// the answer says so in `warnings`. Your own browser, under `extension` with no `render`,
+    /// keeps the extensions it has and gets none from here. Only Chromium-based browsers load
+    /// them, and not extensions that still use Manifest V2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
     /// The values the API tools of a catalog entry need (ADR 0076), by the entry's id and the
     /// setting's name: `{"google-home": {"key": "AIza..."}}`. The entry says what each one is and
     /// where to find it. `ssoxy web mcp` reads them at each call, so a tool that fails for want of
@@ -379,15 +390,8 @@ impl Site {
         let Some((program, args)) = self.command.split_first() else {
             return vec![name.to_owned()];
         };
-        let program = home_relative(program)
-            .and_then(|rest| {
-                let rest = rest.replace('/', std::path::MAIN_SEPARATOR_STR);
-                dirs::home_dir()?
-                    .join(rest)
-                    .into_os_string()
-                    .into_string()
-                    .ok()
-            })
+        let program = under_home(program)
+            .and_then(|p| p.into_os_string().into_string().ok())
             .unwrap_or_else(|| program.clone());
         [program].into_iter().chain(args.iter().cloned()).collect()
     }
@@ -397,6 +401,12 @@ impl Site {
 fn home_relative(p: &str) -> Option<&str> {
     p.strip_prefix("~/")
         .or_else(|| p.strip_prefix("~\\").filter(|_| cfg!(windows)))
+}
+
+/// `p` in the home directory, when it starts with `~/` and the system has a home directory.
+fn under_home(p: &str) -> Option<PathBuf> {
+    let rest = home_relative(p)?.replace('/', std::path::MAIN_SEPARATOR_STR);
+    Some(dirs::home_dir()?.join(rest))
 }
 
 fn is_false(b: &bool) -> bool {
@@ -877,6 +887,15 @@ impl Config {
     /// it. A `--render` flag overrides it.
     pub fn web_render(&self) -> Option<BrowserKind> {
         self.web.as_ref()?.render.map(|r| r.0)
+    }
+
+    /// The folders of `web.extensions`, a `~/` as the home directory. Not checked: a folder that
+    /// isn't there is for whoever loads it to say.
+    pub fn web_extensions(&self) -> Vec<PathBuf> {
+        let listed = self.web.iter().flat_map(|w| &w.extensions);
+        listed
+            .map(|p| under_home(p).unwrap_or_else(|| p.into()))
+            .collect()
     }
 
     /// Whether the extension has anything to do for this config: `ssoxy web` uses it, or some site
@@ -2856,6 +2875,30 @@ mod tests {
             config.warnings
         );
         assert!(Config::parse(r#"{"web": {"method": "nope"}}"#).is_err());
+    }
+
+    /// `web.extensions` is a list of folders, which only `~/` is written against: nothing else is
+    /// checked until ssoxy's own browser loads it.
+    #[test]
+    fn the_extensions_of_ssoxys_own_browser_are_folders_with_a_home_written_as_tilde() {
+        assert!(Config::parse("{}").unwrap().web_extensions().is_empty());
+        let listed = r#"{"web": {"extensions": ["~/ext/a", "/opt/b", "relative/c"]}}"#;
+        let got = Config::parse(listed).unwrap().web_extensions();
+        let home = dirs::home_dir().unwrap();
+        let rest = |p: &str| p.replace('/', std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(
+            got,
+            [
+                home.join(rest("ext/a")),
+                PathBuf::from("/opt/b"),
+                PathBuf::from("relative/c"),
+            ]
+        );
+        assert!(Config::parse(r#"{"web": {"extensions": "a"}}"#).is_err());
+        // A list that is empty is not written back.
+        let written =
+            serde_json::to_string(&Config::parse(r#"{"web": {"extensions": []}}"#).unwrap());
+        assert!(!written.unwrap().contains("extensions"));
     }
 
     #[cfg(feature = "schema")]
