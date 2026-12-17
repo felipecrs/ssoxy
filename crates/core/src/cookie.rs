@@ -38,7 +38,9 @@ pub struct Found {
     pub profile: String,
     pub cookies: Vec<Cookie>,
     /// What the user should know about this read, one sentence each, with no path and no cookie
-    /// value: ssoxy prints them after the profile line and puts them in `--json`'s `warnings`.
+    /// value. `ssoxy cookies` prints them after the profile line and puts them in `--json`'s
+    /// `warnings`, and `ssoxy run` prints them at start. The first read that waits for the first
+    /// request, the re-read lines and `ssoxy web` do not carry them.
     pub warnings: Vec<String>,
 }
 
