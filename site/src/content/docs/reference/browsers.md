@@ -29,9 +29,10 @@ that key without asking (see
 [macOS Keychain prompts](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#macos-keychain-prompts)).
 
 ² On Windows, a running Chromium browser keeps its cookie database locked, so ssoxy can only read
-it while that browser is closed. ssoxy stops with an error saying so. Closing the browser also
-deletes session-only cookies unless it is set to continue where you left off, so use the site's
-"remember me" option if it has one.
+it while that browser is closed. ssoxy stops with an error saying so, also when another profile
+reads fine and has cookies for the site: the session may be in the locked one (see
+[Profiles](#profiles)). Closing the browser also deletes session-only cookies unless it is set to
+continue where you left off, so use the site's "remember me" option if it has one.
 
 ³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption ("v20").
 Reading them means injecting code into a browser to ask its elevation service for the key, which is
@@ -43,6 +44,16 @@ Firefox runs, on every OS (see [Firefox](#firefox)).
 When the cookies method finds no session, it lists every profile it checked and what went wrong
 with each on stderr. Run `ssoxy cookies <url> --method cookies --browser <browser>` to see that list
 without starting anything.
+
+### Profiles
+
+Without `--profile`, ssoxy reads every profile of the browser and needs exactly one with cookies for
+the site. It also stops when another profile that has none could not be read, such as one whose
+cookie database is locked or denied, or whose rows won't decrypt, since the session you are signed
+in with may be in that one. The error lists the profile that has cookies and each one it could not
+read. It does not take the profile that reads fine, which could be an old session or another
+account. To go on, fix what stopped the read (on Windows, quit the browser), or pick the profile
+with `--profile`, which reads only that one.
 
 ### When the OS blocks the read
 
@@ -60,8 +71,8 @@ ssoxy: could not read the chrome cookies for app.example.org: macOS is blocking 
 Either of these fixes it:
 
 - Allow the read. In System Settings > Privacy & Security > Files and Folders, find the app that
-  runs ssoxy, turn on the browser under it, then quit and reopen that app. Full Disk Access isn't
-  needed. If the toggle was already on and reads still fail, macOS kept the grant for an older build
+  runs ssoxy and turn on the browser's toggle under it ("Google Chrome.app" for Chrome), then quit
+  and reopen that app. Full Disk Access isn't needed. If the toggle was already on and reads still fail, macOS kept the grant for an older build
   of that app, as happens to an app that rebuilds itself on each update. Reset it with
   `sudo tccutil reset SystemPolicyAppDataDetailed <bundle id>`, run ssoxy once so macOS records the
   denial again, and turn the toggle back on.
@@ -109,8 +120,8 @@ out for `--quiet` runs and shims, which would repeat them on every call, and not
 ssoxy reads the profile Firefox opens, unless `--profile` names another. Firefox, ESR, Beta,
 Developer Edition and Nightly share one list of profiles, `profiles.ini`, where each installation
 that has run names the profile it opens, even after it is removed. When the list names more than
-one, or none, ssoxy reads every profile and needs exactly one logged in to the site. It sends the
-cookies a normal window sends: not those of containers or private windows, and a partitioned cookie
+one, or none, ssoxy reads every profile and needs exactly one logged in to the site, and every other
+one readable (see [Profiles](#profiles)). It sends the cookies a normal window sends: not those of containers or private windows, and a partitioned cookie
 only to the site it was set under. See
 [Firefox](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#firefox) in the security model.
 

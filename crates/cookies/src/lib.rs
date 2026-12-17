@@ -33,9 +33,10 @@ pub struct SourceArgs {
     #[arg(long, value_enum)]
     pub browser: Browser,
     /// Profile to read, by directory name ("Default", "Profile 2"), profile name or full path.
-    /// Without it, ssoxy reads every profile and needs exactly one with cookies for the target,
-    /// except when Firefox's profiles.ini names the profile of exactly one installation (a removed
-    /// one counts): then it reads that profile.
+    /// Without it, ssoxy reads every profile and needs exactly one with cookies for the target, and
+    /// stops if another could not be read (its database locked, say), since the session may be in
+    /// that one. Firefox is the exception when its profiles.ini names the profile of exactly one
+    /// installation (a removed one counts): then it reads that profile.
     #[arg(long)]
     pub profile: Option<String>,
 }
@@ -109,7 +110,8 @@ impl CookieSource for RookieSource {
 /// Reads the cookie store of the browser named in `src` and returns exactly the cookies it would
 /// send to `target`, applying RFC 6265 selection via [`select_cookies`]. Fails when no profile,
 /// or more than one, has cookies for the target: ssoxy never sends a request without a session,
-/// and never guesses which profile you meant.
+/// and never guesses which profile you meant. It fails too when a profile with no cookies could
+/// not be read, though another has some: the session may be in the one it could not read.
 ///
 /// Blocking (SQLite + decryption); core calls it from a blocking thread.
 pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
@@ -137,7 +139,9 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
             profile_names(&report).join(", ")
         );
     }
-    if let Some(found) = choose(selected.found, &selected.unreadable, browser, &host)? {
+    // Where a running browser keeps its database locked, quitting it is the first thing to try.
+    let quit = cfg!(windows).then(|| src.browser.name());
+    if let Some(found) = choose(selected.found, &selected.unreadable, browser, &host, quit)? {
         return Ok(found);
     }
     // Never carry on without a session: requests would go out anonymously, and a site that
@@ -261,13 +265,20 @@ fn failed(p: &ProfileExtraction) -> bool {
 /// Why a profile that has cookies for `host` is not used: another profile ssoxy was to read, which
 /// may be the one you are signed in with, could not be read. Taking the one that could be read
 /// would send an old or another account's session without a word.
-fn unsure(found: &str, unreadable: &[String], browser: &str, host: &str, checked: &str) -> String {
+///
+/// The first line says what happened and what to do, with no path: it is what a notification and a
+/// `401` show ([`ssoxy_core::notify::first_line`]). The profiles come on the lines after. `quit` is
+/// the browser to quit first, where a running one is the likeliest reason a read failed.
+fn unsure(found: &str, browser: &str, host: &str, quit: Option<&str>, checked: &str) -> String {
+    let fix = match quit {
+        Some(name) => format!("Quit {name} completely (check the system tray too) and try again"),
+        None => "Fix what stopped that read (see below)".to_owned(),
+    };
     format!(
-        "could not read every {browser} profile for {host}: {found} has cookies for it, but ssoxy \
-         could not read {}, which may be the one you are signed in with, and it never guesses \
-         which you meant. Fix what stopped that read (see below), or pick a profile with \
-         --profile.\nChecked:\n{checked}",
-        unreadable.join(", ")
+        "could not read every {browser} profile for {host}: one has cookies for it, but ssoxy \
+         could not read another, which may be the one you are signed in with, and it never \
+         guesses which you meant. {fix}, or pick a profile with --profile.\n\
+         Has cookies: {found}\nChecked:\n{checked}"
     )
 }
 
@@ -316,6 +327,11 @@ fn denied(replays: impl IntoIterator<Item = io::Result<()>>) -> bool {
 /// What to say when the OS refuses ssoxy `browser`'s files, and what to do about it. It is the app
 /// that runs ssoxy that macOS asks about, not ssoxy, and the same grant is no help to another app.
 fn refused(browser: &str, macos: bool) -> String {
+    // The toggle is named after the browser's app, which only Chrome's is known to be.
+    let toggle = match browser {
+        "Chrome" => "the \"Google Chrome.app\" toggle",
+        _ => "the toggle for your browser",
+    };
     let extension = "or use --method extension, which reads the cookies through the browser and \
                      never opens its files (https://ssoxy.felipecrs.com/getting-started/extension/). \
                      More: https://ssoxy.felipecrs.com/reference/browsers/#when-the-os-blocks-the-read";
@@ -323,8 +339,8 @@ fn refused(browser: &str, macos: bool) -> String {
         true => format!(
             "macOS is blocking the app that runs ssoxy from reading {browser}'s files. In System \
              Settings > Privacy & Security > Files and Folders, find that app (Terminal, your \
-             editor, your agent's host) and turn on {browser}, then quit and reopen the app and \
-             try again, {extension}"
+             editor, your agent's host) and turn on {toggle} under it, then quit and reopen the \
+             app and try again, {extension}"
         ),
         false => format!(
             "the operating system denied ssoxy permission to read {browser}'s files. Run ssoxy as \
@@ -382,6 +398,7 @@ fn choose(
     unreadable: &[&ProfileExtraction],
     browser: &str,
     host: &str,
+    quit: Option<&str>,
 ) -> Result<Option<Found>> {
     let Some(found) = only(found, browser, host)? else {
         return Ok(None);
@@ -389,15 +406,11 @@ fn choose(
     if unreadable.is_empty() {
         return Ok(Some(found));
     }
-    let labels: Vec<_> = unreadable.iter().map(|p| label(&p.profile)).collect();
     let lines = unreadable.iter().flat_map(|p| {
         std::iter::once(format!("  {}:", label(&p.profile))).chain(profile_issues(p))
     });
     let checked = lines.collect::<Vec<_>>().join("\n");
-    bail!(
-        "{}",
-        unsure(&found.profile, &labels, browser, host, &checked)
-    )
+    bail!("{}", unsure(&found.profile, browser, host, quit, &checked))
 }
 
 /// The one profile that has cookies for `host`, if any. ssoxy never guesses which you meant.
@@ -770,6 +783,13 @@ mod tests {
             !other.contains("macOS") && !other.contains("System Settings"),
             "{other}"
         );
+        // Chrome's toggle is known by name; the other browsers' are not guessed.
+        assert!(mac.contains("\"Google Chrome.app\" toggle"), "{mac}");
+        for browser in ["Edge", "Brave", "Firefox"] {
+            let message = refused(browser, true);
+            assert!(message.contains("the toggle for your browser"), "{message}");
+            assert!(!message.contains(".app"), "{message}");
+        }
     }
 
     #[test]
@@ -842,7 +862,7 @@ mod tests {
         // No profile picked: the one that was read may not be the one signed in.
         let selected = select(&report, &target(), None);
         assert_eq!((selected.matched, selected.found.len()), (3, 1));
-        let error = choose(selected.found, &selected.unreadable, "chrome", host)
+        let error = choose(selected.found, &selected.unreadable, "chrome", host, None)
             .err()
             .expect("the readable profile must not be taken silently")
             .to_string();
@@ -855,12 +875,51 @@ mod tests {
             error.contains("source_extraction_failed at acquisition"),
             "{error}"
         );
+        // What a notification and a 401 show is the first line: no path (the home folder has the
+        // user's name), and what to do.
+        let first = error.lines().next().unwrap();
+        assert!(
+            !first.contains("/b/") && !first.contains("Profile"),
+            "{first}"
+        );
+        assert!(
+            first.contains("--profile") && first.contains("see below"),
+            "{first}"
+        );
+        // The profiles come after it.
+        assert!(
+            error.contains("\nHas cookies: chrome /b/Default\n"),
+            "{error}"
+        );
+        assert!(
+            error.contains("\nChecked:\n  chrome /b/Profile 2:"),
+            "{error}"
+        );
+
+        // Where a running browser holds the database locked, the first thing to try is to quit it.
+        let selected = select(&report, &target(), None);
+        let quit = choose(
+            selected.found,
+            &selected.unreadable,
+            "chrome",
+            host,
+            Some("Chrome"),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        let first = quit.lines().next().unwrap();
+        assert!(first.contains("Quit Chrome completely"), "{first}");
+        assert!(
+            !first.contains("/b/") && !first.contains("see below"),
+            "{first}"
+        );
 
         // --profile names the one that was read: the others are not asked about.
         let selected = select(&report, &target(), Some("Default"));
         assert_eq!((selected.matched, selected.found.len()), (1, 1));
         assert!(
-            choose(selected.found, &selected.unreadable, "chrome", host)
+            choose(selected.found, &selected.unreadable, "chrome", host, None)
                 .unwrap()
                 .is_some()
         );
@@ -876,18 +935,22 @@ mod tests {
             (1, 0, 1)
         );
         assert!(
-            choose(selected.found, &selected.unreadable, "chrome", host)
+            choose(selected.found, &selected.unreadable, "chrome", host, None)
                 .unwrap()
                 .is_none()
         );
 
-        let message = unsure(
-            "chrome /b/Default",
-            &["chrome /b/A".to_owned()],
-            "chrome",
-            host,
-            "x",
+        // The same for Firefox, whose profiles ssoxy lists itself.
+        let message = unsure("firefox /f/A", "Firefox", host, None, "  firefox /f/B: m");
+        let first = message.lines().next().unwrap();
+        assert!(!first.contains("/f/"), "{first}");
+        assert!(
+            message.contains("\nHas cookies: firefox /f/A\n"),
+            "{message}"
         );
-        assert!(message.contains("chrome /b/Default") && message.contains("chrome /b/A"));
+        assert!(
+            message.ends_with("\nChecked:\n  firefox /f/B: m"),
+            "{message}"
+        );
     }
 }

@@ -52,7 +52,9 @@ with mode 000 under a temporary `HOME` gave the same issue code.
   nothing of ssoxy opens a window on the user's desktop.
 - **A profile ssoxy was to read that gave nothing and has an error-severity issue** stops the read
   when another profile has cookies and the user named none with `--profile`. With `--profile` naming
-  the readable one, the others are not asked about, and it still works.
+  the readable one, the others are not asked about, and it still works. The error's first line says
+  what happened and what to do, with no path (a notification and a `401` show only that line), and
+  on Windows to quit the browser; the profiles come on the lines after.
 
 ## Alternatives
 
