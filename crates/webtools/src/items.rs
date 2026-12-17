@@ -1069,7 +1069,7 @@ mod tests {
         let words = "<p><span>Ops! Nenhum anúncio foi encontrado.</span></p>";
         assert_eq!(related(format!("{words}{}", card("Bicicleta", 1))), [true]);
         // But not a span that only mentions it.
-        let tip = "<span>Dica: se nenhum anúncio foi encontrado, tente outras palavras.</span>";
+        let tip = "<span>Dica: se Nenhum anúncio foi encontrado, tente outras palavras.</span>";
         assert_eq!(related(format!("{tip}{}", card("Bicicleta", 1))), [false]);
         // Results: all matches.
         assert_eq!(
