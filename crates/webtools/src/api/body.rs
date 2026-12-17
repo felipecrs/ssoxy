@@ -183,8 +183,11 @@ pub fn prepare(
             ))
             .into());
         }
-        if !secrets.iter().any(|s| s == v) {
-            secrets.push(v.to_owned());
+        // As it is written and as a URL carries it: an error that quotes the address has the second.
+        for form in [v.to_owned(), encoded(v)] {
+            if !secrets.contains(&form) {
+                secrets.push(form);
+            }
         }
         Ok(match encode {
             true => encoded(v),

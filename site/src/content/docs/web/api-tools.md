@@ -39,8 +39,12 @@ flowchart LR
    file at each call: nothing restarts. ssoxy never ships such a value (a key of a web app is the
    service's, and it can rotate).
 3. Restart `ssoxy web mcp` (your MCP host does) once after allowing the host: the list of tools is read
-   when it starts. A tool is served only when you allowed its hosts, so the list your host reads on
-   every turn holds just what you chose.
+   when it starts. An entry's tools are served only when you turned them on: its hosts are in `allow`,
+   **and** either every setting its tools need is set in `web.settings`, or you listed the host by its
+   own name (`ssoxy allow add <host>`, which step 1 does). A wildcard alone (`*`, or `*.google.com`,
+   which the [Calendar recipe](/recipes/apis/gmail-calendar-tasks/) asks for) covers the host but
+   serves nothing, so the list your host reads on every turn holds just what you chose, not every
+   entry the catalog ships.
 
 The tools are named `<entry id>_<tool>`, so two services never clash. Reads need no confirmation.
 `access: write` is not supported yet: a file that asks for it is refused when it loads.
@@ -89,7 +93,7 @@ It is one `.jsonc` file in the `catalog` folder, installed with `ssoxy web catal
 
 | Key | What it does |
 |-----|--------------|
-| `params` | What the agent gives, by name: `string`, `integer`, `boolean` or `list` of strings. A value is checked as an action's [param](/web/actions/) is: no control or invisible character, within its length. |
+| `params` | What the agent gives, by name (not `item`, `url` or `site`, which `ssoxy web mcp` reads or logs for every tool): `string`, `integer`, `boolean` or `list` of strings. A value is checked as an action's [param](/web/actions/) is: no control or invisible character, within its length. |
 | `request.url` | `https` (`http` only to the machine itself). `{name}` takes a param or a setting, percent-encoded, and can't be in the scheme or the host: a value can't send your session elsewhere. |
 | `request.headers` | Not `Authorization`, `Cookie`, `Host` or `Content-Length`: your session is the credential. |
 | `request.json`, `fill` | The body as a template. `{"at": "/0", "param": "x"}` puts the param at a JSON Pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)), which must hold `null` there. With `each`, a list param adds one element per item to the array at `at`, each a copy of `each` with `"{item}"` replaced. That is how a positional body (`application/json+protobuf`, the array index being the field's number minus one) takes a list. |

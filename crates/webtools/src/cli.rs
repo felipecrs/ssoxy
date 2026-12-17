@@ -1478,6 +1478,7 @@ fn api(b: &BrowserArgs) -> Result<Option<mcp::api::Api>> {
     }
     let exe = std::env::current_exe().context("finding ssoxy's own path")?;
     let allow = ssoxy_core::allow::Allow::of(&config)?;
+    let named = allow.clone();
     let file = paths.config.clone();
     // Read at each call: the user can set a value while the host keeps this server.
     let settings = move || {
@@ -1485,10 +1486,15 @@ fn api(b: &BrowserArgs) -> Result<Option<mcp::api::Api>> {
         config.web.map(|w| w.settings).unwrap_or_default()
     };
     Ok(Some(mcp::api::Api::new(
-        Arc::new(crate::api::send::Spawn::new(exe, flags)),
+        Arc::new(crate::api::send::Spawn::new(
+            exe,
+            paths.config.display().to_string(),
+            flags,
+        )),
         paths.config.display().to_string(),
         settings,
         move |host| allow.allows(host),
+        move |host| named.lists(host),
     )))
 }
 

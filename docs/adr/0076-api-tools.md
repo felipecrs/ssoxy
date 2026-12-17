@@ -31,7 +31,8 @@ What exists: [recipes for other people's MCP servers](https://ssoxy.felipecrs.co
 `official`). An entry is one `.jsonc` file with no Rust, installed with `ssoxy web catalog add` like any
 entry. Each tool is:
 
-- `params`, by name, typed `string`, `integer`, `boolean` or `list` (of strings). A value is checked as
+- `params`, by name (not `item`, nor `url` or `site`, which `ssoxy web mcp` writes into its log for any
+  tool's arguments, ADR 0044), typed `string`, `integer`, `boolean` or `list` (of strings). A value is checked as
   an action's param is (ADR 0019): no control or invisible formatting character, not `.` or `..`,
   within its length.
 - `request`: a URL, `GET` or `POST`, headers, a JSON `json` body and `sapisid_origin` when the app
@@ -62,12 +63,18 @@ are counted in one: an answer whose layout Google changed does not pass for an e
 out with a line on stderr. Not one server per entry: an MCP host that wants a prefix per service gets
 it from the name, and `ssoxy web mcp` stays the one thing to configure.
 
-**A tool is served only when the user allowed every host its entry's tools call** (`allow` in the
-config file, ADR 0040). The list a host reads on every turn stays as short as what the user opted
-into, and the built-in catalog can carry any number of entries without growing it. An entry the user
-added with `ssoxy web catalog add` whose host isn't allowed says so once on stderr, with the command. The
-list is read when the server starts: allowing a host takes a restart of the server, which the docs
-say. (MCP's `tools/list_changed` is the follow-up.)
+**A tool is served only when the user turned its entry on**: every host its tools call is in `allow` (the
+config file, ADR 0040), and either every setting its tools put in an address or a header is set in
+`web.settings`, or each of those hosts is listed in `allow` by its own name (`Allow::lists`). Allowing
+the host is not enough alone: `*`, or `*.google.com`, which the Calendar recipes tell users to allow, covers
+the host and says nothing about wanting these tools, and two tools cost about 2.5k characters of the list a
+host reads on every turn. A user who runs `ssoxy allow add <host>` as the docs say named the host and gets
+the tools, and a call says where the key goes; one who set the key has set the entry up. So the list stays
+as short as what the user opted into, and the built-in catalog can carry any number of entries without
+growing it. An entry the user added with `ssoxy web catalog add` that waits for either says so once on
+stderr, with the command. The list is read when the server starts: allowing a host, or setting the key
+when the host is not named, takes a restart of the server, which the docs say. (MCP's `tools/list_changed`
+is the follow-up.)
 
 **A call is `ssoxy request`**, started by `ssoxy web mcp` with the method and the browser it runs
 with (`--method`, `--browser`, `--ask`, `--notify`; not `capture`, which `request` doesn't take). So
@@ -78,7 +85,8 @@ here and goes no further than the mapping. It stops reading at 16 MiB and kills 
 may be blocked on a full pipe, so a huge answer ends the call at once with that error. Its failures are
 mapped to the codes of ADR 0038: `invalid_input` for a param or a missing setting, `site_not_allowed`
 (checked here first, from the file as it is now), `needs_user` with `sign_in` when `request` says the
-session expired, `http_status` for a status of 400 or more, `other` for the rest. A failure's message
+session expired, `rate_limited` with `retry_after_s` 60 for a 429, `http_status` for any other status of 400 or more (with
+`retry_after_s` 60 for a 5xx, as `web/errors.md` says), `other` for the rest. A failure's message
 never holds the answer, a setting's value or a query string. When `request` stops for the user (exit
 1) the message is ssoxy's own, with the host: the command's words only pick one of three, because a
 site can imitate the answer that makes it stop (ADR 0060), and what it printed would be the site's
@@ -86,9 +94,12 @@ text in the agent's error. For the other failures the command's own line is show
 and query strings taken out of it.
 
 Because a call reuses `request`, a setting that goes in a header is in the arguments of that child
-(`-H`) and in its `SSOXY_REQUEST_SPEC` variable, as it would be for a person who ran `request`
-themselves: another process of the same user can read it for as long as the call takes. The body is not
-(it goes by standard input). `Prepared`, which holds the values, has no `Debug`.
+(`-H`), which on Linux and macOS other local users can read (`ps`) for as long as the call takes, and in
+its `SSOXY_REQUEST_SPEC` variable, which only the same user's processes can. A person who ran `request`
+themselves would be in the same place. A setting in an address is percent-encoded there, and both forms
+are what a failure's message is scrubbed of. The body is not in either (it goes by standard input).
+`Prepared`, which holds the values, has no `Debug`. A call whose allow list can't be read fails with the
+file's name and none of the parser's words, which quote the value they stopped on.
 
 **Settings.** ADR 0060 says ssoxy ships no API key. An entry declares `settings` (a name, a title and
 `about`: where to find it) and the user sets each once in the config file, `web.settings.<entry id>.<name>`.
@@ -200,4 +211,14 @@ report or limit on concurrent calls (each is a process); the 64-character tool n
 `mcp__<server>__` prefix some hosts add; 404 and 429 are `http_status` with no more said; a check that
 a fill's `each` holds `{item}` and that every declared param is used; a half-edited config file reads
 as no settings (`Config::load` falls back to the default); helpers that `actions/recipe.rs` and this
-module share are written twice.
+module share are written twice (`body::plain`, `body::fill`, the refused headers).
+
+Found in the second review, also left: the `catalog add` disclosure prints the address with its
+`{name}` placeholders stripped, and no tool title; `stdin` is written before the readers start, so a
+body that fills the pipe before the command reads it waits on a command that waits on it (a body is at
+most 16 KiB of template and a few thousand characters of values); no limit of output or of calls at
+once; `user_must` picks its remedy from the command's words and may pick the wrong one; `Field` is
+untagged, so a misspelt key in an object field (`onyl`) may read as no field and fail open (a trait
+with no `only` is then not filtered): untested; the tests of the answer cap and of a cancelled call are
+weak; and the `fill` place is documented as one that "must hold `null`" where the code only requires
+that it exists.

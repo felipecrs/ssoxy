@@ -1,6 +1,8 @@
 //! The API tools of the catalog's entries (ADR 0076) as MCP tools beside `search` and `fetch`,
-//! named `<entry id>_<tool>`. Only an entry whose hosts the user allowed is served, so the list a
-//! host reads stays as short as what the user opted into. Every call is one request made with the
+//! named `<entry id>_<tool>`. Only an entry the user turned on is served: its hosts are allowed,
+//! and either every setting its tools need is set or the user listed the host by name. A wildcard
+//! (`*`, `*.google.com`) alone turns nothing on, so the list a host reads stays as short as what
+//! the user opted into. Every call is one request made with the
 //! user's session by `ssoxy request` ([`crate::api::send`]), and only the fields the recipe maps
 //! come back.
 use super::{Server, lean, or_failure, run};
@@ -27,6 +29,8 @@ pub struct Api {
     settings: Arc<dyn Fn() -> BTreeMap<String, BTreeMap<String, String>> + Send + Sync>,
     /// Whether the user allowed a host (`allow` in the config file).
     allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Whether the user listed a host by its own name in `allow`, not through a wildcard.
+    listed: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 impl Api {
@@ -35,12 +39,14 @@ impl Api {
         config: impl Into<String>,
         settings: impl Fn() -> BTreeMap<String, BTreeMap<String, String>> + Send + Sync + 'static,
         allowed: impl Fn(&str) -> bool + Send + Sync + 'static,
+        listed: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Self {
         Api {
             requests,
             config: config.into(),
             settings: Arc::new(settings),
             allowed: Box::new(allowed),
+            listed: Box::new(listed),
         }
     }
 }
@@ -80,15 +86,37 @@ impl Call {
                     Code::HttpStatus,
                     format!("{host} answered {}", reply.status),
                 )
-                .host(host)
+                .host(host.clone())
             };
-            // What a refusal of the web app's own API usually means.
+            // What a refusal of the web app's own API usually means, and when to back off, as the
+            // pages of a site say it (`rate_limited` for 429, `retry_after_s` for a 5xx).
+            let wait = crate::failure::RATE_LIMIT_WAIT_S;
             return Err(match reply.status {
+                429 => Failure {
+                    status: Some(429),
+                    retry_after_s: Some(wait),
+                    ..Failure::new(
+                        Code::RateLimited,
+                        format!("{host} asked ssoxy to slow down (HTTP 429)"),
+                    )
+                    .host(host)
+                    .agent(format!(
+                        "Wait {wait} seconds before the next call to this service, or use another \
+                         source."
+                    ))
+                },
                 400 | 401 | 403 => f.agent(
                     "The service refused the request: the user's sign-in may have lapsed, or a \
                      setting of this tool (the web app's API key) is wrong or has changed. Ask \
                      the user to open the service in their browser and check.",
                 ),
+                500..=599 => Failure {
+                    retry_after_s: Some(wait),
+                    ..f.agent(format!(
+                        "The service failed on its side. Try again after {wait} seconds, or use \
+                         another source."
+                    ))
+                },
                 _ => f,
             }
             .into());
@@ -109,15 +137,42 @@ impl<B: Acts + 'static> Server<B> {
         let api = Arc::new(api);
         for site in self.web.sites().iter().filter(|s| !s.tools.is_empty()) {
             let hosts: Vec<String> = site.tools.values().filter_map(Recipe::host).collect();
-            if let Some(blocked) = hosts.iter().find(|h| !(api.allowed)(h)) {
-                // A built-in entry is there for everybody: only one the user added says it waits.
+            // A built-in entry is there for everybody: only one the user added says it waits.
+            let says = |why: String| {
                 if site.source.is_some() {
                     ssoxy_core::eprintln!(
-                        "ssoxy web: the API tools of `{}` are not served until you allow \
-                         `{blocked}`: `ssoxy allow add {blocked}`",
+                        "ssoxy web: the API tools of `{}` are not served {why}",
                         site.id
                     );
                 }
+            };
+            if let Some(blocked) = hosts.iter().find(|h| !(api.allowed)(h)) {
+                says(format!(
+                    "until you allow `{blocked}`: `ssoxy allow add {blocked}`"
+                ));
+                continue;
+            }
+            // Turned on: every setting a tool needs is set, or the user named the host, which the
+            // docs tell them to do. A wildcard in `allow` (the Calendar recipes ask for
+            // `*.google.com`) covers the host but is no wish for these tools.
+            let needs: Vec<String> = (site.tools.values())
+                .flat_map(|t| t.needs(&site.settings))
+                .collect();
+            let all = (api.settings)();
+            let set = |n: &String| {
+                (all.get(&site.id))
+                    .and_then(|v| v.get(n))
+                    .is_some_and(|v| !v.trim().is_empty())
+            };
+            let named = hosts.iter().all(|h| (api.listed)(h));
+            if !named && !needs.iter().all(set) {
+                says(format!(
+                    "until you set `web.settings.{}` ({}) or allow the host by its name \
+                     (`ssoxy allow add {}`): `allow` covers it with a wildcard only",
+                    site.id,
+                    needs.join(", "),
+                    hosts.first().map_or("", String::as_str)
+                ));
                 continue;
             }
             for (name, tool) in &site.tools {
@@ -303,6 +358,7 @@ mod tests {
         answers: Vec<(u16, &str)>,
         key: Option<&str>,
         allowed: bool,
+        listed: bool,
     ) -> (Server<crate::tools::tests::Fake>, Arc<Fake>) {
         let fake = Arc::new(Fake {
             answers: Mutex::new(
@@ -325,6 +381,7 @@ mod tests {
                 None => BTreeMap::new(),
             },
             move |_| allowed,
+            move |_| listed,
         );
         let server = Server::new(
             crate::tools::tests::web(vec![]),
@@ -372,7 +429,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_tools_are_served_only_once_their_hosts_are_allowed() {
-        let (server, _) = serving(vec![], None, false);
+        let (server, _) = serving(vec![], None, false, false);
         let names: Vec<String> = server
             .tool_router
             .list_all()
@@ -383,7 +440,7 @@ mod tests {
             !names.iter().any(|n| n.starts_with("google-home")),
             "{names:?}"
         );
-        let (server, _) = serving(vec![], None, true);
+        let (server, _) = serving(vec![], None, true, true);
         let tools = server.tool_router.list_all();
         let home: Vec<_> = tools
             .iter()
@@ -424,7 +481,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_makes_one_request_and_returns_only_the_mapped_fields() {
-        let (server, fake) = serving(vec![(200, LIST)], Some("AIzaInventedKey"), true);
+        let (server, fake) = serving(vec![(200, LIST)], Some("AIzaInventedKey"), true, true);
         let mut host = host(server);
         let got = call(&mut host, "google-home_list_devices", json!({})).await;
         assert_eq!(got["isError"], false, "{got}");
@@ -460,7 +517,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_state_of_the_devices_asked_for_comes_back() {
-        let (server, fake) = serving(vec![(200, STATE)], Some("k"), true);
+        let (server, fake) = serving(vec![(200, STATE)], Some("k"), true, true);
         let mut host = host(server);
         let got = call(
             &mut host,
@@ -494,7 +551,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_setting_is_a_failure_that_says_how_to_set_it() {
-        let (server, fake) = serving(vec![], None, true);
+        let (server, fake) = serving(vec![], None, true, true);
         let mut host = host(server);
         let got = call(&mut host, "google-home_list_devices", json!({})).await;
         assert_eq!(got["isError"], true, "{got}");
@@ -511,6 +568,7 @@ mod tests {
             vec![(403, "INVENTED-REFUSAL-BODY with a token")],
             Some("k"),
             true,
+            true,
         );
         let mut host = host(server);
         let got = call(&mut host, "google-home_list_devices", json!({})).await;
@@ -525,10 +583,58 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_that_is_not_json_is_a_failure_that_quotes_nothing() {
-        let (server, _) = serving(vec![(200, "<html>INVENTED-PAGE</html>")], Some("k"), true);
+        let (server, _) = serving(
+            vec![(200, "<html>INVENTED-PAGE</html>")],
+            Some("k"),
+            true,
+            true,
+        );
         let mut host = host(server);
         let got = call(&mut host, "google-home_list_devices", json!({})).await;
         assert_eq!(got["isError"], true);
         assert!(!got.to_string().contains("INVENTED-PAGE"), "{got}");
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_and_a_server_failure_say_when_to_try_again() {
+        for (status, code) in [(429u16, "rate_limited"), (503, "http_status")] {
+            let (server, _) = serving(vec![(status, "INVENTED-BODY")], Some("k"), true, true);
+            let mut host = host(server);
+            let got = call(&mut host, "google-home_list_devices", json!({})).await;
+            let e = &got["structuredContent"]["error"];
+            assert_eq!(e["code"], code, "{got}");
+            assert_eq!(e["status"], status, "{got}");
+            assert_eq!(e["retry_after_s"], 60, "{got}");
+            assert!(!got.to_string().contains("INVENTED-BODY"), "{got}");
+        }
+        // A 404 has no wait to give.
+        let (server, _) = serving(vec![(404, "x")], Some("k"), true, true);
+        let mut host = host(server);
+        let got = call(&mut host, "google-home_list_devices", json!({})).await;
+        assert!(
+            got["structuredContent"]["error"]["retry_after_s"].is_null(),
+            "{got}"
+        );
+    }
+
+    /// What turns the tools on: the host allowed, and the settings set or the host named.
+    #[tokio::test]
+    async fn a_wildcard_allow_alone_serves_nothing() {
+        let served = |key: Option<&str>, allowed: bool, listed: bool| {
+            let (server, _) = serving(vec![], key, allowed, listed);
+            (server.tool_router.list_all().iter())
+                .filter(|t| t.name.starts_with("google-home_"))
+                .count()
+        };
+        // `*` or `*.google.com`: allowed, not named, no key: not served.
+        assert_eq!(served(None, true, false), 0);
+        // The same with the key set: the user has set the entry up.
+        assert_eq!(served(Some("AIzaInventedKey"), true, false), 2);
+        // The host named, with no key yet: served, and a call says where the key goes.
+        assert_eq!(served(None, true, true), 2);
+        // Not allowed at all: nothing, key or no key.
+        assert_eq!(served(Some("AIzaInventedKey"), false, false), 0);
+        // A blank key is none.
+        assert_eq!(served(Some("  "), true, false), 0);
     }
 }

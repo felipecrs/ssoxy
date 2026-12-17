@@ -365,3 +365,31 @@ fn an_answer_over_the_cap_ends_the_call_with_that_error_and_does_not_hang() {
         started.elapsed()
     );
 }
+
+#[test]
+fn a_wildcard_allow_serves_the_tools_only_once_their_settings_are_set() {
+    let (port, _) = upstream(LIST);
+    let served = |config: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("catalog")).unwrap();
+        std::fs::write(dir.path().join("catalog/fake.jsonc"), recipe(port)).unwrap();
+        std::fs::write(dir.path().join("config.jsonc"), config).unwrap();
+        let mut mcp = Mcp::start(dir.path());
+        let tools = mcp.ask("tools/list", json!({}));
+        let names: Vec<String> = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.contains(&"fake_list_things".to_owned())
+    };
+    // `*` covers the host, and nobody asked for these tools: nothing is added to the list.
+    assert!(!served(r#"{"allow": ["*"]}"#));
+    // The same, with the setting the tools need: the user has set the entry up.
+    assert!(served(
+        r#"{"allow": ["*"], "web": {"settings": {"fake": {"key": "AIzaInventedKey"}}}}"#
+    ));
+    // Or the host named, as the docs say to: served, and a call says where the key goes.
+    assert!(served(r#"{"allow": ["127.0.0.1"]}"#));
+}

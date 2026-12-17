@@ -44,14 +44,20 @@ pub trait Requests: Send + Sync + 'static {
 /// Starts `ssoxy request`.
 pub struct Spawn {
     exe: PathBuf,
+    /// The config file, which a failure to read the allow list names.
+    config: String,
     /// The flags that say where the session is and how to ask for it: `--method`, `--browser`,
     /// `--ask`, `--notify`.
     flags: Vec<String>,
 }
 
 impl Spawn {
-    pub fn new(exe: PathBuf, flags: Vec<String>) -> Self {
-        Spawn { exe, flags }
+    pub fn new(exe: PathBuf, config: impl Into<String>, flags: Vec<String>) -> Self {
+        Spawn {
+            exe,
+            config: config.into(),
+            flags,
+        }
     }
 }
 
@@ -62,7 +68,7 @@ impl Requests for Spawn {
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             // The list in the config file is read now: the user may have added the site since.
-            ssoxy_core::allow::Allow::load()?.check(&req.url)?;
+            allowed(ssoxy_core::allow::Allow::load(), &req.url, &self.config)?;
             match tokio::time::timeout(WITHIN, self.run(req)).await {
                 Ok(done) => done,
                 Err(_) => Err(Failure::new(
@@ -74,6 +80,20 @@ impl Requests for Spawn {
             }
         })
     }
+}
+
+/// `Ok` when the user allowed `url`'s host. When the allow list can't be read, the failure names
+/// the file and nothing of what the parser said: its messages quote the value they choked on, and
+/// the file holds the user's settings.
+fn allowed(allow: Result<ssoxy_core::allow::Allow>, url: &url::Url, config: &str) -> Result<()> {
+    let allow = allow.map_err(|_| {
+        Failure::new(
+            Code::Other,
+            format!("ssoxy could not read the allow list in {config}"),
+        )
+        .user(format!("fix {config}: ssoxy reads `allow` there"))
+    })?;
+    allow.check(url)
 }
 
 impl Spawn {
@@ -219,7 +239,10 @@ fn scrubbed(words: &str, secrets: &[String]) -> String {
         .or_else(|| words.lines().map(str::trim).rfind(|l| !l.is_empty()))
         .unwrap_or("it gave no reason");
     let mut line = line.trim_start_matches("ssoxy:").trim().to_owned();
-    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+    // The longer first: a value that holds another is cut whole.
+    let mut secrets: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for secret in secrets {
         line = line.replace(secret.as_str(), "…");
     }
     // An address in the message may carry a value of the request in its query.
@@ -274,6 +297,58 @@ mod tests {
         assert_eq!(f.code, Code::NeedsUser);
         assert_eq!(f.reason, Some(crate::failure::Reason::SignIn));
         assert_eq!(f.host.as_deref(), Some("a.test"));
+    }
+
+    #[test]
+    fn a_setting_in_a_path_is_cut_from_a_message_in_both_of_its_forms() {
+        // A value with `/` and `=` goes into the address percent-encoded, and the command's own
+        // error quotes that address.
+        let tool: crate::api::Tool = serde_json::from_value(serde_json::json!({
+            "title": "t",
+            "request": {"url": "https://a.test/{token}/x", "method": "GET"},
+            "result": {"fields": {"n": "/n"}}
+        }))
+        .unwrap();
+        let settings = std::collections::BTreeMap::from([(
+            "token".to_owned(),
+            crate::api::Setting {
+                title: "t".into(),
+                about: "a".into(),
+            },
+        )]);
+        let values = std::collections::BTreeMap::from([("token".to_owned(), "ab/c=d".to_owned())]);
+        let req = crate::api::body::prepare(
+            "x",
+            &tool,
+            &settings,
+            &std::collections::BTreeMap::new(),
+            &values,
+            "c",
+        )
+        .unwrap();
+        assert!(req.url.as_str().contains("ab%2Fc%3Dd"), "{}", req.url);
+        let words = format!(
+            "ssoxy: the request failed: error sending request for url ({})",
+            req.url
+        );
+        let said = scrubbed(&words, &req.secrets);
+        assert!(
+            !said.contains("ab%2Fc%3Dd") && !said.contains("ab/c=d"),
+            "{said}"
+        );
+        assert!(said.contains("error sending request"), "{said}");
+    }
+
+    #[test]
+    fn an_allow_list_that_cant_be_read_says_the_file_and_not_the_parser() {
+        let url = url::Url::parse("https://a.test/").unwrap();
+        let parser = anyhow::anyhow!("invalid type: string \"AIzaInventedKey\", expected a map");
+        let e = allowed(Err(parser), &url, "C:/c.jsonc").unwrap_err();
+        let f = Failure::of(&e);
+        let all = serde_json::to_string(&f).unwrap();
+        assert!(!all.contains("AIza"), "{all}");
+        assert!(f.message.contains("C:/c.jsonc"), "{all}");
+        assert_eq!(f.code, Code::Other);
     }
 
     #[test]

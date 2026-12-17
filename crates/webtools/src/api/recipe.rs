@@ -30,6 +30,10 @@ pub const RESULT_MAX: usize = 200;
 pub const NESTED_MAX: usize = 50;
 /// The longest an MCP tool's name is (what hosts accept).
 pub const NAME_MAX: usize = 64;
+/// Names a param can't have: `item` is the list item in a `fill`'s `each`, and `url` and `site` are
+/// the arguments of any tool that `ssoxy web mcp` writes into its log (the host of a `url`, the id
+/// of a `site`: ADR 0044), which a param of the same name would put there.
+const RESERVED: [&str; 3] = ["item", "url", "site"];
 /// The most values an `only` lists.
 pub const ONLY_MAX: usize = 50;
 /// The most bytes of a request body template.
@@ -308,8 +312,8 @@ impl Tool {
         );
         for (p, param) in &self.params {
             ensure!(
-                is_name(p) && p != "item",
-                "param `{p}` is lowercase letters, digits and `_`, and not `item`"
+                is_name(p) && !RESERVED.contains(&p.as_str()),
+                "param `{p}` is lowercase letters, digits and `_`, and not one of {RESERVED:?}"
             );
             ensure!(
                 !settings.contains_key(p),
@@ -333,6 +337,21 @@ impl Tool {
         self.request.validate(&self.params, settings)?;
         self.result.validate()?;
         Ok(())
+    }
+
+    /// The names of the entry's `settings` that this tool's address or headers take: what has to
+    /// be set for a call to go out.
+    pub fn needs(&self, settings: &BTreeMap<String, Setting>) -> Vec<String> {
+        let r = &self.request;
+        let mut names: Vec<String> = placeholders(&r.url)
+            .into_iter()
+            .chain(r.headers.values().flat_map(|v| placeholders(v)))
+            .filter(|n| settings.contains_key(*n))
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// The host the tool calls.
