@@ -10,10 +10,9 @@
 //! rookie's report says besides, such as the issue codes, is not there to show: a failed profile
 //! says what rookie's error does.
 //!
-//! TODO: remove this module once https://github.com/teng-lin/rookie-cookies/issues/TBD is fixed
-//! and released, and ssoxy requires that version: rookie has to list Brave Origin (or a way to
-//! add a Chromium browser's folder), so that `browser_report` reads it as it reads Brave. The
-//! owner files the issue; replace TBD with its number.
+//! TODO: remove this module once https://github.com/teng-lin/rookie-cookies/issues/106 is fixed
+//! and released, and ssoxy requires that version: the registry has to know Brave Origin (or a way
+//! to add a Chromium browser's folder), so that `browser_report` reads it as it reads Brave.
 use crate::{Found, NoCookies, Url, domain_hints, map_rookie, no_match, only, unsure};
 use anyhow::{Result, bail};
 use rookie_cookies::direct_path::{PathExtractRequest, extract_from_path};

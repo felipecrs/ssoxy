@@ -85,9 +85,10 @@ lists the profiles in `Local State`, keeps those with a `Network/Cookies` databa
 through rookie-cookies's direct-path API with Brave's key (`brave` on macOS and Linux, `Local State`
 on Windows). It shares the matching, the errors, the locked-database message and the `--profile` rules
 with the rest of the method. Patching the dependency isn't ours to do, so the module has a `TODO`
-that links the upstream request, and goes when rookie-cookies lets a caller add a browser's folder.
-No such request exists on teng-lin/rookie-cookies (searched 2026-12-17 for "brave origin", "custom
-browser" and "browser registry"), so its link is still to be filed.
+that links the upstream request
+([rookie-cookies#106](https://github.com/teng-lin/rookie-cookies/issues/106)), and goes when
+rookie-cookies knows Brave Origin or lets a caller add a browser's folder. No such request existed
+before it (searched 2026-12-17 for "brave origin", "custom browser" and "browser registry").
 
 **The capture method keeps keys away from the other `brave.exe`.** It finds the browser's window by
 the program's name and path, and now also by whether the path is Brave Origin's. Key presses for
