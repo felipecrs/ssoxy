@@ -304,6 +304,27 @@ fn refused() {
         "{message}"
     );
 
+    // A bare --profile name is no path: it is not looked for in the working directory, where a
+    // folder of that name the OS refuses would be taken for the profile's.
+    let dir = tempfile::tempdir().unwrap();
+    let root = home(dir.path());
+    let folders = profiles(&root, &["old"]);
+    sign_in(&folders[0]);
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let hidden = elsewhere.join("hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    let _unlock = Unlock(hidden.clone());
+    std::fs::set_permissions(&hidden, none.clone()).unwrap();
+    let before = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&elsewhere).unwrap();
+    let message = failure(Some("hidden"));
+    std::env::set_current_dir(before).unwrap();
+    assert!(
+        message.starts_with("no Firefox profile matches") && !refusal(&message),
+        "{message}"
+    );
+
     // A profile folder that the OS refuses to list: no profile was found, but not for want of one.
     let dir = tempfile::tempdir().unwrap();
     let root = home(dir.path());

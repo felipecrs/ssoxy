@@ -158,16 +158,11 @@ fn from_report(
         bail!("{}", no_match(browser, want, &available, unlisted));
     }
     let name = src.browser.name();
+    // A folder that could not be listed may hold the session, but it is no reason to fail a read
+    // that worked, or to say there is none: it is said, and the extension is the way out.
+    let unlisted = (unlisted && src.profile.is_none()).then(|| unlisted_note(name));
     if let Some(mut found) = choose(found, &unreadable, browser, name, target)? {
-        // A folder that could not be listed may hold the session, but it is no reason to fail a read
-        // that worked: it is said, and `--profile` or the extension are the way out.
-        if unlisted && src.profile.is_none() {
-            found.warnings.push(format!(
-                "Another {name} folder could not be listed, so ssoxy did not look in it. If the \
-                 session you meant is there, use --method extension; --profile picks a listed \
-                 profile and stops this note."
-            ));
-        }
+        found.warnings.extend(unlisted);
         return Ok(found);
     }
     // Never carry on without a session: requests would go out anonymously, and a site that
@@ -200,11 +195,23 @@ fn from_report(
     } else {
         String::new()
     };
+    // A sign-in in the browser that owns the folder that could not be listed is never seen, so the
+    // note goes under the first line, which stays as it is for a notification and the login page.
+    let unlisted = unlisted.map(|note| format!("{note}\n")).unwrap_or_default();
     Err(NoCookies(format!(
         "no {browser} profile has cookies for {host}. Log in to {target} in {browser}{then_quit}, \
-         then try again.\n{checked}"
+         then try again.\n{unlisted}{checked}"
     ))
     .into())
+}
+
+/// What to say when a folder of the browser could not be listed, beside a profile that read.
+fn unlisted_note(name: &str) -> String {
+    format!(
+        "Another {name} folder could not be listed, so ssoxy did not look in it. If the session you \
+         meant is there, use --method extension to read the whole browser; if it is in a profile \
+         ssoxy did list, name it with --profile."
+    )
 }
 
 /// Why the browser's cookies for `host` stay encrypted: each OS keeps the browser's key in its own
@@ -291,7 +298,10 @@ fn failed(p: &ProfileExtraction) -> bool {
 /// Whether Windows says the browser keeps this database open for itself while it runs.
 ///
 /// shortcut: a substring of rookie's own words for it (`WindowsDatabaseLocked`'s message), so a
-/// rookie that rewords it hides the advice to quit the browser; match its issue code once it has one.
+/// rookie that rewords it hides the advice to quit the browser.
+// TODO: remove this shortcut once https://github.com/teng-lin/rookie-cookies/issues/105 is fixed and
+// released, and ssoxy requires that version: rookie has to give a database a running browser holds
+// open a code of its own, which this then matches instead of the message.
 fn share_locked(i: &ExtractionIssue) -> bool {
     i.message.contains("share-locked")
 }
@@ -1079,11 +1089,29 @@ mod tests {
         assert!(error.is::<NoCookies>(), "{error:#}");
         assert!(!refusal_text(&format!("{error:#}")), "{error:#}");
 
+        let named = format!("{error:#}");
+        assert!(!named.contains("--method extension"), "{named}");
+
         // The same without --profile: the profile that listed has none, and the folder that did
-        // not is on the lines under the first.
+        // not is on the lines under the first, which is as it is without a folder: a sign-in in
+        // the browser that owns the folder is never seen, so the lines say to use the extension.
         let error = read(&report, None).err().unwrap();
         assert!(error.is::<NoCookies>(), "{error:#}");
         let message = format!("{error:#}");
+        let (first, rest) = message.split_once('\n').unwrap();
+        assert!(
+            first.starts_with(
+                "no chrome profile has cookies for app.example.org. Log in to \
+                 https://app.example.org/ in chrome"
+            ) && first.ends_with("then try again.")
+                && !first.contains("--method"),
+            "{first}"
+        );
+        assert!(
+            rest.starts_with("Another Chrome folder could not be listed")
+                && rest.contains("--method extension"),
+            "{message}"
+        );
         assert!(
             message.contains("installation_enumeration_failed at discovery"),
             "{message}"
@@ -1108,7 +1136,8 @@ mod tests {
         let note = &found.warnings[0];
         assert!(
             note.starts_with("Another Chrome folder could not be listed")
-                && note.contains("--method extension")
+                && note.contains("use --method extension to read the whole browser")
+                && note.contains("name it with --profile")
                 && !note.contains("/b/"),
             "{note}"
         );

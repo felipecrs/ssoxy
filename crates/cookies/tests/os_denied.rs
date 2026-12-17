@@ -155,6 +155,10 @@ fn beside_a_folder_the_os_refuses() {
             for profile in [None, Some("Default")] {
                 let error = read(profile).err().expect("no session");
                 assert!(error.is::<NoCookies>(), "{profile:?}: {error:#}");
+                // Only the read that looks in every folder says that one could not be listed.
+                let said =
+                    format!("{error:#}").contains("\nAnother Chrome folder could not be listed");
+                assert_eq!(said, profile.is_none(), "{profile:?}: {error:#}");
             }
         }
         let wrong = format!("{:#}", read(Some("Typo")).err().expect("no profile"));

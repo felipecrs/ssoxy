@@ -43,8 +43,10 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         .collect();
     if chosen.is_empty() {
         if let Some(want) = want {
-            // A profile named by its path may be the folder the OS refuses.
-            if let Some(why) = refused(Some(Path::new(want))) {
+            // A profile named by its path may be the folder the OS refuses. A bare name would be
+            // looked for in the working directory.
+            let named = Some(Path::new(want)).filter(|p| p.is_absolute());
+            if let Some(why) = refused(named) {
                 bail!("could not read the Firefox cookies for {host}: {why}");
             }
             bail!("{}", crate::no_match("Firefox", want, &all, false));

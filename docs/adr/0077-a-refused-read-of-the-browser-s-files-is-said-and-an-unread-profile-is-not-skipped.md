@@ -73,10 +73,12 @@ with mode 000 under a temporary `HOME` gave the same issue code.
   Beta's folder denied next to Chrome's may hold the session, but stopping would turn a read that
   worked into an error for anyone with a stale, root-owned or other-channel folder (rookie raises
   the issue for a permission denial, an I/O error, or a network home that stats and fails to list).
-  So the read goes on with a note, "Another Chrome folder could not be listed ...", in the
-  `warnings` of `--json` and on stderr at the start of `ssoxy run` (`Found.warnings`). Where nothing
-  was found, the folder is one of the lines under the error. Only where no profile could be listed
-  at all is it a refusal.
+  So the read goes on with a note, "Another Chrome folder could not be listed ...", which
+  `ssoxy cookies` (stderr, and `warnings` with `--json`) and `ssoxy run` (at start) say
+  (`Found.warnings`). The lazy first read, the re-read lines and `ssoxy web` don't carry it. Where
+  nothing was found, the note is a line under the first of the error, which stays as it is: a
+  session that is later signed in in the browser that owns the folder is never seen, and the login
+  wait would run to its end. Only where no profile could be listed at all is it a refusal.
 - **The other first lines carry no path either**, and do not repeat what was typed after
   `--profile` (a full path has the user's name): "no profile matches", "no Firefox profile was
   found" and "has no cookies yet" put the paths on the lines under them (`Named:`, `Available:`,
@@ -90,8 +92,8 @@ with mode 000 under a temporary `HOME` gave the same issue code.
   none, as above.
 - **Naming the app that needs the grant** (walking `ppid` to the nearest `.app`). TCC picks the
   responsible process, not the parent, so a walk would sometimes name the wrong app. Left out.
-- **Stopping the read for a folder rookie could not list,** as for an unread profile. Tried in a
-  first draft and dropped, for the reason above: it is a bigger change than the problem asks for.
+- **Stopping the read for a folder rookie could not list,** as for an unread profile. Not kept: it
+  would turn a read that works into an error for anyone with a stale or root-owned folder.
 - **A privileged helper that holds the grant** (the issue's fourth idea). Not built.
 
 ## Cost
