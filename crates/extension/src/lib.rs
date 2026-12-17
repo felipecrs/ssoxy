@@ -48,9 +48,6 @@ pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
 pub const CHROME_WEB_STORE_ID: &str = "bmebbacmkblggiimciojidobpipgoedi";
 /// The extension's ID in Edge Add-ons (its CRX ID), which Edge adds it from.
 pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
-/// Whether `setup` has the browser add the extension from its store, rather than writing it for
-/// the user to load unpacked.
-pub const INSTALL_FROM_STORE: bool = true;
 /// Largest message accepted in either direction (what Chrome allows towards a host).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 

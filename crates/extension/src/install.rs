@@ -5,7 +5,7 @@
 //! ([Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location),
 //! [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 use crate::{
-    CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID, EXTENSION_ID, HOST_NAME, INSTALL_FROM_STORE, policy,
+    CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID, EXTENSION_ID, HOST_NAME, policy,
     store::{self, Store},
 };
 use anyhow::{Context, Result};
@@ -639,7 +639,7 @@ pub(crate) fn register(
     // The copy the browser will have, for the checks at the end: a store's unless `--unpacked`,
     // and with `--system` the one each user then adds. Edge may have the Chrome Web Store's
     // already, which `setup` keeps rather than add a second.
-    let from_store = (INSTALL_FROM_STORE && !unpacked).then(|| {
+    let from_store = (!unpacked).then(|| {
         let has = args.browser.store_copy().filter(|_| !args.system);
         has.unwrap_or(args.browser.store())
     });
