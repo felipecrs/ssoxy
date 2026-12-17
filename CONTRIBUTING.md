@@ -105,8 +105,8 @@ Schema, `keys.rs` holds the keys the help and the docs list, and `tabs/` has a m
 ## Dependency updates
 
 A release is held for three days before it can reach the repository, so a compromised or yanked
-version has time to be caught. Renovate (`renovate.json`) works on Monday mornings (UTC), except for
-the e2e Windows VM's image (below), and waits by the release date its source gives:
+version has time to be caught. Renovate (`renovate.json`) works on Monday mornings (UTC), apart from psl
+(monthly) and the e2e Windows VM's image (below), and waits by the release date its source gives:
 
 | Dependency | Release date from | Waits three days |
 |------------|-------------------|------------------|
@@ -124,11 +124,12 @@ new source. Vulnerability fixes skip the wait.
 
 Renovate reads a file only through a manager. A pin that no built-in manager reads, such as a
 constant in Rust code or an `npx` command in a template, needs a custom manager in `renovate.json`,
-as the dockur image in `e2e/src/consts.rs` has. Run `renovate --platform=local --dry-run=extract`
-at the repository root to list what Renovate reads: a pin that is not in the list never updates.
+as the dockur image in `e2e/src/consts.rs` has. Run
+`LOG_LEVEL=debug renovate --platform=local --dry-run=extract` at the repository root and search its
+output for the pin: one that is not there never updates.
 The dockur image updates on any day and merges itself, since the VM suite boots the new image before
-the pull request can merge. Everything else waits for Monday, and only the lock file maintenance
-merges itself.
+the pull request can merge. Everything else waits for Monday (psl for the first of the month), and nothing but the lock file
+maintenance and that image merges itself.
 
 ## Sites
 

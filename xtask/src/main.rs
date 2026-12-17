@@ -444,22 +444,18 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         println!(
             "Building the Windows image first, which takes 10 to 30 minutes. Watch it at http://localhost:8006"
         );
-        // The screen method needs Chrome in a standard install location, so bake it into the image.
-        // Downloaded once to the cache and copied into the shared folder for logon.ps1 to install.
-        let chrome = format!("{cache}/{}", consts::CHROME_MSI_NAME);
-        if !linux.host_path(&chrome).exists() {
-            let partial = format!("{chrome}.partial");
-            // dl.google.com sometimes resets the HTTP/2 stream mid-download (curl exit 92), which
-            // plain --retry does not count as transient. curl truncates the file before each retry.
-            linux
-                .cmd("curl")
-                .args(["--fail", "--location", "--silent", "--show-error"])
-                .args(["--retry", "5", "--retry-all-errors"])
-                .args(["--output", &partial, consts::CHROME_MSI_URL])
-                .run()?;
-            linux.cmd("mv").args([&partial, &chrome]).run()?;
-        }
-        fs::copy(linux.host_path(&chrome), vm.file(consts::CHROME_MSI_NAME))?;
+        // The screen method needs Chrome in a standard install location, so bake it into the image:
+        // download the current MSI into the shared folder, for logon.ps1 to install. It is not cached,
+        // since an interrupted build starts over anyway and the URL always serves the latest Chrome.
+        // dl.google.com sometimes resets the HTTP/2 stream mid-download (curl exit 92), which plain
+        // --retry does not count as transient. curl truncates the file before each retry.
+        let chrome = format!("{shared}/{}", consts::CHROME_MSI_NAME);
+        linux
+            .cmd("curl")
+            .args(["--fail", "--location", "--silent", "--show-error"])
+            .args(["--retry", "5", "--retry-all-errors"])
+            .args(["--output", &chrome, consts::CHROME_MSI_URL])
+            .run()?;
         // The VM's Samba server reads the shared folder as another user.
         linux.cmd("chmod").args(["-R", "a+rwX", &shared]).run()?;
 
@@ -475,8 +471,6 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         })?;
         fs::remove_file(vm.file("provisioned"))?;
         fs::remove_file(vm.file(consts::CHROME_MSI_NAME))?;
-        // Chrome floats, so the next image build takes the then-current MSI, not this one.
-        fs::remove_file(linux.host_path(&chrome))?;
         linux.cmd("touch").arg(&built).run()?;
     }
 

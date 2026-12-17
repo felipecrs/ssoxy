@@ -19,10 +19,10 @@ themselves.
 ## Decision
 
 **Chrome floats.** The constants for its version and hash are gone, and `e2e/logon.ps1` writes the
-version it ran against as the first line of the run's `tests.log`. The macOS and Linux suites already
-install whatever Chrome is current, and ssoxy targets the latest browsers
-([ADR 0029](0029-cheap-to-maintain.md)). A Chrome that breaks the capture method now fails the next
-run, which is the signal the pin only delayed.
+version it ran against as the first line of the run's `tests.log`. No other suite pins Chrome: the
+macOS jobs use the runner's current one, and the GNOME desktop image installs
+`google-chrome-stable_current`. A Chrome that breaks the capture method now fails the next run, which
+is the signal the pin only delayed.
 
 **The dockur image stays pinned** by tag and digest, since a registry versions it and Renovate can
 follow it. A custom manager in `renovate.json` reads the constant, and the PR it opens runs on any
@@ -37,18 +37,18 @@ booting the new image.
   cohort and the hash of a 543 MB `.crx3`, which is another file). The winget-pkgs manifest for
   `Google.Chrome` does hold the MSI's hash for this URL, but it was committed on 2026-12-16 at 19:47
   UTC for an MSI last modified on 2026-12-15 at 21:53 UTC. Any source that follows the URL lags it,
-  and a bump needs the VM job, about 25 minutes, after that.
-- In the 1,287 `ci.yaml` runs from 2026-11-30 to 2026-12-16 the VM job failed 11 times, and 8 of
+  and a bump needs the VM job, 20 to 30 minutes, after that.
+- In the 1,287 `ci.yaml` runs from 2026-11-30 to 2026-12-16 the VM job failed 12 times, and 9 of
   those were the hash check, three on Renovate's weekly pull request. The pin was wrong for about 26
   hours after the latest MSI.
-- The three bumps changed only the two constants. The pin never caught a Chrome that broke the
-  capture method.
+- The three bumps changed only the two constants (and one doc line, in #337). The pin never caught a
+  Chrome that broke the capture method.
 - CI builds the image from scratch on every run, so the pin kept no cached image stable.
 
 ## Consequences
 
-- A developer's cached image keeps the Chrome it was built with. The cached MSI is deleted when an
-  image build completes, so rebuilding the image takes the current one.
+- A developer's cached image keeps the Chrome it was built with until the cache folder is deleted.
+  Each image build downloads the current MSI, and nothing caches it.
 - A Chrome release that breaks the capture method turns the next VM run red on whatever change runs
   it, not on a bump. The version in `tests.log` says which Chrome that was.
 - If the pin is wanted back, a scheduled workflow has to download the MSI, hash it and open the pull
