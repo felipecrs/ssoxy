@@ -19,8 +19,7 @@
         "title": "a.result__a[href]",
         "url": { "css": "a.result__a[href]", "attr": "href", "unwrap": "uddg" },
         "snippet": ".result__snippet"
-      },
-      "browser": "user"
+      }
     }
   ]
 }

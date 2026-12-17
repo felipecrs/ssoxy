@@ -4,7 +4,8 @@
 //! A folder that can't be loaded is not an error: the page loads without it, and the answer's
 //! `warnings` name the folder as the user wrote it and say why, with what ssoxy knows and never
 //! what is inside the extension (a browser's own message can name files of it).
-use serde_json::json;
+use anyhow::Result;
+use serde_json::{Value, json};
 use ssoxy_cdp::Stop;
 use ssoxy_cdp::mux::{Mux, ProtocolError};
 use ssoxy_core::settings::ExtensionFolder;
@@ -78,17 +79,23 @@ fn skipped(written: &str, why: &str) -> String {
 /// ones it refused. A browser that doesn't answer, or quits, ends it at that folder: another call
 /// would wait as long again with every page held up behind it, so the rest are not tried.
 pub(crate) async fn load(mux: &Mux, folders: &[Vetted], browser: &str) -> Vec<String> {
+    let call = move |params| mux.call("Extensions.loadUnpacked", params, None, LOAD);
+    load_with(call, folders, browser).await
+}
+
+/// [`load`], with `call` for the DevTools command, so a test can answer in the browser's place.
+async fn load_with<F: Future<Output = Result<Value>>>(
+    mut call: impl FnMut(Value) -> F,
+    folders: &[Vetted],
+    browser: &str,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     for (at, (written, folder)) in folders.iter().enumerate() {
         // Valid text, which [`vet`] checked.
         let path = folder.to_string_lossy();
         // Without `enableInIncognito` the extension would not run in a private context, where
         // ssoxy loads every page that is not at a host that may see the user's session.
-        let params = json!({ "path": path, "enableInIncognito": true });
-        match mux
-            .call("Extensions.loadUnpacked", params, None, LOAD)
-            .await
-        {
+        match call(json!({ "path": path, "enableInIncognito": true })).await {
             Ok(_) => {}
             Err(e) => match stop(&e) {
                 Some(stop) => {
@@ -111,8 +118,8 @@ fn stop(e: &anyhow::Error) -> Option<&Stop> {
 
 /// The warning for a browser that stopped answering while it was asked to load `written`, with
 /// `after` more folders behind it. It says what ssoxy knows and nothing of the page: a browser
-/// that took longer than [`LOAD`] may still finish loading the extension (it answers DevTools
-/// commands while one is pending), and one that hangs ends the call with an error of its own.
+/// that took longer than [`LOAD`] may still finish loading the extension, and one that hangs ends
+/// the call with an error of its own.
 fn unanswered(stop: &Stop, written: &str, browser: &str, after: usize) -> String {
     let what = match stop {
         Stop::TimedOut => format!("did not answer in {} s", LOAD.as_secs()),
@@ -141,8 +148,8 @@ fn refusal(e: &anyhow::Error, browser: &str) -> String {
     match code {
         Some(METHOD_NOT_FOUND) => format!("{browser} can't load extensions that ssoxy hands it"),
         _ => format!(
-            "{browser} refused it. It takes an unpacked Manifest V3 extension: Manifest V2 ones \
-             no longer load, and a policy of your organization can block extensions"
+            "{browser} refused it: it may be a Manifest V2 extension (Chrome 139 and later does \
+             not load them), or a policy of your organization may block extensions"
         ),
     }
 }
@@ -268,5 +275,44 @@ mod tests {
         for said in [&closed, &policy] {
             assert!(!said.contains("page"), "{said}");
         }
+    }
+
+    /// The loop of [`load`], with a browser that answers as told: each folder is asked for with
+    /// `enableInIncognito`, one the browser refuses is a warning and the next is still tried, and
+    /// one it stops answering at ends the loading with the rest named, not asked.
+    #[tokio::test]
+    async fn each_folder_is_asked_for_in_order_until_the_browser_stops_answering() {
+        let at = |name: &str| (name.to_owned(), PathBuf::from(format!("/ssoxy/{name}")));
+        let folders = [at("a"), at("b"), at("c"), at("d"), at("e")];
+        let mut asked = Vec::new();
+        let warnings = load_with(
+            |params| {
+                asked.push(params);
+                let answer = match asked.len() {
+                    1 => Ok(json!({})),
+                    2 => Err(ProtocolError {
+                        code: -32000,
+                        message: "Could not load file 'secret.js'".into(),
+                    }
+                    .into()),
+                    _ => Err(Stop::TimedOut.into()),
+                };
+                std::future::ready(answer)
+            },
+            &folders,
+            "Chrome",
+        )
+        .await;
+        assert_eq!(asked.len(), 3, "the folders after the stop were asked for");
+        assert_eq!(
+            asked[0],
+            json!({ "path": "/ssoxy/a", "enableInIncognito": true })
+        );
+        assert_eq!(asked[2]["path"], "/ssoxy/c");
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        assert!(warnings[0].starts_with("web.extensions: b was not loaded"));
+        assert!(!warnings[0].contains("secret"), "{}", warnings[0]);
+        assert_eq!(warnings[1], unanswered(&Stop::TimedOut, "c", "Chrome", 2));
+        assert!(warnings[1].contains("the 2 listed after it were not tried"));
     }
 }

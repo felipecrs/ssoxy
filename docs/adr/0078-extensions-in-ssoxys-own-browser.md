@@ -47,8 +47,9 @@ over for the sites the user allowed, and the list runs in it.
   A browser that stops answering ends the loading at that folder, which says how many were not
   tried: `own()` holds the browser's lock while it loads, so each further call that waited out its
   30 seconds would hold every page up as long again. That warning says only what ssoxy knows. A
-  timeout is "may not have loaded", since Chrome answers DevTools commands while a load is still
-  pending, and it claims nothing of the page: a browser that hangs fails the call itself. A browser
+  timeout is "may not have loaded": a slow load may still finish after ssoxy stopped waiting (no
+  slow load was produced to see it), and the warning claims nothing of the page, because a browser
+  that hangs fails the call itself. A browser
   that closed the connection, and one that said a policy disallows remote debugging, have their own
   words. "Before the first page" means the browser accepted the extension, not that it finished
   starting: a large one may not have acted on the first page. What the warnings say is ssoxy's own
@@ -82,8 +83,9 @@ On Windows 11 with Chrome 159.0.8154.107, headless, on a throwaway profile, agai
 
 - **Downloading or updating an extension**, or shipping one: ssoxy would then own the trust in it,
   and a release would carry its licence (uBlock Origin Lite is GPL-3.0).
-- **Manifest V2 extensions**, such as the full uBlock Origin: Chrome no longer loads them, and the
-  other browsers have not been checked one by one.
+- **Manifest V2 extensions**, such as the full uBlock Origin: Chrome 139 and later does not load them
+  ([Chrome's timeline](https://developer.chrome.com/docs/extensions/develop/migrate/mv2-deprecation-timeline),
+  read 2026-12-17), and the other browsers have not been checked one by one.
 - **Loading into the quiet fetch**, which sends no page to a browser, and into the user's own
   browser under `extension`.
 - **Measuring how much an ad blocker cuts from what an agent reads.** That needs real sites, which

@@ -50,11 +50,20 @@ Two settings decide it, and they are about different things:
   reads are the machine's own
   ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md),
   [ADR 0056](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0056-own-browser-lab-and-leaks.md): the checks
-  of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Until a live check shows it passes
-  their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
-  Magazine Luiza, Casas Bahia, Shopee, Facebook Marketplace, Booking.com) never load in it: searches leave them out and list each under
-  `skipped`, and an agent that names one gets a `extension_required` error that says how to
-  switch to `extension`.
+  of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Google, DuckDuckGo and
+  Booking.com load in it
+  ([ADR 0081](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0081-own-browser-loads-google-duckduckgo-and-booking.md)).
+  The sites still marked `"browser": "user"` are left out of a search under `cookies` and
+  `capture` and listed under `skipped`, and an agent that names one gets an `extension_required`
+  error that says how to switch to `extension`: Google Shopping, which showed ssoxy's browser a
+  captcha when it was tried; Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away,
+  so its browser was not tried; Shopee and Facebook Marketplace, whose lists only your own browser
+  reads; and Epic and Méliuz, whose actions need your own tab. The mark guards a site's own search
+  and actions, not every page on its host: the other tools pick the browser by host, and Google
+  Shopping shares `www.google.com` with Google, which has no mark. So, with `www.google.com` in
+  `allow`, `fetch` of a Google Shopping address goes to the quiet fetch (most likely `empty_page`,
+  or `needs_user` at a captcha), and `screenshot` takes its picture in ssoxy's own browser, where it
+  can show a captcha (`needs_user`).
 
 `ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
 in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and
@@ -153,10 +162,12 @@ extension asks for.
   page. It loads without that extension, and the answer's `warnings` name the entry as you wrote
   it, once for each time ssoxy starts the browser. They never say what is inside it. A browser that
   stops answering ends the loading, and the warning says how many folders were not tried.
-- Chrome no longer loads Manifest V2 extensions, and ssoxy has not checked each of the other
-  browsers, so the full uBlock Origin (Manifest V2) can't be counted on here. Brave has Shields
-  built in, which block ads and trackers with no extension at all (`"render": "brave"`); how well
-  they hold up in ssoxy's own browser is not measured.
+- Chrome 139 and later does not load Manifest V2 extensions
+  ([Chrome's timeline](https://developer.chrome.com/docs/extensions/develop/migrate/mv2-deprecation-timeline)),
+  and ssoxy has not checked each of the other browsers, so the full uBlock Origin (Manifest V2)
+  can't be counted on here. Brave has Shields built in, which block ads and trackers with no
+  extension at all (`"render": "brave"`); how well they hold up in ssoxy's own browser is not
+  measured.
 - ssoxy's own extension is loaded with the same DevTools command in Chrome, Edge, Brave and
   Chromium by the weekly browser job, and in Brave Origin (headless, on a throwaway profile) by hand. `web.extensions` itself has been run in Chrome only, and not
   in Vivaldi. A browser that doesn't take an extension this way gets a warning.

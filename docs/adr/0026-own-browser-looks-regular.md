@@ -116,7 +116,8 @@ What stays, whatever the browser looks like:
 - Sites that turned ssoxy's own browser away for its marks may now answer it, which matters
   where the extension isn't allowed and ssoxy's own browser is the only one. The catalog's
   `"browser": "user"` sites (Google, DuckDuckGo, Google Shopping) stay out of it until a live
-  check shows it passes them; the owner runs those.
+  check shows it passes them; the owner runs those. (ADR 0081 ran that check for Google,
+  DuckDuckGo and Booking.com.)
 - Shared and service workers still say `HeadlessChrome` in `navigator.userAgent` (their
   `userAgentData` brands are already Google Chrome's). A shared worker's request headers aren't
   measured. ssoxy reads none of them, but a bot check that reads them sees it. (Pages a page
