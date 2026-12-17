@@ -35,13 +35,13 @@ use wreq_util::{Emulation, Platform, Profile};
 const HOPS: usize = 10;
 /// The most of a response's body that is read, as the client hands it over: decoded, so a small
 /// archive that unpacks to more stops here. A page past it is no page to parse.
-const MAX_BODY: usize = 8 << 20;
+pub(crate) const MAX_BODY: usize = 8 << 20;
 /// How much of a page is read for its title, which is in its head.
 const TITLE_WITHIN: usize = 64 << 10;
 /// How long a connection has to be made.
 const CONNECT: Duration = Duration::from_secs(10);
 /// How long a page has to arrive, as the browser's own [`LOAD`](crate::browser).
-const TOTAL: Duration = Duration::from_secs(25);
+pub(crate) const TOTAL: Duration = Duration::from_secs(25);
 
 /// The Chrome versions to send, from wreq-util's profiles. Older than the first is no browser a
 /// site still serves, and newer than the last is sent as the last: Chrome's TLS and HTTP/2
