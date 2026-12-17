@@ -217,12 +217,19 @@ Found in the reviews of the first version, and settled after it:
   of one. The cap is on the array as written, to the byte. If the first item alone is over it the call
   fails and says so, which is a recipe that maps too much, and not a short list. An item is built
   whole before it is measured, so a recipe is refused when an item could hold over 8192 values (every
-  list at its most): Google Home's largest is 5051, and what is built over the cap is one item. The numbers come from what Google Home needs: 200 devices listed (the most `list_devices`
-  keeps) come to about 35 KiB and the state of 20 devices (the most `get_device_state` takes) with every
-  trait the entry keeps, about 15 KiB, so 64 KiB is nearly twice the first, and a test builds both. It
-  is also what an agent's context can take with room left. A body is bounded as well: the template, plus for each `fill` a value of the
-  most characters for each of the most items (`each` copies included), at most 64 KiB, checked when
-  the file loads.
+  list at its most): Google Home's largest is 5051, and what is built over the cap is one item. That
+  bounds how many values, not how big each is, and a field's name is the key of every value under it,
+  so a name is at most 64 characters (`KEY_MAX`, for a param, a setting, a field and the list; the
+  longest in a recipe is 16). Without it a file under the 256 KiB limit could give one field a name
+  of 200 KiB inside two lists in lists, and 8192 values of it come to over a gigabyte. A refusal
+  quotes a name cut at 64 characters, with its invisible ones spelt out.
+
+  The numbers come from what Google Home needs: 200 devices listed (the most `list_devices` keeps)
+  come to about 35 KiB and the state of 20 devices (the most `get_device_state` takes) with every
+  trait the entry keeps, about 15 KiB, so 64 KiB is nearly twice the first, and a test builds both.
+  It is also what an agent's context can take with room left. A body is bounded as well: the
+  template, plus for each `fill` a value of the most characters for each of the most items (`each`
+  copies included), at most 64 KiB, checked when the file loads.
 - **`Field` is read by hand.** As an untagged enum its unknown keys are invisible to the check that
   warns of them, so a misspelt `only` was dropped and every element came through. A key the format
   doesn't know inside a field is now an error when the file loads, and so is a field that is none of
@@ -245,20 +252,25 @@ Found in the reviews of the first version, and settled after it:
   user hasn't allowed the site in the ssoxy extension. ...`. So a marker counts when it begins a
   `: `-separated part of a line that begins with `ssoxy: `, and a test builds both forms with the
   real producers. The last two are `site_not_allowed`, as everywhere else in ssoxy. A word in the
-  middle of a part, which a site may have put there, picks nothing; what is left is `needs_user`
-  with the reason `sign_in` (`consent` is a site's cookie banner, which this isn't), and its remedy
-  names the extension too.
+  middle of a part picks nothing; what is left is `needs_user` with the reason `sign_in` (`consent`
+  is a site's cookie banner, which this isn't), and its remedy names the extension too. What follows
+  a `: ` in a `ssoxy: ` line is ssoxy's own text, because the only words of a site that reach
+  `request`'s stderr are an imitation of its expired-session answer, which begins with the prefix
+  that is read first and so can only say what it says, and a status that is printed as a number.
 - **What the person who adds a file reads is safe to read.** `catalog add` shows the address as
   written, the params with their titles, the settings sent with the words the agent is told if one
   is missing (the titles and descriptions: the fields of the result reach the agent as names, and
   the static headers and body not at all), the tool's title and description, the entry's name and
-  the official route. An address
-  (`url`), a header value, `sapisid_origin` and `official.url` are refused when the file loads if they
-  are over 2048 characters (a line of 250 KiB would scroll the others off the screen), as are more than
-  32 params, or if they hold a control or invisible character (a line or paragraph separator included): `Url::parse` drops a tab or a line break and escapes the
-  other controls without a word, so the check on the parsed address would not see them. Whatever the
-  disclosure prints from the file is also written with those characters spelt out, so a file that got
-  past loading still can't erase or forge a line of what the person decides on.
+  the official route. An address (`url`), a header value, `sapisid_origin` and `official.url` are
+  refused when the file loads if they are over 2048 characters, as are more than 32 params in a tool,
+  and if they hold a control or invisible character (a line or paragraph separator included):
+  `Url::parse` drops a tab or a line break and escapes the other controls without a word, so the
+  check on the parsed address would not see them. These caps bound each line of what is shown, so
+  that one can't be 250 KiB wide. They don't bound the listing: it has a block for every tool of a
+  file of up to 256 KiB (`MAX_FILE`), and all of them are shown, because what the person decides on
+  is everything the file would do. Whatever the disclosure prints from the file is also written with
+  those characters spelt out, so a file that got past loading still can't erase or forge a line of
+  what the person decides on.
 - **The name limit** is 52 for `<entry id>_<tool>`: hosts refuse a tool name over 64, and the one they
   build is `mcp__<server>__<name>`, 12 characters for a server called `ssoxy`. A server with a longer
   name takes more of the 52.

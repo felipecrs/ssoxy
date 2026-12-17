@@ -44,6 +44,10 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("shopee", include_str!("../catalog/shopee.jsonc")),
     ("olx", include_str!("../catalog/olx.jsonc")),
     (
+        "facebook-marketplace",
+        include_str!("../catalog/facebook-marketplace.jsonc"),
+    ),
+    (
         "google-shopping",
         include_str!("../catalog/google-shopping.jsonc"),
     ),
@@ -1607,9 +1611,8 @@ impl Site {
         {
             bail!("`currency` is an ISO 4217 code such as `BRL`, not {c:?}");
         }
-        // The user reads it in an action's confirmation, where a line separator would fake a line.
-        if self.name.trim().is_empty() || self.name.contains(['\u{2028}', '\u{2029}']) {
-            bail!("`name` must be one line of text: {:?}", self.name);
+        if self.name.trim().is_empty() {
+            bail!("`name` can't be blank: {:?}", self.name);
         }
         if let Some(c) = self.thousands.filter(|&c| !matches!(c, ' ' | '\'')) {
             bail!(
@@ -2714,7 +2717,7 @@ mod tests {
                 "  ",
                 "Save".into(),
                 "Saves.".into(),
-                "`name` must be one line",
+                "`name` can't be blank",
             ),
             (
                 "Sh\u{200b}op",
@@ -3468,6 +3471,7 @@ mod tests {
                 "casasbahia",
                 "shopee",
                 "olx",
+                "facebook_marketplace",
                 "google_shopping",
                 "comparemania",
                 "comparemania_promos",

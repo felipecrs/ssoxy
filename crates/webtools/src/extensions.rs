@@ -90,32 +90,45 @@ pub(crate) async fn load(mux: &Mux, folders: &[Vetted], browser: &str) -> Vec<St
             .await
         {
             Ok(_) => {}
-            Err(e) if stopped(&e) => {
-                warnings.push(unanswered(written, browser, folders.len() - at - 1));
-                break;
-            }
-            Err(e) => warnings.push(skipped(written, &refusal(&e, browser))),
+            Err(e) => match stop(&e) {
+                Some(stop) => {
+                    let after = folders.len() - at - 1;
+                    warnings.push(unanswered(stop, written, browser, after));
+                    break;
+                }
+                None => warnings.push(skipped(written, &refusal(&e, browser))),
+            },
         }
     }
     warnings
 }
 
-/// Whether `e` says the browser did not answer or quit, rather than answering no.
-fn stopped(e: &anyhow::Error) -> bool {
-    e.chain().any(|e| e.is::<Stop>())
+/// What `e` says when it is that the browser stopped answering ([`Stop`]), rather than answering
+/// no.
+fn stop(e: &anyhow::Error) -> Option<&Stop> {
+    e.chain().find_map(|e| e.downcast_ref::<Stop>())
 }
 
 /// The warning for a browser that stopped answering while it was asked to load `written`, with
-/// `after` more folders behind it.
-fn unanswered(written: &str, browser: &str, after: usize) -> String {
+/// `after` more folders behind it. It says what ssoxy knows and nothing of the page: a browser
+/// that took longer than [`LOAD`] may still finish loading the extension (it answers DevTools
+/// commands while one is pending), and one that hangs ends the call with an error of its own.
+fn unanswered(stop: &Stop, written: &str, browser: &str, after: usize) -> String {
+    let what = match stop {
+        Stop::TimedOut => format!("did not answer in {} s", LOAD.as_secs()),
+        Stop::Closed => "closed the DevTools connection".to_owned(),
+        Stop::PolicyBlocked => {
+            "reported that a policy of your organization disallows remote debugging".to_owned()
+        }
+    };
     let rest = match after {
         0 => String::new(),
         1 => ", and the 1 listed after it was not tried".to_owned(),
         n => format!(", and the {n} listed after it were not tried"),
     };
     format!(
-        "web.extensions: {browser} did not answer when asked to load {written}, so it was not \
-         loaded{rest}. The page loads without them"
+        "web.extensions: {browser} {what} when asked to load {written}; it may not have \
+         loaded{rest}"
     )
 }
 
@@ -221,23 +234,39 @@ mod tests {
         assert_eq!(said, "Vivaldi can't load extensions that ssoxy hands it");
     }
 
-    /// A browser that hangs ends the loading, with the folders it never got named.
+    /// A browser that stops answering ends the loading, with the folders it never got named, and
+    /// what is said is what ssoxy knows: nothing of the page, and "may" for a timeout.
     #[test]
-    fn a_browser_that_stops_answering_ends_the_loading_and_the_warning_says_what_was_not_tried() {
-        for stop in [Stop::TimedOut, Stop::Closed] {
-            assert!(stopped(&anyhow::Error::from(stop).context("loading")));
+    fn a_browser_that_stops_answering_ends_the_loading_and_the_warning_says_only_what_is_known() {
+        for stopped in [Stop::TimedOut, Stop::Closed, Stop::PolicyBlocked] {
+            let e = anyhow::Error::from(stopped).context("loading");
+            assert!(stop(&e).is_some());
         }
         let refused = anyhow::Error::from(ProtocolError {
             code: -32000,
             message: "no".into(),
         });
-        assert!(!stopped(&refused));
+        assert!(stop(&refused).is_none());
         assert_eq!(
-            unanswered("~/a", "Edge", 0),
-            "web.extensions: Edge did not answer when asked to load ~/a, so it was not loaded. \
-             The page loads without them"
+            unanswered(&Stop::TimedOut, "~/a", "Edge", 0),
+            "web.extensions: Edge did not answer in 30 s when asked to load ~/a; it may not have \
+             loaded"
         );
-        assert!(unanswered("~/a", "Edge", 1).contains("the 1 listed after it was not tried"));
-        assert!(unanswered("~/a", "Edge", 3).contains("the 3 listed after it were not tried"));
+        let closed = unanswered(&Stop::Closed, "~/a", "Edge", 1);
+        assert_eq!(
+            closed,
+            "web.extensions: Edge closed the DevTools connection when asked to load ~/a; it may \
+             not have loaded, and the 1 listed after it was not tried"
+        );
+        let policy = unanswered(&Stop::PolicyBlocked, "~/a", "Edge", 3);
+        assert!(policy.contains("a policy of your organization disallows remote debugging"));
+        assert!(
+            policy.ends_with("the 3 listed after it were not tried"),
+            "{policy}"
+        );
+        // A browser that hangs fails the call, so a claim about the page would be false.
+        for said in [&closed, &policy] {
+            assert!(!said.contains("page"), "{said}");
+        }
     }
 }

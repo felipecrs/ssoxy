@@ -222,4 +222,6 @@ allowed.
 
 `wanted.mjs` runs the worker's `background.js` and `act.js` against fakes of `chrome.*` and checks
 each: a click whose page opens an address on the run's sites that the user didn't allow lists
-nothing, a `goto` to the same host lists it, and `https://*/` lists nothing.
+nothing, and so does a call that says nothing about `asked`; a `goto` to the same host lists it,
+and so do the cookies of another host and the read of a page of a third (each of those two is
+checked on a host of its own, so that one losing its `asked` shows); and `https://*/` lists nothing.

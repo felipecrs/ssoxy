@@ -79,7 +79,9 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
   its first response has no text to read and nothing in it that ADR 0058's check could name; the
   others read as they are.
 - Google Shopping, Casas Bahia, Magazine Luiza and Shopee keep the mark: each turned ssoxy away, or,
-  for Shopee, needs a read that only the extension makes. Epic and Méliuz keep it for their actions.
+  for Shopee, needs a read that only the extension makes. Epic and Méliuz keep it for their actions,
+  and Facebook Marketplace ([ADR 0080](0080-facebook-marketplace-is-read-from-its-first-screen.md))
+  for its signed-in page, which no other browser gets.
 - ssoxy still never solves a captcha or looks for another way past one: a site that shows one
   answers `needs_user`, as before. Google does show one: the run above met it on Google Shopping,
   within ten minutes of the first Google load from the same address.
@@ -94,8 +96,9 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
 - Under `extension`, a DuckDuckGo or Booking.com page the user hasn't allowed in the extension may
   now load in the quiet fetch with no session (ADR 0066), where it was left to the user's click. Google
   still waits for the click: its `"render": true` keeps the quiet fetch from loading it.
-- The guard's hole stays for the marks that remain (Google Shopping, Casas Bahia, Magazine Luiza and
-  Shopee): with the host out of `allow` they load, and refuse once it is in. A search page that
+- The guard's hole stays for the marks that remain (Google Shopping, Casas Bahia, Magazine Luiza,
+  Shopee and Facebook Marketplace): with the host out of `allow` they load, and refuse once it is
+  in. A search page that
   comes back with no text and no results also still answers `ok` with none, which an agent can't
   tell from a query with no matches (`fetch` says `empty_page` for the same page). Left for another
   change.

@@ -371,6 +371,31 @@ async fn the_session_stays_on_its_hosts() {
     assert!(lab.sent("localhost", "/echo?via=extension").is_empty());
 }
 
+/// What the fixture extension's content script writes into a page.
+const MARK: &str = "the fixture extension ran";
+
+/// A Manifest V3 manifest whose content script, `fixture.js`, runs on the lab's two hosts.
+const WORKING: &str = r#"{"manifest_version": 3, "name": "ssoxy test fixture", "version": "1.0",
+    "content_scripts": [{"matches": ["http://127.0.0.1/*", "http://localhost/*"],
+                         "js": ["fixture.js"], "run_at": "document_start"}]}"#;
+
+/// The folder `name` in `root`, with `manifest` and the fixture's content script.
+fn fixture(root: &std::path::Path, name: &str, manifest: &str) -> std::path::PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+    std::fs::write(
+        dir.join("fixture.js"),
+        format!(
+            "document.addEventListener('DOMContentLoaded', () => {{ \
+             const p = document.createElement('p'); p.textContent = '{MARK}'; \
+             (document.querySelector('main') || document.body).append(p); }});"
+        ),
+    )
+    .unwrap();
+    dir
+}
+
 /// `web.extensions` (ADR 0078): an unpacked extension of the user's runs in ssoxy's own browser, in
 /// the tabs that carry the session and in the private ones, and a folder the browser can't use is a
 /// warning in the answer, once, while the page loads. The fixture is a Manifest V3 extension whose
@@ -381,30 +406,9 @@ async fn a_listed_extension_runs_in_ssoxys_own_browser_and_a_folder_it_cant_load
         eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
         return;
     }
-    const MARK: &str = "the fixture extension ran";
     let folders = tempfile::tempdir().unwrap();
-    let make = |name: &str, manifest: &str| {
-        let dir = folders.path().join(name);
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
-        std::fs::write(
-            dir.join("fixture.js"),
-            format!(
-                "document.addEventListener('DOMContentLoaded', () => {{ \
-                 const p = document.createElement('p'); p.textContent = '{MARK}'; \
-                 (document.querySelector('main') || document.body).append(p); }});"
-            ),
-        )
-        .unwrap();
-        dir
-    };
-    let working = make(
-        "working",
-        r#"{"manifest_version": 3, "name": "ssoxy test fixture", "version": "1.0",
-            "content_scripts": [{"matches": ["http://127.0.0.1/*", "http://localhost/*"],
-                                 "js": ["fixture.js"], "run_at": "document_start"}]}"#,
-    );
-    let broken = make("broken", "this is not a manifest");
+    let working = fixture(folders.path(), "working", WORKING);
+    let broken = fixture(folders.path(), "broken", "this is not a manifest");
     let missing = folders.path().join("missing");
     let lab = Lab::start();
     let site = Sites::parse(r#"{"entries": []}"#).unwrap();
@@ -468,6 +472,44 @@ async fn a_listed_extension_runs_in_ssoxys_own_browser_and_a_folder_it_cant_load
         .await
         .unwrap();
     assert!(page.html.contains(MARK), "profile context: {}", page.html);
+    browser.shutdown().await;
+}
+
+/// A path written with forward slashes, as a config shared with other machines may write one
+/// (`C:/Users/me/ext`): Chrome takes it from `Extensions.loadUnpacked` on Windows, and the answer
+/// has no warning. Only Windows has such a path.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_windows_folder_written_with_forward_slashes_loads() {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return;
+    }
+    let folders = tempfile::tempdir().unwrap();
+    let working = fixture(folders.path(), "working", WORKING);
+    let written = working.display().to_string().replace('\\', "/");
+    assert!(
+        written.contains(":/") && !written.contains('\\'),
+        "{written}"
+    );
+    let lab = Lab::start();
+    let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+    browser.use_extensions(vec![ExtensionFolder {
+        path: Some(std::path::PathBuf::from(&written)),
+        written,
+    }]);
+    let web = Web::new(
+        browser.clone(),
+        Sites::parse(r#"{"entries": []}"#).unwrap(),
+        &[],
+    );
+    let url = lab.url("127.0.0.1", "/echo");
+    let got = web
+        .fetch(url.as_str(), Extract::Page, 0, 1000)
+        .await
+        .unwrap();
+    assert!(got.content.contains(MARK), "{}", got.content);
+    assert!(got.warnings.is_empty(), "{:?}", got.warnings);
     browser.shutdown().await;
 }
 

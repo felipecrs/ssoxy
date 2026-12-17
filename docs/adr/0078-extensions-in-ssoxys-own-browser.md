@@ -27,26 +27,33 @@ over for the sites the user allowed, and the list runs in it.
   command `Extensions.loadUnpacked`, is what [Puppeteer's `enableExtensions`](https://pptr.dev/guides/chrome-extensions)
   does, and how ssoxy's own tests already load its extension: in Chrome on each run, and in Edge,
   Brave and Chromium in the weekly e2e-store job (`crates/extension/tests/brands.rs`). Neither
-  covers `enableInIncognito` or `web.extensions`, which the tests below do, in Chrome. The flag is added only when a listed folder passed the
+  covers `enableInIncognito` or `web.extensions`. The committed tests run `web.extensions`, with
+  `enableInIncognito` on, in Chrome only. The flag is added only when a listed folder passed the
   checks, so a browser that loads nothing starts as it did.
 - **`enableInIncognito` is on.** A host outside `allow` loads in a private browser context
   (`Target.createBrowserContext`, ADR 0040), which is where an agent's pages mostly load. An
   unpacked extension is off in a private context unless it is allowed there (Chrome 159.0.8154.107,
-  the fixture of `tests/browser.rs`: its content script wrote its line into a page in the profile's
-  own context and not into one in a private context, until `loadUnpacked` got
-  `"enableInIncognito": true`, a parameter of the [protocol](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Extensions.pdl)).
-  Without it the list would act on the pages of the hosts the user allowed and on none of the rest.
+  a manual run of the fixture of `tests/browser.rs` with the parameter taken out: its content script
+  wrote its line into a page in the profile's own context and not into one in a private context,
+  until `loadUnpacked` got `"enableInIncognito": true`, a parameter of the
+  [protocol](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Extensions.pdl)).
+  No committed test asserts the absence. The committed test of the private context fails if the
+  parameter goes, as that run did. Without the parameter the list would act on the pages of the
+  hosts the user allowed and on none of the rest.
 - **A folder that can't be loaded is a warning, never a failure.** A list of several extensions
   must not take every page down because one folder moved, or because the browser refuses a
   Manifest V2 extension, or a policy blocks extensions. The answer's `warnings` name the folder as
   the user wrote it and say why, once each time the browser starts, and the page loads without it.
   A browser that stops answering ends the loading at that folder, which says how many were not
   tried: `own()` holds the browser's lock while it loads, so each further call that waited out its
-  30 seconds would hold every page up as long again. "Before the first page" means the browser
-  accepted the extension, not that it finished starting: a large one may not have acted on the first
-  page. What they say is
-  ssoxy's own words: a browser's refusal can name a file inside the extension (`Could not load file
-  '…'`), and the contents of an extension, its file names included, are not ssoxy's to print.
+  30 seconds would hold every page up as long again. That warning says only what ssoxy knows. A
+  timeout is "may not have loaded", since Chrome answers DevTools commands while a load is still
+  pending, and it claims nothing of the page: a browser that hangs fails the call itself. A browser
+  that closed the connection, and one that said a policy disallows remote debugging, have their own
+  words. "Before the first page" means the browser accepted the extension, not that it finished
+  starting: a large one may not have acted on the first page. What the warnings say is ssoxy's own
+  words: a browser's refusal can name a file inside the extension (`Could not load file '…'`), and
+  the contents of an extension, its file names included, are not ssoxy's to print.
 - **The folder is a full path or `~/…`.** A relative path would name another folder wherever ssoxy
   runs from, as a relative program in a site's `command` would. It is not refused when the
   file is read: a path for another machine is how a shared dotfiles repository looks, so it is a
@@ -59,7 +66,8 @@ over for the sites the user allowed, and the list runs in it.
 ## Evidence
 
 On Windows 11 with Chrome 159.0.8154.107, headless, on a throwaway profile, against a local lab
-(`crates/webtools/tests/browser.rs`):
+(`crates/webtools/tests/browser.rs`, and `src/browser.rs`'s tests for the restart). The row without
+`enableInIncognito` is a manual run with the parameter taken out, and has no committed test:
 
 | Case | Result |
 |---|---|
@@ -68,13 +76,14 @@ On Windows 11 with Chrome 159.0.8154.107, headless, on a throwaway profile, agai
 | Control browser with nothing listed | no line |
 | A missing folder and a folder whose `manifest.json` is not JSON, listed with the working one | two warnings, naming the folders and nothing of their contents; the page loads with the working one; none on the next page |
 | The browser quits when idle and starts again on the same profile, with a missing folder listed beside the fixture | the fixture is there once, enabled, and each start says the missing folder and nothing else |
+| A Windows folder written with forward slashes (`C:/…`), handed to Chrome as written | loads, with no warning; this is a Windows-only test, so the other systems have not handed Chrome such a path |
 
 ## Not done
 
 - **Downloading or updating an extension**, or shipping one: ssoxy would then own the trust in it,
   and a release would carry its licence (uBlock Origin Lite is GPL-3.0).
-- **Manifest V2 extensions**, such as the full uBlock Origin: current Chrome-family browsers don't
-  load them.
+- **Manifest V2 extensions**, such as the full uBlock Origin: Chrome no longer loads them, and the
+  other browsers have not been checked one by one.
 - **Loading into the quiet fetch**, which sends no page to a browser, and into the user's own
   browser under `extension`.
 - **Measuring how much an ad blocker cuts from what an agent reads.** That needs real sites, which

@@ -1075,6 +1075,69 @@ mod tests {
     }
 
     #[test]
+    fn facebook_marketplace() {
+        // Trimmed from a page ssoxy saved on 2026-12-17 (see the fixture). The page's own address
+        // is `/marketplace/<city id>/search/`, which names the account's place: nothing here does.
+        let url = "https://www.facebook.com/marketplace/search/?query=bicicleta";
+        let (items, _) = read(
+            Kind::Shop,
+            "facebook_marketplace",
+            "facebook-marketplace.html",
+            url,
+            "bicicleta",
+        );
+        // The number the card's link has after `/item/`.
+        assert_eq!(items[0]["id"], "100000000000001");
+        let got = shop(
+            "facebook_marketplace",
+            "facebook-marketplace.html",
+            url,
+            "bicicleta",
+        );
+        assert_eq!(got.len(), 9, "{got:#?}");
+        let p = &got[0];
+        assert_eq!(p.title, "Bicicleta aro 29 usada");
+        // Without the `ref` and `tracking` parameters the card's link has, on the page's host.
+        assert_eq!(
+            p.url,
+            "https://www.facebook.com/marketplace/item/100000000000001/"
+        );
+        assert_eq!(
+            (p.price, p.card_price, p.was_price),
+            (Some(300.0), None, None)
+        );
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!((p.availability.as_deref(), p.no_price), (None, None));
+        assert!(!p.sponsored && !p.related);
+        // The "Acabou de chegar" pill over the picture is not the title, and not the price.
+        assert_eq!(got[2].title, "Bicicleta aro 20 em bom estado");
+        assert_eq!(got[2].price, Some(350.0));
+        // A free listing shows "Gratuito" where a price goes: 0 is no price, so it comes without
+        // one, and says why.
+        let free = &got[3];
+        assert_eq!(free.title, "Bicicleta para doar");
+        assert_eq!(
+            (free.price, free.no_price, free.availability.as_deref()),
+            (None, Some(NoPrice::NotRead), Some("Gratuito"))
+        );
+        // A lowered price shows the old one next to it, in an element of its own.
+        let sale = &got[5];
+        assert_eq!((sale.price, sale.was_price), (Some(750.0), Some(800.0)));
+        // Prices over 999 group their thousands with a dot: "R$1.500 R$2.000" and "R$10.000".
+        let sale = &got[7];
+        assert_eq!(sale.title, "Bicicleta de estrada");
+        assert_eq!((sale.price, sale.was_price), (Some(1500.0), Some(2000.0)));
+        assert_eq!(got[8].price, Some(10_000.0));
+        // Every other card is the first line of its link and nothing else.
+        assert!(
+            got.iter().all(|p| !p.title.contains("R$")
+                && !p.title.contains("Acabou")
+                && !p.title.contains(", ")),
+            "{got:#?}"
+        );
+    }
+
+    #[test]
     fn shopee() {
         // Hand-written from the markup Shopee documents, not saved from the site (see the
         // fixture): it shows that the definition reads that markup, not that Shopee still uses it.
