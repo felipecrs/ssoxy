@@ -1,9 +1,12 @@
 //! `search_stays`: places to stay for a trip, from the `stay` sites side by side, as
 //! `search_products` searches the stores.
-use super::{Answer, Loaded, Skipped, Sort, Web, at_least_one, given, merge, net, server_error};
+use super::{
+    Answer, Loaded, Skipped, Sort, Web, at_least_one, given, merge, net, note, server_error,
+};
 use crate::browser::{Browse, Load};
 use crate::failure::{Code, Failure};
 use crate::items::{self, OFFERS_MAX, Stay, StayOffer};
+use crate::mcp::{OFFERS_OPEN_MAX, STAYS_PER_SITE_MAX};
 use crate::sites::{ADULTS_MAX, Item, Kind, Site, Trip};
 use anyhow::Result;
 use futures_util::future::join_all;
@@ -352,6 +355,16 @@ impl<B: Browse + 'static> Web<B> {
         self.in_call(async {
             given(place)?;
             at_least_one("per_source", per_site)?;
+            if per_site > STAYS_PER_SITE_MAX || offers > OFFERS_OPEN_MAX {
+                note(format!(
+                    "`per_source` is at most {STAYS_PER_SITE_MAX} and `offers` at most \
+                     {OFFERS_OPEN_MAX}: ssoxy used those"
+                ));
+            }
+            let (per_site, offers) = (
+                per_site.min(STAYS_PER_SITE_MAX),
+                offers.min(OFFERS_OPEN_MAX),
+            );
             let (chosen, skipped) = self.chosen(Kind::Stay, Some(sites)).await?;
             if chosen.is_empty() {
                 let none = "no lodging site is defined";
@@ -537,6 +550,32 @@ mod tests {
             checkout: Some(checkout.into()),
             adults: Some(adults),
         })
+    }
+
+    #[tokio::test]
+    async fn the_places_asked_for_and_opened_have_a_cap_that_the_answer_says() {
+        let w = web(vec![("www.google.com", fixture("google-hotels.html"))]);
+        let three = on("2026-12-30", "2027-01-02", 2);
+        let ask = |per_site, offers| {
+            w.stays(
+                "Belo Horizonte",
+                &three,
+                false,
+                &[],
+                Sort::Price,
+                per_site,
+                offers,
+            )
+        };
+        let within = ask(STAYS_PER_SITE_MAX, OFFERS_OPEN_MAX).await.unwrap();
+        assert!(within.warnings.is_empty(), "{:?}", within.warnings);
+        let over = ask(100_000, 1 << 30).await.unwrap();
+        assert_eq!(over.stays.len(), within.stays.len());
+        let said = over.warnings.join("\n");
+        assert!(
+            said.contains("at most 50") && said.contains("at most 20"),
+            "{said}"
+        );
     }
 
     #[tokio::test]
