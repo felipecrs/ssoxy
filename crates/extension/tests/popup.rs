@@ -708,6 +708,46 @@ async fn the_popup_says_which_side_to_update_when_ssoxy_and_the_extension_differ
     }
 }
 
+/// The status line names the ssoxy that answered and the footer the extension's own version; an
+/// ssoxy that says the extension is old (ADR 0078) turns the status into an update notice.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn the_popup_names_ssoxy_and_says_when_the_extension_is_old() {
+    let Some(chrome) = Chrome::launch() else {
+        return;
+    };
+    for (update, title, wants) in [
+        (
+            json!(null),
+            "Connected to ssoxy v0.13.0",
+            "ssoxy serves this browser as Chrome",
+        ),
+        (
+            json!("0.13.0"),
+            "Update the extension",
+            "which needs extension 0.13.0 or later. This one is v0.10.0.",
+        ),
+    ] {
+        let status = json!({
+            "status": "ready", "browser": "chrome", "name": "chrome",
+            "host": { "protocol": 2, "version": "0.13.0", "update": update },
+        });
+        let tab = chrome
+            .open(
+                "popup.html",
+                &state(status, GRAFANA, &[], &[]),
+                false,
+                POPUP,
+            )
+            .await;
+        tab.wait("document.querySelector('#status').innerText.includes('ssoxy v')")
+            .await;
+        let shown = tab.text("#status").await;
+        assert!(shown.starts_with(title) && shown.contains(wants), "{shown}");
+        assert!(tab.text("footer").await.contains("Extension v0.10.0"));
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn sites_from_another_browser_are_offered_again() {

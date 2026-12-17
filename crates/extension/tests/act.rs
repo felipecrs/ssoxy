@@ -1362,7 +1362,7 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
         out["ready"],
         json!({
             "status": "ready", "code": null,
-            "host": { "protocol": 2, "version": "0.11.0" }, "servedAs": "chrome",
+            "host": { "protocol": 2, "version": "0.11.0", "update": null }, "servedAs": "chrome",
         })
     );
     assert_eq!(out["badge"], "1", "{out:#}");

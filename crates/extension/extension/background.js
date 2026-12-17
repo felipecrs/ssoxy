@@ -52,7 +52,7 @@ function browserId(nav = navigator) {
 
 let port = null;
 // "connecting", "ready", or why the host is not serving, with the stable `code` of why when the
-// host or this extension named one, and the `protocol` and `version` the host announced.
+// host or this extension named one, and the `protocol`, `version` and `update` the host announced.
 let status = "not connected";
 let statusCode = null;
 let host = null;
@@ -114,7 +114,8 @@ async function onMessage(msg) {
   } else if (msg.type === "ready" && msg.protocol === PROTOCOL) {
     status = "ready";
     statusCode = null;
-    host = { protocol: msg.protocol, version: msg.version ?? null };
+    // `update_extension`: the version ssoxy needs, when this extension is older (docs/adr/0078-the-binary-tells-the-extension-when-to-update.md).
+    host = { protocol: msg.protocol, version: msg.version ?? null, update: typeof msg.update_extension === "string" ? msg.update_extension : null };
     servedAs = msg.browser ?? null;
   } else if (msg.type === "ready") {
     notServing("protocol_mismatch", msg.protocol, msg.version);
