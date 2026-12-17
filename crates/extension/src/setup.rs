@@ -16,6 +16,17 @@ use ssoxy_core::output;
 use std::fmt::Write as _;
 use url::Url;
 
+/// How `ssoxy web` uses the extension, when it does: what the config names for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WebUse {
+    /// The browser the extension runs in, if the config names one: it needs the host and a
+    /// connected extension, whatever the sites do.
+    pub browser: Option<HostBrowser>,
+    /// The browser ssoxy starts to load the pages (`web.render`), with the session read through
+    /// the extension. None: the browser the extension runs in loads them.
+    pub render: Option<ssoxy_core::config::BrowserKind>,
+}
+
 /// What `setup` answers (`data`).
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Setup {
@@ -105,13 +116,13 @@ fn packaged_app() -> Vec<String> {
 /// the setup against `sites`, the config file's that use the extension, by name and URL. `wanted`
 /// is whether the config file uses the extension at all (or has nothing yet): when it doesn't, a
 /// missing host or extension is no problem. `web` is `Some` when `ssoxy web` uses the extension,
-/// with the browser the config names for it, if one. Exits 0 when everything works, and 1 when something
+/// for the session or for the pages, as the config says. Exits 0 when everything works, and 1 when something
 /// is missing; the messages about registering go to stderr, the check to stdout.
 pub fn setup(
     args: SetupArgs,
     sites: &[(String, Url)],
     wanted: bool,
-    web: Option<Option<HostBrowser>>,
+    web: Option<WebUse>,
 ) -> Result<u8> {
     let mut data = Setup {
         registered: None,
@@ -252,9 +263,9 @@ pub(crate) struct Facts {
     /// Whether the user's sites use the extension: a host or extension that isn't there is
     /// missing only then.
     pub wanted: bool,
-    /// `Some` when `ssoxy web` loads pages through the extension, with the browser the config file
-    /// names for it: that browser needs the host and a connected extension, whatever the sites do.
-    pub web: Option<Option<HostBrowser>>,
+    /// `Some` when `ssoxy web` uses the extension, with the browser the config file names for it:
+    /// that browser needs the host and a connected extension, whatever the sites do.
+    pub web: Option<WebUse>,
     pub browsers: Vec<BrowserFacts>,
     /// The sites of the config file, by name, with whether the extension may read each.
     pub sites: Vec<(String, Allowed)>,
@@ -268,7 +279,7 @@ pub(crate) struct Facts {
 
 /// Asks what there is to ask: the registrations on disk, each host, and the extension about each
 /// site. Blocking.
-fn gather(sites: &[(String, Url)], wanted: bool, web: Option<Option<HostBrowser>>) -> Facts {
+fn gather(sites: &[(String, Url)], wanted: bool, web: Option<WebUse>) -> Facts {
     let up = crate::connected();
     let registrations = registered();
     let browsers = HostBrowser::value_variants()
@@ -372,17 +383,26 @@ fn allowed(url: &Url, connected: &[HostBrowser]) -> Allowed {
 pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, Vec<String>) {
     let mut out = String::new();
     let mut missing = Vec::new();
-    // The browser `ssoxy web` loads pages in, when the config file names one for it.
-    let web_browser = facts.web.flatten();
+    // The browser `ssoxy web` uses the extension in, when the config file names one for it.
+    let web_browser = facts.web.and_then(|w| w.browser);
     if let Some(web) = facts.web {
-        let in_ = web.map_or(
+        let in_ = web.browser.map_or(
             "whichever browser has the extension connected".to_owned(),
             |b| b.kind().name().to_owned(),
         );
-        let _ = writeln!(
-            out,
-            "`ssoxy web` loads pages through the extension, in {in_}.\n"
-        );
+        // With `render`, the extension only supplies the session: ssoxy's own browser loads.
+        let _ = match web.render {
+            None => writeln!(
+                out,
+                "`ssoxy web` loads pages through the extension, in {in_}.\n"
+            ),
+            Some(render) => writeln!(
+                out,
+                "`ssoxy web` reads your session through the extension, in {in_}, and loads pages \
+                 in {}, which ssoxy starts without a window.\n",
+                render.name()
+            ),
+        };
     }
     for b in &facts.browsers {
         let registered = !b.registrations.is_empty();
@@ -588,12 +608,16 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
             _ => {}
         }
         // Once the user has run it, the log says so and it is no next step.
-        if facts.web.is_some() && !facts.web_used {
-            next.push(
-                "`ssoxy web fetch <url>` loads a page through the extension; the first time for \
-                 a site, allow it in the extension's popup."
+        if let Some(web) = facts.web.filter(|_| !facts.web_used) {
+            next.push(match web.render {
+                None => "`ssoxy web fetch <url>` loads a page through the extension; the first \
+                         time for a site, allow it in the extension's popup."
                     .into(),
-            );
+                Some(_) => "`ssoxy web fetch <url>` loads a page with your session, read through \
+                            the extension; the first time for a site, allow it in the extension's \
+                            popup and run `ssoxy allow add <host>`."
+                    .into(),
+            });
         }
         if !next.is_empty() {
             let _ = writeln!(out, "\nNext:");
@@ -775,10 +799,37 @@ mod tests {
         let (_, _, next) = report(&f, false);
         assert!(next[0].starts_with("Try a site you allowed"), "{next:?}");
         // With `ssoxy web` on the extension, its command is a step too.
-        f.web = Some(None);
+        f.web = Some(WebUse::default());
         let (_, _, next) = report(&f, false);
         assert!(
             next.last().unwrap().starts_with("`ssoxy web fetch <url>`"),
+            "{next:?}"
+        );
+        // With `render`, ssoxy's own browser loads the pages, and the extension only has the
+        // session: the report and the step don't say the extension loads them.
+        f.web = Some(WebUse {
+            browser: Some(HostBrowser::Chrome),
+            render: Some(ssoxy_core::config::BrowserKind::Brave),
+        });
+        let (text, _, next) = report(&f, false);
+        assert!(
+            text.starts_with(
+                "`ssoxy web` reads your session through the extension, in Chrome, and loads pages \
+                 in Brave, which ssoxy starts without a window."
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("loads pages through the extension"),
+            "{text}"
+        );
+        let step = next.last().unwrap();
+        assert!(
+            step.starts_with("`ssoxy web fetch <url>` loads a page with your session"),
+            "{next:?}"
+        );
+        assert!(
+            !step.contains("loads a page through the extension"),
             "{next:?}"
         );
         // Not once the log says it ran: a healthy setup of a user of `web` has nothing next.
@@ -970,7 +1021,10 @@ mod tests {
         assert!(!text.contains("`ssoxy web` loads pages"), "{text}");
         // `web` on the extension in Brave, which has no host.
         f.wanted = true;
-        f.web = Some(Some(HostBrowser::Brave));
+        f.web = Some(WebUse {
+            browser: Some(HostBrowser::Brave),
+            render: None,
+        });
         let (text, missing) = report_of(&f);
         assert!(
             text.starts_with("`ssoxy web` loads pages through the extension, in Brave."),
@@ -998,7 +1052,7 @@ mod tests {
             ["register the host: `ssoxy setup --browser brave`"]
         );
         // `web` names no browser: whichever has the extension connected will do.
-        f.web = Some(None);
+        f.web = Some(WebUse::default());
         let (text, _) = report_of(&f);
         assert!(
             text.contains("in whichever browser has the extension connected"),

@@ -2,7 +2,7 @@
 //! could be done to now, the plan the user confirms, and the confirmed run in a browser tab. The
 //! recipes, guards, confirmation text and audit log are in [`crate::actions`]; this is where they
 //! meet the site catalog and the browser.
-use super::{Web, lock, note};
+use super::{Web, lock, note, said};
 use crate::act::Acts;
 use crate::actions::confirm::{Plan, Plans};
 use crate::actions::guard::{self, Halt, Snapshot};
@@ -17,6 +17,7 @@ use crate::page::Page;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
+use ssoxy_core::cookie::NoCookies;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -582,7 +583,18 @@ impl<B: Acts> Web<B> {
                 ));
                 continue;
             }
-            seeded |= matches!(self.seed(o).await, Ok(true));
+            match self.seed(o).await {
+                Ok(copied) => seeded |= copied,
+                // The source's words: the extension's name the click, or the parent domain to
+                // allow in its popup.
+                Err(e) => {
+                    let why = match e.is::<NoCookies>() {
+                        true => said(&e),
+                        false => format!("{e:#}"),
+                    };
+                    note(format!("ssoxy did not copy your session for {host}: {why}"));
+                }
+            }
         }
         seeded
     }
@@ -1611,6 +1623,59 @@ pub(crate) mod tests {
         );
         assert_eq!(*w.browser.held.lock().unwrap(), ["seed", "close"]);
         assert!(!w.session.lock().unwrap().allows("shop.test"));
+    }
+
+    /// The origins' session that can't be copied says why, in a note of the answer: the
+    /// extension's words name the click or the parent domain to allow.
+    #[tokio::test]
+    async fn a_session_that_could_not_be_copied_for_an_origin_says_why() {
+        struct Fails(&'static str, bool);
+        impl ssoxy_core::cookie::CookieSource for Fails {
+            fn load(&self, _: &url::Url) -> Result<ssoxy_core::cookie::Found> {
+                match self.1 {
+                    true => Err(ssoxy_core::cookie::NoCookies(self.0.into()).into()),
+                    false => anyhow::bail!("{}", self.0),
+                }
+            }
+        }
+        let sites = || {
+            Sites::parse(
+                r##"{"entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
+                "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+                "steps": [{"goto": "https://shop.test/"}, {"expect": {"shown": "#ok"}}]
+                }}}]}"##,
+            )
+            .unwrap()
+        };
+        let action = sites().iter().next().unwrap().actions["save"].clone();
+        for (source, said) in [
+            (
+                Fails(
+                    "the browser has no cookies for shop.test. Allow `*.test`.\nChecked: x",
+                    true,
+                ),
+                "the browser has no cookies for shop.test. Allow `*.test`.",
+            ),
+            (
+                Fails("the keyring is locked", false),
+                "the keyring is locked",
+            ),
+        ] {
+            let w =
+                Web::new(Arc::new(SignsIn::default()), sites(), &[]).with_cookies(Arc::new(source));
+            let notices = crate::tools::NOTICES
+                .scope(Default::default(), async {
+                    assert!(!w.seed_origins(&action, true).await);
+                    crate::tools::NOTICES.with(|n| n.borrow().clone())
+                })
+                .await;
+            assert_eq!(
+                notices,
+                [format!(
+                    "ssoxy did not copy your session for shop.test: {said}"
+                )]
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

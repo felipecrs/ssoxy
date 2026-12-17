@@ -77,6 +77,7 @@ every site works (exit code 0). Its `data`, and the statuses above, are stable:
   "data": {
     "ssoxy": "0.10.0",
     "method": "extension",
+    "started_by": "user",
     "browser": "chrome",
     "os": "windows",
     "checked": "2026-12-09",
@@ -95,7 +96,9 @@ every site works (exit code 0). Its `data`, and the statuses above, are stable:
 }
 ```
 
-`checked` is the day of the run, in UTC. `code` names the cause: `no_results`, `no_match` (the
+`method` is where the session comes from, and `started_by` whose browser loaded the pages: `user`, your
+own, or `ssoxy`, one it started, which `render` makes `extension` use too. The `allow` line and the report's
+browser line follow `started_by`, not `method`. `checked` is the day of the run, in UTC. `code` names the cause: `no_results`, `no_match` (the
 store found nothing and listed other products), `missing_fields` or `missing_page_fields`, or the
 [error code](/web/errors/) a tool would give: with `needs_user`, a `reason` says which. `missing` counts, for each field, the results that lack it. The output never
 holds what a page or a failure said, such as the address of a sign-in page, which can carry a

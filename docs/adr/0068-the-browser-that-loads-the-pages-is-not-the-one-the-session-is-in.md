@@ -62,16 +62,18 @@ ssoxy can drive can load the pages: the two are chosen apart.
   `cookies`, and its advice says to leave `render` out.
 - **`via.method` stays the config's `method`** (`extension`), as the contract says (ADR 0038): it
   says where the session came from, and `via.browser` says which browser loaded the pages. It no
-  longer says who started that browser, so `ssoxy web catalog check`'s report still writes "through
-  the ssoxy extension" for it and its fix for a host outside `allow` is the extension's click, not
-  `ssoxy allow add`. A field of `via` for who loaded the page would fix both; it isn't added, to
-  keep this change to the setting.
-- **The extension's hints are partly lost where the session is read for ssoxy's own browser.** A
-  read that finds no cookie for the host says "sign in" (`seed` takes `NoCookies` for "the user
-  isn't signed in", as for `cookies`), so the extension's sentence about a session cookie kept on
-  a parent domain (`*.example.com`) doesn't reach the answer, and the reads of an action's origins
-  drop every error. A page fetch that the extension refuses keeps its words. A follow-up can carry
-  them.
+  longer says who started that browser, so a field of `via` does: `via.started_by`, `user` for
+  their own running browser and `ssoxy` for one ssoxy started (`cookies`, `capture`, and
+  `extension` with `render`). `ssoxy web catalog check` reads it, so its report says "started by
+  ssoxy" for such a page and its fix for a host outside `allow` is `ssoxy allow add`, not the
+  extension's click (a field added to the output contract; none is removed or renamed).
+- **The extension's words reach the answer where the session is read for ssoxy's own browser.** A
+  read that finds no cookie for the host says "sign in", and now adds the source's first line, so
+  the extension's sentence about a session cookie kept on a parent domain (`*.example.com`)
+  reaches the user, with an address in it cut to where it points. The reads of an action's origins
+  say why one failed, in a note. A page fetch that the extension refuses keeps its words, and the
+  notification that a page needs the user says them too, or nothing when there is nothing left
+  for the user to do.
 - The policy error says what can be done: another browser that the organization doesn't manage can
   load the pages, with `--render` or `web.render`.
 

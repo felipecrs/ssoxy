@@ -1032,7 +1032,7 @@ fn check_saved(ids: &[String], out: &Out) -> Result<u8> {
         }
         done.push(got);
     }
-    let run = Run::new(Env::here("saved page", None), done);
+    let run = Run::new(Env::here("saved page", None, Default::default()), done);
     if out.json.json {
         show(out, run.exit_code() == 0, &run, "", &[]);
     } else {

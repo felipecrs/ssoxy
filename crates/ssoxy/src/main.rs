@@ -12,7 +12,9 @@ use ssoxy_core::cookie::CookieSource;
 use ssoxy_core::output::{self, Json, usage};
 use ssoxy_core::run::runtime;
 use ssoxy_core::settings::Method;
-use ssoxy_extension::{ExtensionSource, HostBrowser, SetupArgs, UninstallArgs, setup, uninstall};
+use ssoxy_extension::{
+    ExtensionSource, HostBrowser, SetupArgs, UninstallArgs, WebUse, setup, uninstall,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
@@ -549,7 +551,7 @@ fn mcp_config(args: &ssoxy_core::mcp_config::ConfigArgs) -> Result<u8> {
 /// whether the config uses the extension at all, and whether `ssoxy web` does, with the browser the
 /// config names for it. A file that can't be read is the check of ssoxy alone, with the extension
 /// wanted.
-fn configured_sites() -> (Vec<(String, Url)>, bool, Option<Option<HostBrowser>>) {
+fn configured_sites() -> (Vec<(String, Url)>, bool, Option<WebUse>) {
     let config = ssoxy_core::settings::Paths::get()
         .and_then(|paths| ssoxy_core::settings::Config::load(&paths.config));
     match config {
@@ -562,13 +564,15 @@ fn configured_sites() -> (Vec<(String, Url)>, bool, Option<Option<HostBrowser>>)
     }
 }
 
-/// `Some` when `ssoxy web` loads pages through the extension, with the browser the config names for
-/// it, if the extension runs in it.
-fn web_on_the_extension(config: &ssoxy_core::settings::Config) -> Option<Option<HostBrowser>> {
-    (config.web_method() == Method::Extension).then(|| {
-        ssoxy_webtools::cli::extension_browser(None, config)
+/// `Some` when `ssoxy web` uses the extension, with the browser the config names for it, if the
+/// extension runs in it, and `web.render`: with it, ssoxy's own browser loads the pages and the
+/// extension only supplies the session (ADR 0068).
+fn web_on_the_extension(config: &ssoxy_core::settings::Config) -> Option<WebUse> {
+    (config.web_method() == Method::Extension).then(|| WebUse {
+        browser: ssoxy_webtools::cli::extension_browser(None, config)
             .ok()
-            .flatten()
+            .flatten(),
+        render: config.web_render(),
     })
 }
 
@@ -765,6 +769,34 @@ mod tests {
     #[test]
     fn the_cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    /// `ssoxy setup` hears from the config file that `render` has ssoxy's own browser load the
+    /// pages, so it doesn't say the extension does (ADR 0068).
+    #[test]
+    fn setup_is_told_when_render_moves_the_pages_to_ssoxys_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = |json: &str| {
+            let file = dir.path().join("ssoxy.jsonc");
+            std::fs::write(&file, json).unwrap();
+            let config = ssoxy_core::settings::Config::load(&file).unwrap();
+            web_on_the_extension(&config)
+        };
+        assert_eq!(web(r#"{"web": {"method": "cookies"}}"#), None);
+        assert_eq!(
+            web(r#"{"web": {"browser": "brave"}}"#),
+            Some(WebUse {
+                browser: Some(HostBrowser::Brave),
+                render: None
+            })
+        );
+        assert_eq!(
+            web(r#"{"web": {"browser": "chrome", "render": "brave"}}"#),
+            Some(WebUse {
+                browser: Some(HostBrowser::Chrome),
+                render: Some(BrowserKind::Brave)
+            })
+        );
     }
 
     /// The site's CLI reference is every command's `--help`. `SSOXY_WRITE_CLI_REFERENCE=1` writes it.
