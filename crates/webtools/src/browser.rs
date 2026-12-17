@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
+use ssoxy_core::settings::ExtensionFolder;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -352,6 +353,9 @@ pub struct Browser {
     /// The quiet tier ([`Browser::enable_quiet`]). Under [`Via::User`] it is read only by
     /// [`Browser::anonymous`], which loads with no session (ADR 0066).
     quiet: std::sync::OnceLock<crate::quiet::Quiet>,
+    /// The unpacked extensions the user listed, for ssoxy's own browser to load at each start
+    /// ([`Browser::use_extensions`]).
+    pub(crate) extensions: std::sync::OnceLock<Vec<ExtensionFolder>>,
 }
 
 /// What a look at the extension found.
@@ -466,9 +470,19 @@ impl Browser {
             act_host: Default::default(),
             reach: Default::default(),
             quiet: Default::default(),
+            extensions: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
+    }
+
+    /// Has ssoxy's own browser load these unpacked extensions whenever it starts: the config's
+    /// `web.extensions` (ADR 0078). Under [`Via::User`] it does nothing, since the user's own
+    /// browser keeps the extensions it has and ssoxy loads none into it.
+    pub fn use_extensions(&self, folders: Vec<ExtensionFolder>) {
+        if self.via == Via::Own {
+            let _ = self.extensions.set(folders);
+        }
     }
 
     /// Puts the quiet tier in front of ssoxy's own browser (ADR 0058), sending the Chrome nearest
@@ -701,11 +715,21 @@ impl Browser {
             "--window-size=1920,1040",
         ];
         flags.extend(lang.as_deref());
+        // The user's extensions (ADR 0078): the browser gets the flag that lets ssoxy load them
+        // only when there is one to load.
+        let listed = self.extensions.get().map_or(&[][..], Vec::as_slice);
+        let (folders, mut notes) = crate::extensions::vet(listed);
+        if !folders.is_empty() {
+            flags.push(crate::extensions::FLAG);
+        }
         let mux = Mux::launch(&exe, dir, &flags)?;
         let Err(e) = mux
             .call("Browser.getVersion", json!({}), None, cdp::ANSWER)
             .await
         else {
+            // Before the first page, so that no page loads without what the browser accepted.
+            notes.extend(crate::extensions::load(&mux, &folders, name).await);
+            notes.into_iter().for_each(crate::tools::note);
             return Ok(mux);
         };
         if e.downcast_ref::<cdp::Stop>() != Some(&cdp::Stop::Closed) {
@@ -2480,12 +2504,92 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_extensions_of_the_config_are_for_ssoxys_own_browser_alone() {
+        let listed = || {
+            vec![ExtensionFolder {
+                written: "/ext".into(),
+                path: Some(PathBuf::from("/ext")),
+            }]
+        };
+        let own = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        own.use_extensions(listed());
+        assert_eq!(own.extensions.get(), Some(&listed()));
+        // The user's own browser keeps the extensions it has: nothing is loaded into it.
+        let theirs = Browser::new(BrowserKind::Chrome, None, Via::User);
+        theirs.use_extensions(listed());
+        assert!(theirs.extensions.get().is_none());
+    }
+
+    #[tokio::test]
     async fn a_call_still_running_after_shutdown_starts_no_browser() {
         let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
         b.shutdown().await;
         let e = b.own().await.err().unwrap();
         assert_eq!(e.to_string(), "ssoxy web is stopping");
         assert!(b.profile_dir().is_none());
+    }
+
+    /// ssoxy's own browser quits when idle and starts again on the same profile (ADR 0078). Each
+    /// start loads the list again, with what a start answers: the extension that loads is there
+    /// once, enabled, and the one that doesn't is a warning again, and only that one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_start_of_the_browser_on_its_profile_loads_the_list_again_and_says_what_failed() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (working, missing) = (dir.path().join("working"), dir.path().join("missing"));
+        std::fs::create_dir(&working).unwrap();
+        std::fs::write(
+            working.join("manifest.json"),
+            r#"{"manifest_version": 3, "name": "ssoxy test fixture", "version": "1.0",
+                "content_scripts": [{"matches": ["http://127.0.0.1/*"], "js": ["fixture.js"],
+                                     "run_at": "document_start"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            working.join("fixture.js"),
+            "document.documentElement.setAttribute('data-fixture', 'ran');",
+        )
+        .unwrap();
+        let (port, _) = serve_html(200, "<main>a page</main>".into()).await;
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let load = Load {
+            scope: Scope::new(["127.0.0.1".to_owned()]),
+            ..Load::default()
+        };
+        let listed = |p: &Path| ExtensionFolder {
+            written: p.display().to_string(),
+            path: Some(p.to_owned()),
+        };
+        let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        browser.use_extensions(vec![listed(&working), listed(&missing)]);
+        for start in ["first", "second"] {
+            // The first page starts the browser: what the start says is what the call notes.
+            let (page, notes) = crate::tools::noted(browser.open(&url, load.clone())).await;
+            let page = page.unwrap();
+            assert!(
+                page.html.contains("data-fixture=\"ran\""),
+                "{start}: {}",
+                page.html
+            );
+            assert_eq!(notes.len(), 1, "{start}: {notes:#?}");
+            assert!(
+                notes[0].contains(&missing.display().to_string()),
+                "{notes:#?}"
+            );
+            let (mux, _) = browser.own().await.unwrap();
+            let listed = mux
+                .call("Extensions.getExtensions", json!({}), None, COMMAND)
+                .await
+                .unwrap();
+            let found = listed["extensions"].as_array().unwrap();
+            assert_eq!(found.len(), 1, "{start}: {listed}");
+            assert_eq!(found[0]["enabled"], true, "{start}: {listed}");
+            browser.close_own(CLOSE).await;
+        }
+        browser.shutdown().await;
     }
 
     #[test]

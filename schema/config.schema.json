@@ -250,7 +250,7 @@
     },
     "Web": {
       "additionalProperties": false,
-      "description": "`ssoxy web`'s own `method`, `browser`, `render` and `quiet` (ADR 0050, ADR 0068), and the `settings` of API tools (ADR 0076).",
+      "description": "`ssoxy web`'s own `method`, `browser`, `render` and `quiet` (ADR 0050, ADR 0068), the `extensions` of its own browser (ADR 0078) and the `settings` of API tools (ADR 0076).",
       "properties": {
         "browser": {
           "description": "The browser your session is in, for `ssoxy web`; see the top-level `browser`. Default: the top-level one.",
@@ -267,6 +267,13 @@
             "string",
             "null"
           ]
+        },
+        "extensions": {
+          "description": "Folders of unpacked browser extensions that ssoxy loads into its own browser, the one it starts without a window (see `render`): `[\"~/ssoxy/ublock-origin-lite\"]`. Each is a full path, or one under `~/`, to a folder with a `manifest.json`. An extension reads what the browser holds: every page it loads, and the session ssoxy copies into it for the hosts in `allow`. List only extensions you trust. ssoxy loads nothing you did not list and downloads nothing. A folder that is missing or that the browser refuses is left out, and the answer says so in `warnings`. Your own browser, under `extension` with no `render`, keeps the extensions it has and gets none from here; `screenshot` starts a browser of ssoxy's own there, which does. Only Chromium-based browsers load them, and not extensions that still use Manifest V2.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "method": {
           "description": "Where `ssoxy web` gets your session from; see the top-level `method`. Default: the top-level one.",

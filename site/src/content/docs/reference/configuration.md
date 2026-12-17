@@ -77,7 +77,10 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
   off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
   ssoxy's own browser starts, and `extension` uses, with no session, for a site you haven't allowed
-  in the extension (default `true`). `"settings"` holds the values an
+  in the extension (default `true`). `"extensions"` lists folders of unpacked browser extensions
+  that ssoxy loads into its own browser, such as an ad blocker: see
+  [Extensions in ssoxy's own browser](/web/browsers/#extensions-in-ssoxys-own-browser), where
+  the risk is said. `"settings"` holds the values an
   [API tool](/web/api-tools/) asks for, by the entry's id and the setting's name:
   `"web": {"settings": {"google-home": {"key": "AIza…"}}}`. ssoxy reads it at each call, and the
   dashboard never shows it.

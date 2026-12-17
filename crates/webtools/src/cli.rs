@@ -1796,6 +1796,8 @@ fn build(
         Method::Capture => (Via::Own, Some(Arc::new(Capture(session)))),
     };
     let browser = Browser::new(loads, config.lang.clone(), via);
+    // Only ssoxy's own browser takes them: the user's keeps its own extensions (ADR 0078).
+    browser.use_extensions(config.web_extensions());
     if via == Via::User {
         browser.act_through(Arc::new(crate::act::extension::NativeHost));
     }
@@ -2338,6 +2340,47 @@ mod tests {
         assert_eq!(extension_browser(None, &firefox).unwrap(), None);
     }
 
+    /// `web.extensions` (ADR 0078) goes to each browser of ssoxy's own that `build` makes: also
+    /// the one `screenshot` gets under the `extension` method, which has the session of the
+    /// sites the user allowed. The user's own browser gets none.
+    #[tokio::test]
+    async fn the_listed_extensions_go_to_the_browsers_of_ssoxys_own_and_never_to_the_users() {
+        #[derive(clap::Parser)]
+        struct Flags {
+            #[command(flatten)]
+            browser: BrowserArgs,
+        }
+        let flags = <Flags as clap::Parser>::parse_from(["web"]).browser;
+        let mut config = Config::default();
+        config.web = Some(ssoxy_core::settings::Web {
+            extensions: vec!["/ext/a".into(), "~/b".into()],
+            ..Default::default()
+        });
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: home.path().join("config.jsonc"),
+            data: home.path().to_owned(),
+        };
+        let build = |render| {
+            let built = build(
+                &flags,
+                &paths,
+                &config,
+                Method::Extension,
+                render,
+                false,
+                false,
+            );
+            built.unwrap().1.extensions.get().cloned()
+        };
+        // Your own browser loads the pages: it keeps what it has.
+        assert_eq!(build(None), None);
+        // With `render`, and for `screenshot` (the second `build` of `web`), ssoxy starts one.
+        let listed = build(Some(BrowserKind::Chrome)).unwrap();
+        let written: Vec<_> = listed.iter().map(|f| f.written.as_str()).collect();
+        assert_eq!(written, ["/ext/a", "~/b"]);
+    }
+
     /// `ssoxy web` takes its browser from `--browser`, else the config's `web.browser`, else its
     /// top-level `browser`, for the extension, the cookies method and the pick of ssoxy's own.
     #[test]
@@ -2352,6 +2395,7 @@ mod tests {
                 browser: Some(Choice(b)),
                 render: None,
                 quiet: None,
+                extensions: Vec::new(),
                 settings: Default::default(),
             });
             c

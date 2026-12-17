@@ -510,6 +510,16 @@ pub(crate) fn note(text: String) {
     let _ = NOTICES.try_with(|n| n.borrow_mut().push(text));
 }
 
+/// Runs `call` as a tool call does, and gives what it [`note`]d with its result.
+#[cfg(test)]
+pub(crate) async fn noted<T>(call: impl Future<Output = T>) -> (T, Vec<String>) {
+    let scoped = async {
+        let got = call.await;
+        (got, NOTICES.with(|n| std::mem::take(&mut *n.borrow_mut())))
+    };
+    NOTICES.scope(Default::default(), scoped).await
+}
+
 /// Runs `wait`, telling the MCP host every [`TICK`] from `first` on, when it asked to hear,
 /// that the request still waits for `what`.
 pub(crate) async fn reporting<T>(what: &str, first: Duration, wait: impl Future<Output = T>) -> T {
