@@ -13,7 +13,6 @@ import { BENCH_DIR, scratch, ssoxyEnv } from '../lib/paths.mjs';
 const SERVER = fileURLToPath(new URL('../lab/mcp-server.mjs', import.meta.url));
 const GOOD = 5;
 const GONE = 15;
-const EXPLAINS = /expired|log in|sign in|unauthori[sz]ed|\b401\b/i;
 
 const PATHS = {
   'ssoxy + MCP server': {
