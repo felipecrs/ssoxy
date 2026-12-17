@@ -70,7 +70,7 @@ psl = "=2.1.273"
 # Reads Grafana's gzipped 401, which says whether its session token wants rotating.
 flate2 = "1.1.11"
 # SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 # HTTPS through {proxy} (src/proxy/tunnel.rs): a per-run CA, limited to the site's host, signs the
 # site's certificate, and tokio-rustls serves it with aws-lc-rs, the provider above. tokio-rustls and
 # time are already in the tree, through reqwest and rcgen.
