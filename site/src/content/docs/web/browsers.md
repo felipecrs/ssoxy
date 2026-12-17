@@ -146,9 +146,9 @@ yourself. ssoxy loads nothing you didn't list, and downloads nothing: you put th
 - A folder that is missing, has no `manifest.json` or that the browser refuses doesn't fail the
   page. It loads without that extension, and the answer's `warnings` name the folder, once for each
   time ssoxy starts the browser. They never say what is inside it.
-- ssoxy's tests load an extension this way in Chrome, Edge, Brave and Chromium; a browser that
-  doesn't take it, such as an older Vivaldi, gets a warning. These browsers no longer load Manifest
-  V2 extensions, so the full uBlock Origin can't be used here. Brave has Shields built in, which
+- ssoxy's tests load an extension this way in Chrome, Edge, Brave and Chromium, not in Vivaldi; a
+  browser that doesn't take it gets a warning. Current Chrome-family browsers
+  no longer load Manifest V2 extensions, so the full uBlock Origin can't be used here. Brave has Shields built in, which
   block ads and trackers with no extension at all (`"render": "brave"`); how well they hold up in
   ssoxy's own browser is not measured.
 - ssoxy's own browser has no window, so an extension runs with its defaults: there is no popup or
