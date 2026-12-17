@@ -50,10 +50,13 @@ Two settings decide it, and they are about different things:
   reads are the machine's own
   ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md),
   [ADR 0056](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0056-own-browser-lab-and-leaks.md): the checks
-  of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Until a live check shows it passes
-  their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
-  Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
-  `skipped`, and an agent that names one gets a `extension_required` error that says how to
+  of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Google, DuckDuckGo and
+  Booking.com load in it
+  ([ADR 0081](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0081-own-browser-loads-google-duckduckgo-and-booking.md)).
+  The sites marked `"browser": "user"` never do: Google Shopping, Magazine Luiza, Casas Bahia and
+  Shopee, which answered it with a captcha, a refusal or no results when they were tried, and
+  Epic and Méliuz, whose actions need your own tab. Searches leave them out and list each under
+  `skipped`, and an agent that names one gets an `extension_required` error that says how to
   switch to `extension`.
 
 `ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`

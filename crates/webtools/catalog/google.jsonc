@@ -31,8 +31,9 @@
         "site": { "closest": "a[href]", "css": "cite" },
         "snippet": { "closest": "[data-rpos], .tF2Cxc, .MjjYud", "css": "[data-sncf], .VwiC3b" }
       },
-      // Google answers an automated browser with a captcha (ADR 0017).
-      "browser": "user",
+      // Its first response is a page of scripts with no results, and the quiet fetch reads no text
+      // from it: ssoxy's own browser loads it at once (ADR 0081).
+      "render": true,
       // Its result links, which forward to any site: never followed with the session.
       "redirects": ["/goto", "/url"]
     }
