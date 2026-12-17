@@ -4848,6 +4848,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rookie-cookies",
+ "serde_json",
  "ssoxy-core",
  "tempfile",
  "url",

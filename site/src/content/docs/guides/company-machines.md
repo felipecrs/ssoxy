@@ -18,7 +18,7 @@ change IT would make.
 |---|---|---|---|
 | Install and run without administrator rights | Yes | Yes | Yes, unless the home folder is mounted `noexec` |
 | [Browser policies](#managed-chrome-and-edge) ssoxy reads | The registry, machine and user | Configuration profiles, device and user | JSON files under `/etc`, the Chromium snap's included |
-| The cookies method with Chrome or Edge | No: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
+| The cookies method with Chrome or Edge | No: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog, and the app that runs ssoxy may [read the browser's files](/reference/browsers/#when-the-os-blocks-the-read) | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
 | What can stop ssoxy | [AppLocker or App Control](#applocker-and-app-control-for-business), [security software](#remote-debugging-and-security-software) | [Gatekeeper](#downloads-and-gatekeeper), for a download from a browser | [`noexec` mounts](#noexec-mounts), [the Chromium snap's sandbox](#snap-and-flatpak-browsers), [SELinux confined users](#apparmor-and-selinux) |
 | Ask IT for | The policy change `setup` prints, ssoxy in Program Files or a hash rule | The policy change `setup` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for the capture method | The policy change `setup` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
 | [Proxy](#proxies-and-tls-inspection) | The variables, or the manual proxy in Settings | The variables, or the proxy in System Settings | The variables |
@@ -450,6 +450,10 @@ payload set
 No method needs Full Disk Access. It covers other apps' data, such as Mail, Messages and Safari
 ([Apple](https://support.apple.com/guide/mac-help/change-privacy-security-settings-on-mac-mchl211c911f/mac)),
 and ssoxy reads only the profile folders of the browsers it supports in `~/Library/Application Support`.
+Those folders are other apps' data too, so the cookies method needs the app that runs ssoxy to be
+allowed to read the browser's under Files and Folders, or it stops and says so
+([When the OS blocks the read](/reference/browsers/#when-the-os-blocks-the-read)). The extension
+method never opens them.
 
 ### Keychain
 

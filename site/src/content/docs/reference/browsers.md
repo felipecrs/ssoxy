@@ -44,6 +44,34 @@ When the cookies method finds no session, it lists every profile it checked and 
 with each on stderr. Run `ssoxy cookies <url> --method cookies --browser <browser>` to see that list
 without starting anything.
 
+### When the OS blocks the read
+
+macOS lets an app read another app's data, such as Chrome's profile folder, only after you allow
+it. It asks about the app that runs ssoxy (Terminal, your editor, your agent's host), not about
+ssoxy, so the same ssoxy reads Chrome from one app and fails from another. Where macOS shows no
+dialog, it denies the read without a word. Older versions of ssoxy then printed `local_state_invalid`
+and `no chrome profile was found`, which reads like a broken or missing Chrome. Now it says that the
+OS denied the read, for every browser and on every OS:
+
+```text
+ssoxy: could not read the chrome cookies for app.example.org: macOS is blocking the app that runs ssoxy from reading Chrome's files. ...
+```
+
+Either of these fixes it:
+
+- Allow the read. In System Settings > Privacy & Security > Files and Folders, find the app that
+  runs ssoxy, turn on the browser under it, then quit and reopen that app. Full Disk Access isn't
+  needed. If the toggle was already on and reads still fail, macOS kept the grant for an older build
+  of that app, as happens to an app that rebuilds itself on each update. Reset it with
+  `sudo tccutil reset SystemPolicyAppDataDetailed <bundle id>`, run ssoxy once so macOS records the
+  denial again, and turn the toggle back on.
+- Use the [extension method](/getting-started/extension/). It gets the cookies from the browser
+  and never opens its files, so macOS has nothing to ask.
+
+On Linux and Windows the message names the same cause with no pane to open: another user's folder,
+or a sandbox or security software that stops the read. The macOS symptom was seen on macOS 27.2.1
+with ssoxy 0.12.5 ([issue 325](https://github.com/felipecrs/ssoxy/issues/325)).
+
 ### When no cookie looks like a login
 
 A site that serves guests answers a request with no session as a guest, with a `200`, so a read

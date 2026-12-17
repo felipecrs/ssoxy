@@ -14,13 +14,25 @@ use url::Url;
 /// rookie picks one of those, which is Firefox's own pick only when they name one profile: with
 /// more, or none, ssoxy reads every profile and needs exactly one with cookies for the target.
 pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<Found> {
-    let profiles =
-        rookie_cookies::browser_profiles("firefox").context("finding Firefox's profiles")?;
+    let roots = roots();
+    // rookie says nothing of why it found no profile, so the folders it looks in are tried again.
+    let refused = || {
+        let replays = roots.iter().map(|r| crate::replay(r));
+        crate::denied(replays).then(|| crate::refused("Firefox", cfg!(target_os = "macos")))
+    };
+    let profiles = match rookie_cookies::browser_profiles("firefox") {
+        Ok(profiles) => profiles,
+        Err(e) => {
+            if let Some(why) = refused() {
+                bail!("could not read the Firefox cookies for {host}: {why}");
+            }
+            return Err(e).context("finding Firefox's profiles");
+        }
+    };
     let all = || {
         let names = profiles.iter().map(|p| crate::path(&p.profile));
         names.collect::<Vec<_>>().join(", ")
     };
-    let roots = roots();
     let defaults = install_defaults(&roots);
     let chosen: Vec<_> = profiles
         .iter()
@@ -43,13 +55,18 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
             ))
             .into());
         }
+        if let Some(why) = refused() {
+            bail!("could not read the Firefox cookies for {host}: {why}");
+        }
         let looked: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
         bail!(
             "no Firefox profile was found. ssoxy looked in: {}",
             looked.join(", ")
         );
     }
-    let (mut found, mut checked, mut failed) = (Vec::new(), Vec::new(), false);
+    let (mut found, mut checked) = (Vec::new(), Vec::new());
+    // The profiles that could not be read, and whether the OS refused one of them.
+    let (mut failed, mut blocked) = (Vec::new(), false);
     for p in &chosen {
         let label = crate::label(&p.profile);
         let request = ReadRequest::browser("firefox")
@@ -58,7 +75,10 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         let snapshot = match rookie_cookies::read(request) {
             Ok(snapshot) => snapshot,
             Err(e) => {
-                failed = true;
+                let files = std::iter::once(crate::path(&p.profile))
+                    .chain(p.sources.iter().map(|s| s.path.as_str()));
+                blocked |= crate::denied(files.map(|f| crate::replay(Path::new(f))));
+                failed.push(label.clone());
                 checked.push(format!("  {label}: {e}"));
                 checked.extend(never_remembers(p));
                 continue;
@@ -81,11 +101,21 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
             });
         }
     }
-    if let Some(found) = crate::only(found, "firefox", host)? {
-        return Ok(found);
-    }
     let checked = checked.join("\n");
-    if failed {
+    if let Some(found) = crate::only(found, "firefox", host)? {
+        if failed.is_empty() {
+            return Ok(found);
+        }
+        bail!(
+            "{}",
+            crate::unsure(&found.profile, &failed, "Firefox", host, &checked)
+        );
+    }
+    if blocked {
+        let why = crate::refused("Firefox", cfg!(target_os = "macos"));
+        bail!("could not read the Firefox cookies for {host}: {why}\nChecked:\n{checked}");
+    }
+    if !failed.is_empty() {
         bail!("could not read the Firefox cookies for {host}.\nChecked:\n{checked}");
     }
     let other = if chosen.len() < profiles.len() {
