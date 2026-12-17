@@ -8,7 +8,16 @@
 retries = 2
 # Every failing test, not just the first.
 fail-fast = false
-# Each failed try shows its output as it happens, a slow test is named, and the summary lists the
-# flaky ones.
-status-level = "slow"
+# Each failed try shows its output as it happens, a slow or leaky test is named, and the summary lists
+# the flaky ones.
+status-level = "leak"
 final-status-level = "flaky"
+
+# This test lists the browser profile folders in the temp folder before and after, and fails on a new
+# one. nextest runs tests of other binaries at the same time, and some start a browser of their own
+# (screenshot, stealth, quiet_timing, late_policy), so one of their folders can appear in that window:
+# `left behind: ["/tmp/ssoxy-webtools-…"]` failed the first try in two fresh Linux runs. `cargo test`
+# ran the binaries one after another. Alone, it sees only its own.
+[[profile.default.overrides]]
+filter = 'test(the_session_stays_on_its_hosts)'
+threads-required = 'num-test-threads'

@@ -37,6 +37,8 @@ jobs:
       # (https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162).
       # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled out.
       - name: Stop background updates
+        # Best effort: a command that throws on a future image must not fail the job.
+        continue-on-error: true
         shell: pwsh
         run: |
           Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1

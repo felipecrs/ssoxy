@@ -46,7 +46,13 @@ nextest's `--list` as a single test.
 ## Consequences
 
 - A test that fails every try costs two more runs of itself. Locally, three tests that failed on a
-  missing `node` took 1.4 to 2.1 s each and added 4.7 s to the run.
+  missing `node` took 1.4 to 2.1 s each and added 4.7 s to the run; a real break that fails many slow
+  browser tests costs up to three times their wall time, within the job's 45 minutes.
+- nextest runs the tests of different binaries at the same time, where `cargo test` ran the binaries
+  one after another. `the_session_stays_on_its_hosts` lists the temp folder's browser profiles before
+  and after and failed its first try in two fresh Linux runs, on a profile another test's browser had
+  made. It now runs alone (`threads-required` in `.config/nextest.toml`). Any other test that reads a
+  shared place such as the temp folder can fail the same way, and the retry covers it.
 - A flaky test no longer fails a job, so nothing in a green job says it flaked except the `FLAKY`
   lines in the log. A test that flakes often is worth a fix, not a retry.
 - The workspace has no doctests, which nextest doesn't run. `cargo test --doc` reports a new one.

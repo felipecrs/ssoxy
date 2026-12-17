@@ -50,6 +50,8 @@ jobs:
       # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled out.
       - name: Stop background updates
         if: runner.os == 'Windows'
+        # Best effort: a command that throws on a future image must not fail the job.
+        continue-on-error: true
         shell: pwsh
         run: |
           Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
@@ -724,7 +726,7 @@ jobs:
             grep -qvE '^(completed |$)' <<< "$runs" || break
             sleep 30
           done
-          echo "::error title=Not tested on master::$GITHUB_SHA has no successful run of this workflow from a push to master. If master's run of this commit failed, re-run its failed jobs, then re-run this job. If there is no run, the tag is not on a master commit, or its run had not been created yet: re-run this job."
+          echo "::error title=Not tested on master::$GITHUB_SHA has no successful run of this workflow from a push to master. If master's run of this commit failed, re-run its failed jobs, then re-run this job. If there is no run, either the tag is not on a master commit (re-running will not help: tag one that is) or its run had not been created yet (re-run this job)."
           exit 1
 
   # The browser extension as the Chrome Web Store and Edge Add-ons take it, a release asset:
