@@ -793,12 +793,18 @@ fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
         .ok()
 }
 
-/// What app `pid` showed of its windows, for the error when it has no focused one: how many it
-/// lists, each one's role, subrole and whether it is minimized, and whether the app is frontmost.
-/// No titles: the error reaches the AI client, and titles would show the user's pages.
+/// The most windows `windows_seen` describes: a browser may list dozens, and each costs the
+/// accessibility calls below.
+const WINDOWS_SHOWN: usize = 8;
+
+/// What app `pid` showed of its windows, for the errors that need to say where the browser stood:
+/// how many it lists, the role, subrole and minimized state of the first few, and whether the app
+/// is frontmost. No titles: the error reaches the AI client, and titles would show the user's pages.
 fn windows_seen(pid: i32) -> String {
-    let windows: Vec<String> = windows_of(pid)
+    let listed = windows_of(pid);
+    let windows: Vec<String> = listed
         .iter()
+        .take(WINDOWS_SHOWN)
         .map(|w| {
             let minimized = copy_attr(w, "AXMinimized")
                 .and_then(|v| v.downcast::<CFBoolean>().ok())
@@ -812,8 +818,13 @@ fn windows_seen(pid: i32) -> String {
         })
         .collect();
     format!(
-        "{} window(s) listed {windows:?}, frontmost: {}",
-        windows.len(),
+        "{} window(s) listed {windows:?}{}, frontmost: {}",
+        listed.len(),
+        if listed.len() > windows.len() {
+            format!(" (the first {} shown)", windows.len())
+        } else {
+            String::new()
+        },
         is_frontmost(pid)
     )
 }

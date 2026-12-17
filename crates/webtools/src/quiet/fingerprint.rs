@@ -369,7 +369,10 @@ async fn first(lab: &Lab) -> Seen {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("the lab saw no request");
+    panic!(
+        "the lab saw no request; its connections ended: {:?}",
+        lock(&lab.ends)
+    );
 }
 
 /// The quiet client at Chrome `kind`, trusting only the lab's certificate.
@@ -692,12 +695,15 @@ async fn chrome_and_the_quiet_client_send_the_same_connection() {
         "Chrome {major} against the quiet client sending Chrome {}:\n\n| | Chrome | quiet | |\n|---|---|---|---|\n{table}",
         quiet.major()
     );
-    // What a failure needs to say how Chrome got here, whichever row differs.
+    // What a run needs to say how Chrome got here, whichever row differs. A run that passes shows
+    // it too, in nextest's summary (`.config/nextest.toml`), so a reload that was left out is not
+    // lost with the output of a passed test.
     println!(
-        "Chrome's request, as sent: {}{}\nChrome's other requests: {:?}\nHow the lab's connections ended: {:?}",
+        "Chrome's request, as sent: {}\nIts cache-control: {:?}{}\nChrome's other requests: {:?}\nHow the lab's connections ended: {:?}",
         c.headers.join(" "),
+        c.cache_control,
         if reloaded {
-            " (a reload: its `cache-control: max-age=0` is left out of the order above)"
+            " (a reload: left out of the order above)"
         } else {
             ""
         },

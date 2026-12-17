@@ -210,12 +210,14 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
     let background = std::fs::read_to_string(extension.join("background.js")).unwrap();
     let background = background.replace(HOST_NAME, "io.example.none");
     // How long the extension lets one script in a tab run (`RUN_MS`, 10 s) is sized for a user's
-    // browser, where a script that long means a frozen tab. A hosted macOS runner under load answers
-    // later: `a_click_lands_in_a_frame_from_another_site` lost the 10 s to one script twice, in its
-    // `aim` and in its `click`, with the same frame answering before and after. The click's script
-    // had run (the frame read `Placed` afterwards), so only its answer was late. One scenario took
-    // 24.8 s (#319, #213). The tests give a script the minute that `until` and the popup tests wait
-    // for a page. What they assert is unchanged.
+    // browser, where a script that long means a frozen tab. On a hosted macOS runner under load,
+    // `a_click_lands_in_a_frame_from_another_site` lost the 10 s to one script twice, in its `aim`
+    // and in its `click`, with the same frame answering before and after. The click's script had
+    // run (the frame read `Placed` afterwards), but its answer had not come by 10 s, and the logs
+    // don't say it ever would: a minute, as long as `until` and the popup tests wait for a page,
+    // may only move the failure to 60 s. The defect is a click that landed being reported as
+    // failed. What the tests assert is unchanged.
+    // TODO: remove once https://github.com/felipecrs/ssoxy/issues/358 is fixed
     let sized = background.replace("const RUN_MS = 10000;", "const RUN_MS = 60000;");
     assert_ne!(
         sized, background,
