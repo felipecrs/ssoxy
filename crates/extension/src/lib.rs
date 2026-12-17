@@ -48,7 +48,9 @@ pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
 pub const CHROME_WEB_STORE_ID: &str = "bmebbacmkblggiimciojidobpipgoedi";
 /// The extension's ID in Edge Add-ons (its CRX ID), which Edge adds it from.
 pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
-/// Largest message accepted in either direction (what Chrome allows towards a host).
+/// Largest message the host reads from the extension: what Chrome documents towards a host
+/// (64 MiB; towards the browser it takes 1 MiB, so that is no limit of this one). The extension
+/// sends an `error` instead of a longer answer (`MAX_ANSWER` in `background.js`).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
 /// The browser whose extension ssoxy asks: `--browser`, or `browser` in the config file. `None`

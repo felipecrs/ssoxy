@@ -212,6 +212,13 @@ field in the entry, a second kind of row in the popup, and a rule for "Allow all
 removes the row. With nothing listed there is nothing for `tell` to show, so the badge cannot lag
 for this path: it never counts it. The other callers (`cookies`, `read` and a `goto` of the run)
 carry a URL of ssoxy's own request, which ssoxy waits for, and are listed as before.
+
+`allowed()` also answers `invalid_url` for a name with a `*`, and lists nothing: `new
+URL("https://*/").hostname` is `*`, a message of the endpoint can say so, and the row's Allow would
+ask the browser for every site. `wide` leaves `*://*/*` alone on purpose (a grant of all sites the
+user made is shown as "All sites"), so the name is refused where it comes in, not where it is
+allowed.
+
 `wanted.mjs` runs the worker's `background.js` and `act.js` against fakes of `chrome.*` and checks
-both: a click whose page opens an address on the run's sites that the user didn't allow lists
-nothing, and a `goto` to the same host lists it.
+each: a click whose page opens an address on the run's sites that the user didn't allow lists
+nothing, a `goto` to the same host lists it, and `https://*/` lists nothing.

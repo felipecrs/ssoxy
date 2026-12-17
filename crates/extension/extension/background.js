@@ -163,9 +163,18 @@ function answerOf(msg) {
 // The badge and, with `prompt`, the popup, for what ssoxy waits on. A failure changes nothing.
 const tell = (prompt) => wanted.nudge(chrome.storage.session, chrome.action, prompt).catch(() => {});
 
+// The most UTF-16 units of an answer the host is sent. It reads 64 MiB at most (MAX_FRAME in
+// crates/extension/src/lib.rs, what Chrome documents towards a host) and a unit is 3 bytes of UTF-8
+// at most, so 20 million never reach it.
+const MAX_ANSWER = 20_000_000;
+
 // Sends the answer to request `id`, typed as the request was; an error as `error`.
 function reply(id, answer, type) {
-  const msg = answer.error === undefined ? { ...answer, type, id } : { type: "error", id, code: answer.code ?? "failed", error: answer.error };
+  let msg = answer.error === undefined ? { ...answer, type, id } : { type: "error", id, code: answer.code ?? "failed", error: answer.error };
+  const size = JSON.stringify(msg).length;
+  if (size > MAX_ANSWER) {
+    msg = { type: "error", id, code: "too_large", error: `the answer is ${Math.round(size / 1e6)} million characters, more than the ${MAX_ANSWER / 1e6} million that ssoxy takes` };
+  }
   port?.postMessage(msg);
 }
 
@@ -193,6 +202,8 @@ async function allowed(url, what, scope, asked = true) {
   if (u.protocol !== "https:" && u.protocol !== "http:") {
     return fail("invalid_url", `not an http or https URL: ${url}`);
   }
+  // `new URL("https://*/").hostname` is `*`: no host is named so, and a row for it would ask for every site.
+  if (u.hostname.includes("*")) return fail("invalid_url", `not a host name: ${url}`);
   // chrome.cookies would quietly return nothing for a site without access; say why instead. A
   // permission on a public suffix (`*.com.br`, which older popups offered) doesn't count: it names
   // every site under it.

@@ -278,8 +278,11 @@ const action = (opens = () => true) => {
       apply: () => undefined,
     });
   const LINK = "http://sub.a.test/pay";
+  // What the worker posts to the host.
+  const sent = [];
+  const port = stub({ postMessage: (m) => sent.push(m) });
   const chrome = stub({
-    runtime: stub({ getURL: (p) => `chrome-extension://x/${p}`, getManifest: () => ({ version: "0.0.1" }), connectNative: () => stub() }),
+    runtime: stub({ getURL: (p) => `chrome-extension://x/${p}`, getManifest: () => ({ version: "0.0.1" }), connectNative: () => port }),
     storage: stub({ session, local: area() }),
     permissions: stub({ contains: async () => false, getAll: async () => ({ origins: [] }) }),
     declarativeNetRequest: stub({ getSessionRules: async () => [], updateSessionRules: async () => {} }),
@@ -317,5 +320,20 @@ const action = (opens = () => true) => {
   const goto = await ctx.act({ op: "goto", run: 1, tab: 7, url: "http://sub.a.test/start" });
   assert.equal(goto.code, "site_not_allowed");
   assert.deepEqual(plain(await W.list(session)).map((e) => [e.host, e.allow]), [["sub.a.test", "*.a.test"]], "a host ssoxy asked for is");
+
+  // A name with a `*` is a pattern, not a host: `new URL("https://*/").hostname` is `*`, and a row for
+  // it would ask for every site. Nothing is listed for it.
+  for (const url of ["https://*/", "https://*.a.test/"]) assert.equal((await ctx.answer(url)).code, "invalid_url", url);
+  assert.deepEqual((await W.list(session)).map((e) => e.host), ["sub.a.test"]);
+
+  // An answer over what the host takes would end the host, and every run with it: it is an error for
+  // its request, and a small one goes as it is.
+  const before = sent.length;
+  ctx.reply(5, { page: { html: "x".repeat(21_000_000) } }, "read");
+  ctx.reply(6, { page: { html: "x" } }, "read");
+  assert.deepEqual(plain(sent.slice(before)), [
+    { type: "error", id: 5, code: "too_large", error: "the answer is 21 million characters, more than the 20 million that ssoxy takes" },
+    { type: "read", id: 6, page: { html: "x" } },
+  ]);
 }
 console.log("ok");
