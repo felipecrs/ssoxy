@@ -29,6 +29,25 @@ jobs:
       # The CRT is linked statically via .cargo/config.toml (every Windows MSVC target), so these
       # binaries run on the VM's clean Windows LTSC, which has no Visual C++ redistributable.
     steps:
+      # Windows Update and Defender update themselves while the job runs, and the Defender scan below
+      # failed with "Provider load failure" in every run on image 20261213.340.1 (5 of 5) and in
+      # 2 of 68 on 20261207.335.1. This is the runner-images team's partial workaround: it stops the
+      # Windows Update scan and install, not Defender's first update or the platform update about
+      # 10 minutes after boot
+      # (https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162).
+      # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled out.
+      - name: Stop background updates
+        # Best effort: a command that throws on a future image must not fail the job.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # pwsh stops at the first error; go on, so one failing command leaves the others to run.
+          $ErrorActionPreference = 'Continue'
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
+          Set-MpPreference -SignatureUpdateCatchupInterval 0
+          Stop-Service UsoSvc, wuauserv -Force
+          Set-Service UsoSvc -StartupType Disabled
+          Set-Service wuauserv -StartupType Disabled
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # The capture cases run the probe client, which only a build with `test-hooks` has.
@@ -81,6 +100,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # Docker Hub refuses anonymous pulls from a hosted runner (429 and 401): on 2026-12-16 it took down
+      # every e2e-sso and e2e-wayland job. This job has not hit it, and pulls from Docker Hub the same way.
+      # Google's mirror serves every digest this repo pins from Docker Hub, with no credentials (checked
+      # by digest for each image), and the daemon falls back to Docker Hub for what it doesn't have
+      # (https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images).
+      - name: Pull Docker Hub images through a mirror
+        run: |
+          sudo systemctl stop docker docker.socket
+          config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          echo "$config" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - name: Enable KVM
         run: |
           # Diagnostics first: if the node or module is missing, the capability is simply not on this
