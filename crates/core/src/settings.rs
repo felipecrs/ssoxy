@@ -202,8 +202,8 @@ pub struct Web {
     /// downloads nothing. A folder that is missing or that the browser refuses is left out, and
     /// the answer says so in `warnings`. Your own browser, under `extension` with no `render`,
     /// keeps the extensions it has and gets none from here; `screenshot` starts a browser of
-    /// ssoxy's own there, which does. Only Chromium-based browsers load them, and not extensions
-    /// that still use Manifest V2.
+    /// ssoxy's own there, which does. Only Chromium-based browsers load them. Chrome 139 and
+    /// later does not load extensions that still use Manifest V2; other browsers may differ.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
     /// The values the API tools of a catalog entry need (ADR 0076), by the entry's id and the
