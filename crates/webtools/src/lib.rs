@@ -2,6 +2,7 @@
 //! loaded by a real browser. See docs/adr/0017-web-tools.md.
 pub mod act;
 pub mod actions;
+pub mod api;
 pub mod browser;
 pub mod case;
 pub mod check;

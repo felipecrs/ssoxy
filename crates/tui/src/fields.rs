@@ -1,14 +1,15 @@
 //! The config file's fields, read from its JSON Schema (`schema/config.schema.json`, which a test
 //! of `ssoxy-core` keeps equal to the structs), so a key added to the config shows in the Settings
 //! tab without a line here (ADR 0052). Only what the dashboard must never show is named: a site's
-//! `env` and `command`.
+//! `env` and `command`, and the `settings` of API tools (ADR 0076).
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
 const SCHEMA: &str = include_str!("../../../schema/config.schema.json");
 
-/// Keys the dashboard never draws or edits: their values are secrets or commands (AGENTS.md).
-const HIDDEN: &[&str] = &["env", "command"];
+/// Keys the dashboard never draws or edits: their values are secrets or commands (AGENTS.md). An
+/// API tool's setting may be a token.
+const HIDDEN: &[&str] = &["env", "command", "settings"];
 
 /// The keys the dashboard shows and does not change with a key press, and where the person does: a
 /// list or a map of the file, or something that must never be drawn. Every field of the schema is a
@@ -23,6 +24,10 @@ pub const READ_ONLY: &[(&str, &str)] = &[
         "the file: it holds a command's variables, which can be secrets",
     ),
     ("command", "the file: it is what the shim runs"),
+    (
+        "web.settings",
+        "the file: it holds what API tools need, such as a key",
+    ),
 ];
 
 /// What a field holds, and so how it is edited.

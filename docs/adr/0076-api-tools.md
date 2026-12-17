@@ -1,0 +1,224 @@
+# ADR 0076: API tools: a catalog entry that serves a service's own API as MCP tools
+
+Status: accepted (2026-12-17). Comes from [#339](https://github.com/felipecrs/ssoxy/issues/339). Builds on
+[ADR 0039](0039-catalog-format-and-naming-rules.md) (the catalog's vocabulary),
+[ADR 0038](0038-one-output-contract.md) (names and failures of an answer),
+[ADR 0044](0044-rotation-reader-and-events.md) (what the log may hold) and
+[ADR 0060](0060-sign-requests-as-a-google-web-app.md) (the signed header, and no shipped key).
+
+## Context
+
+Some services have no MCP server an agent can use. Google Home's is limited to a paid plan
+("At least one Home Premium Advanced subscription is required", 2026-12-16), others need an OAuth
+client or an admin. Their web apps work in the user's browser, and ssoxy already holds that session.
+Through `ssoxy request` an agent can call the web app's API by hand, with two problems:
+
+- It needs the request's body, which for Google's `$rpc` endpoints is a positional array
+  (`application/json+protobuf`) that no agent writes from memory.
+- It gets the whole answer. Google Home's home graph holds the home's address, the linked users'
+  e-mails and every device's local auth token (`local_auth_token`, field 28 of `Device` in the
+  community's [`api.proto`](https://github.com/KapJI/ghome-foyer-api/blob/main/ghome_foyer_api/api.proto)).
+  An agent that sees them can repeat them.
+
+What exists: [recipes for other people's MCP servers](https://ssoxy.felipecrs.com/recipes/mcp-servers/)
+(ssoxy runs them behind the session), `actions` (steps in a page, each run confirmed by the user) and
+`ssoxy request` (one raw call). None serves a service's API as tools with only the fields it means to.
+
+## Decision
+
+**A catalog entry may declare `tools`: API tools.** The word "recipe" is taken by
+`recipes/mcp-servers/`, so these are API tools in the docs and the schema (`tools`, `settings`,
+`official`). An entry is one `.jsonc` file with no Rust, installed with `ssoxy web catalog add` like any
+entry. Each tool is:
+
+- `params`, by name (not `item`, nor `url` or `site`, which `ssoxy web mcp` writes into its log for any
+  tool's arguments, ADR 0044), typed `string`, `integer`, `boolean` or `list` (of strings). A value is checked as
+  an action's param is (ADR 0019): no control or invisible formatting character, not `.` or `..`,
+  within its length.
+- `request`: a URL, `GET` or `POST`, headers, a JSON `json` body and `sapisid_origin` when the app
+  signs. `{name}` in the URL and the headers takes a param or a setting, percent-encoded in a URL, and
+  may not be in the scheme or the host, so a value can't send the session elsewhere. The body is a
+  template that `fill` completes: `{"at": "/0", "param": "ids"}` puts a param at a JSON Pointer
+  (RFC 6901), and `{"at": "/0", "param": "ids", "each": ["{item}"]}` appends one element per item of
+  a list param. That is what a positional body needs; nothing else did. Fills are made in order, and
+  the load checks them the same way, on a sample value of each param's kind: a place that an earlier
+  fill took away (`/0` made a string, then `/0/0`) refuses the file. At a call the same code runs and
+  fails as `invalid_input` instead of panicking: a recipe is data, and the release build aborts on a
+  panic, which would take every tool of the server down.
+- `result`: `each` (a pointer to the answer's array, or none for one item) and `fields`. A field is
+  a pointer, a list of pointers (the first with a value), or `{"each", "fields"}` for a list inside
+  the item, which may carry `only` (a pointer and the values to keep): the elements it does not name are
+  left out, counted in a warning, never read. **Only mapped fields come back.** A pointer that lands on an object or a list gives
+  nothing and a warning, so a pointer that is a place too high can't carry a token with it. Strings
+  are made one plain line and cut at 200 characters, as text read from a page is (ADR 0019).
+- `access`: `read` (the default). `write` is refused when the file loads; see "Deferred". `read` is
+  the file author's word: see "Unofficial, said where it is read".
+
+The answer is `{ "<list>": [...], "<list>_total", "more", "warnings" }` (ADR 0038). A pointer to a list
+the answer lacks gives an empty list **and a warning**, and items that have none of the mapped fields
+are counted in one: an answer whose layout Google changed does not pass for an empty home.
+
+**`ssoxy web mcp` serves them**, in the one server, named `<entry id>_<tool>`
+(`google-home_list_devices`), so two services never clash, and a name that a built-in tool has is left
+out with a line on stderr. Not one server per entry: an MCP host that wants a prefix per service gets
+it from the name, and `ssoxy web mcp` stays the one thing to configure.
+
+**A tool is served only when the user turned its entry on**: every host its tools call is in `allow` (the
+config file, ADR 0040), and either every setting its tools put in an address or a header is set in
+`web.settings`, or each of those hosts is listed in `allow` by its own name (`Allow::lists`). Allowing
+the host is not enough alone: `*`, or `*.google.com`, which the Calendar recipes tell users to allow, covers
+the host and says nothing about wanting these tools, and two tools cost about 2.5k characters of the list a
+host reads on every turn. A user who runs `ssoxy allow add <host>` as the docs say named the host and gets
+the tools, and a call says where the key goes; one who set the key has set the entry up. So the list stays
+as short as what the user opted into, and the built-in catalog can carry any number of entries without
+growing it. An entry the user added with `ssoxy web catalog add` that waits for either says so once on
+stderr, with the command. The list is read when the server starts: allowing a host, or setting the key
+when the host is not named, takes a restart of the server, which the docs say. (MCP's `tools/list_changed`
+is the follow-up.)
+
+**A call is `ssoxy request`**, started by `ssoxy web mcp` with the method and the browser it runs
+with (`--method`, `--browser`, `--ask`, `--notify`; not `capture`, which `request` doesn't take). So
+the session, the `allow` list, the extension's allow, the expired-session handling and the signature
+are the ones `request` has, tested as it is, and the cookies stay in its proxy. The body goes in by
+standard input, not as an argument, because it holds the agent's values. What the child prints is read
+here and goes no further than the mapping. It stops reading at 16 MiB and kills the command, which
+may be blocked on a full pipe, so a huge answer ends the call at once with that error. Its failures are
+mapped to the codes of ADR 0038: `invalid_input` for a param or a missing setting, `site_not_allowed`
+(checked here first, from the file as it is now), `needs_user` with `sign_in` when `request` says the
+session expired, `rate_limited` with `retry_after_s` 60 for a 429, `http_status` for any other status of 400 or more (with
+`retry_after_s` 60 for a 5xx, as `web/errors.md` says), `other` for the rest. A failure's message
+never holds the answer, a setting's value or a query string. When `request` stops for the user (exit
+1) the message is ssoxy's own, with the host: the command's words only pick one of three, because a
+site can imitate the answer that makes it stop (ADR 0060), and what it printed would be the site's
+text in the agent's error. For the other failures the command's own line is shown, with the settings
+and query strings taken out of it.
+
+Because a call reuses `request`, a setting that goes in a header is in the arguments of that child
+(`-H`), which on Linux and macOS other local users can read (`ps`) for as long as the call takes, and in
+its `SSOXY_REQUEST_SPEC` variable, which only the same user's processes can. A person who ran `request`
+themselves would be in the same place. A setting in an address is percent-encoded there, and both forms
+are what a failure's message is scrubbed of. The body is not in either (it goes by standard input).
+`Prepared`, which holds the values, has no `Debug`. A call whose allow list can't be read fails with the
+file's name and none of the parser's words, which quote the value they stopped on.
+
+**Settings.** ADR 0060 says ssoxy ships no API key. An entry declares `settings` (a name, a title and
+`about`: where to find it) and the user sets each once in the config file, `web.settings.<entry id>.<name>`.
+It is read at each call, so a tool that failed for want of one works as soon as the file has it, with no
+restart. A call without a required setting fails as `invalid_input` and says which setting, what it is,
+where to find it and where to write it, and tells the agent that it is for the user: it does not look for
+another value. The dashboard never draws `settings` (it is hidden like `env`: a setting may be a token).
+The Google Home entry says where the web app's `key` is found today (DevTools' network tab, the
+`X-Goog-Api-Key` of a request to `googlehomefoyer-pa.clients6.google.com`), and the docs page says that
+[#290](https://github.com/felipecrs/ssoxy/issues/290) is about finding it without DevTools.
+
+**Unofficial, said where it is read.** Every tool's description says that it uses the service's web app
+API with the user's session and can change without notice, and links the entry's `official` route
+(`url` and `note`) when there is one. The catalog page has an "API tools" table with the same. Google's
+Home MCP is the official route for Google Home. An entry is retired when its official route opens
+to everybody.
+
+**`read` is a claim, so the host is told only what ssoxy knows.** MCP's `readOnlyHint` and
+`destructiveHint` are what a host uses to skip a confirmation. For a Google `$rpc` API every call is a
+`POST`, so the method can't tell a read from a write, and `access: read` is only what the author wrote.
+Telling a host that a tool from a user's file only reads would be that author's word, passed on as
+ssoxy's, and would defeat the confirmation of ADR 0019. So the hints are set (read only, not
+destructive, idempotent) for an entry that ships with ssoxy and was reviewed, and left out for one that
+comes from a user's file: the MCP default is the cautious one (it may change things). A user's file in
+place of a built-in entry is a user's file. `ssoxy web catalog add` prints each tool's method, host and
+path (and the origin it signs as) before the file is saved, and says that `read` is the author's word.
+
+**Logs.** `ssoxy web mcp` writes its usual `tool` line (the tool's name, the MCP client, the outcome and
+the time). Nothing of the params, the URL, the settings or the answer is logged (ADR 0044): a test
+checks the log against an invented key, id and token.
+
+## Google Home's traits are an allowlist
+
+`GetTraits` answers every trait of a device, and a trait's parameters are mapped generically (key and
+value). A device can have traits that carry a camera's stream address, a network's name or a signed
+address, and mapping all of them would hand those to the agent. The entry keeps only the traits whose
+values it was written against and has recorded answers for: on and off, volume, media state and device
+status (`only` on the `traits` list). A trait it does not know is left out and the answer says that some
+were, with no name or value. A device that is more than the recipe knows shows less, not more. The names
+are the community's (`home.platform.traits.*`); if the real answer names them otherwise, the state
+comes back empty with that warning, and the entry needs the names fixed: it fails closed.
+
+## Deferred: `access: write`
+
+ADR 0019's confirmation is a plan that the user answers in a form of the host or ssoxy's dialog, bound
+to a time-limited id, with a daily limit and an audit line per item. API tools have no items and no
+plan, and a lighter yes/no for a write would promise less than the ADR does. So a `write` tool is
+refused when the file loads, with the reason, and a Google Home control call is not in the recipe (none
+is known). A write needs its own change: a plan with the request as the item.
+
+## Evidence
+
+Nothing here ran against a real Google Home session: the live check is the owner's. What was tested:
+
+- The shipped Google Home entry against recorded answers whose values are invented (a device list and a
+  state, laid out as the community's message definitions say): the mapped fields come out, and the
+  invented token, e-mails and address that the answers hold are in no result, no error and no log.
+- An answer whose layout moved gives a warning, not an empty home.
+- The whole path through the real binary: `ssoxy web mcp` serves a user's recipe, and a call starts
+  `ssoxy request` with the seeded session against a local server that records the request. The cookie, the
+  key header and the body arrive, and ssoxy's own token does not.
+- The load-time checks: a placeholder in a host, a `GET` with a body, a header `Cookie`, a pointer that
+  isn't one, a `fill` that finds nothing in the template, a tool name over 64 characters, `write`.
+
+The recipe was run by hand through `ssoxy request` on 2026-12-16 ([#339](https://github.com/felipecrs/ssoxy/issues/339)):
+`GetHomeGraph` answered 200 with homes, rooms and devices, and `GetTraits` answered 200 for seven devices.
+The mapping in the entry (`/1/6` for the devices, `/0/0` for the id, and so on) follows the community's
+definitions of the same messages, with an array position of a field's number minus one. The layout of
+`GetTraits`' request and of a `google.protobuf.Value` is the least certain: the entry reads a value either
+as itself or as the message, and warns when it finds neither.
+
+## Considered
+
+- **One MCP server per entry** (`ssoxy mcp --recipe <id>`): a prefix per service for free, and a second
+  command in every host's config, which has to be kept in step with the catalog. A name prefix gives the
+  same.
+- **The key in the entry.** It would reverse ADR 0060 for that key: ssoxy would redistribute a value
+  Google ships to its own web app, and own its rotation. A setting costs the user one line, once.
+- **Serving every entry's tools.** Two tools for Google Home today, more with each entry: every host
+  would read them on every turn, used or not.
+- **Sending the request in this process**, with the cookies read through the extension or the store. It
+  would be faster than starting a process, and would re-implement what the proxy does: the allow list, the
+  expiry and the sign-in handling, the signed header. A call that starts a process costs the start of
+  `ssoxy request` (a read of the session) on top of the request, a second or so, which is the price of
+  not forking that code.
+- **Other mapping forms** (templates, JSONata, a script): a language to learn and to bound. Pointers and
+  one nesting do what a positional answer needs, and a recipe can't compute.
+
+## Consequences
+
+- A service with no usable MCP server gets one by one `.jsonc` file. `ssoxy web catalog add` checks the
+  file, shows the hosts its tools call and asks; `ssoxy web catalog list` shows it loaded. `ssoxy web
+  catalog check` does not run API tools: it is for searches, it loads pages, and a tool reads the user's
+  account, so running one is the user's call through `ssoxy web mcp`. What a recipe's author checks offline
+  is the mapping, against an answer recorded with invented values, as a test of this repository does for
+  every built-in entry (every mapped field must be in some item of its recorded answer). The catalog
+  page lists the built-in ones.
+- Each call starts a process. It is not for a loop of hundreds of calls; each tool returns a list in one.
+- The `request` machinery stays the one place a session is used. A fix to it fixes the tools.
+- These entries break when the service changes its layout. The warnings of an answer are how a user and
+  an agent find out. A maintainer finds out by a live call through `ssoxy web mcp` with their own
+  session, which no test of this repository does.
+
+## Deferred
+
+Found in review and left for later, none of them a way to read what a field does not map: `more: true`
+with no offset param on `list_devices`; no overall budget for the size of nested lists; no progress
+report or limit on concurrent calls (each is a process); the 64-character tool name ignores the
+`mcp__<server>__` prefix some hosts add; 404 and 429 are `http_status` with no more said; a check that
+a fill's `each` holds `{item}` and that every declared param is used; a half-edited config file reads
+as no settings (`Config::load` falls back to the default); helpers that `actions/recipe.rs` and this
+module share are written twice (`body::plain`, `body::fill`, the refused headers).
+
+Found in the second review, also left: the `catalog add` disclosure prints the address with its
+`{name}` placeholders stripped, and no tool title; `stdin` is written before the readers start, so a
+body that fills the pipe before the command reads it waits on a command that waits on it (a body is at
+most 16 KiB of template and a few thousand characters of values); no limit of output or of calls at
+once; `user_must` picks its remedy from the command's words and may pick the wrong one; `Field` is
+untagged, so a misspelt key in an object field (`onyl`) may read as no field and fail open (a trait
+with no `only` is then not filtered): untested; the tests of the answer cap and of a cancelled call are
+weak; and the `fill` place is documented as one that "must hold `null`" where the code only requires
+that it exists.

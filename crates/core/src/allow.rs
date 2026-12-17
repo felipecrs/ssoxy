@@ -192,6 +192,13 @@ impl Allow {
         self.patterns.iter().any(|p| p != "*" && matches(p, host))
     }
 
+    /// Whether the user listed `host` itself by name: a pattern equal to it, and not `*` or a
+    /// domain's `*.` that happens to cover it.
+    pub fn lists(&self, host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        self.patterns.contains(&host)
+    }
+
     /// `Ok` when the user allowed `url`'s host, else [`NotAllowed`].
     pub fn check(&self, url: &Url) -> Result<()> {
         let host = url.host_str().unwrap_or_default();
@@ -760,5 +767,19 @@ mod tests {
         assert!(format!("{e:#}").starts_with("allow: \"*.com.br\" is a public suffix"));
         // A suffix named whole is a host like another.
         Allow::of(&config(&["com.br", "carrd.co"])).unwrap();
+    }
+
+    #[test]
+    fn a_host_is_listed_only_by_its_own_name() {
+        let allow = |patterns: &[&str]| {
+            let mut config = Config::default();
+            config.allow = patterns.iter().map(|p| p.to_string()).collect();
+            Allow::of(&config).unwrap()
+        };
+        let a = allow(&["home.example.org", "*.example.com"]);
+        assert!(a.lists("home.example.org") && a.lists("HOME.example.org"));
+        // Covered by a wildcard or by `*` is allowed, and not listed.
+        assert!(a.allows("api.example.com") && !a.lists("api.example.com"));
+        assert!(allow(&["*"]).allows("a.example.org") && !allow(&["*"]).lists("a.example.org"));
     }
 }

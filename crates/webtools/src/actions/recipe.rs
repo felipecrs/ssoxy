@@ -759,12 +759,29 @@ impl Action {
     }
 }
 
-/// Fills `{name}` in `template` from `fields`. Unknown names stay as they are.
+/// Fills `{name}` in `template` from `fields`, in one pass: a value is never read again, so one
+/// that holds another field's `{name}` stays as it is. Unknown names stay as they are.
 pub fn fill(template: &str, fields: &BTreeMap<String, String>) -> String {
-    let mut out = template.to_owned();
-    for (k, v) in fields {
-        out = out.replace(&format!("{{{k}}}"), v);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let tail = &rest[open..];
+        let known = tail
+            .find('}')
+            .and_then(|close| fields.get(&tail[1..close]).map(|v| (close, v)));
+        match known {
+            Some((close, v)) => {
+                out.push_str(v);
+                rest = &tail[close + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = &tail[1..];
+            }
+        }
     }
+    out.push_str(rest);
     out
 }
 

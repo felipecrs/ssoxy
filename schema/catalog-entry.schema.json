@@ -3,6 +3,21 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
+    "Access": {
+      "description": "What a tool does to the service. Only `read` is served: a tool that changes the user's account needs the confirmation of ADR 0019, which API tools don't have yet.",
+      "oneOf": [
+        {
+          "const": "read",
+          "description": "Reads the user's data; needs no confirmation.",
+          "type": "string"
+        },
+        {
+          "const": "write",
+          "description": "Changes the user's account. The file is refused.",
+          "type": "string"
+        }
+      ]
+    },
     "Action": {
       "properties": {
         "challenge": {
@@ -263,6 +278,53 @@
       ],
       "description": "A value read from an item's element: an attribute, or its text when `attr` is left out. A bare string is a selector whose text is read."
     },
+    "Field2": {
+      "anyOf": [
+        {
+          "description": "A JSON Pointer to a string, a number or a boolean. Anything else (an object, a list, null) is left out, and the answer says so in `warnings`.",
+          "type": "string"
+        },
+        {
+          "description": "Pointers to try in turn: the first that holds a value.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Nested"
+            }
+          ],
+          "description": "A list inside the item, one object per element."
+        }
+      ],
+      "description": "Where the value of a field is, relative to its element."
+    },
+    "Fill": {
+      "additionalProperties": false,
+      "description": "One place in the body a param goes.",
+      "properties": {
+        "at": {
+          "description": "A JSON Pointer (RFC 6901) to the place in `json`: `/0/2`. It must be there already: the template holds `null` where a value goes.",
+          "type": "string"
+        },
+        "each": {
+          "default": null,
+          "description": "For a `list` param: the pointer is an array, and one element goes onto it for each item, a copy of this with each `\"{item}\"` in it replaced by the item. Without it, the param's value takes the place."
+        },
+        "param": {
+          "description": "The param.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "param"
+      ],
+      "type": "object"
+    },
     "Index": {
       "additionalProperties": false,
       "description": "A page that lists a site's stores, each a link.",
@@ -417,6 +479,24 @@
         }
       ]
     },
+    "Kind2": {
+      "description": "The type of a param.",
+      "oneOf": [
+        {
+          "enum": [
+            "string",
+            "integer",
+            "boolean"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "description": "A list of strings, at most [`LIST_MAX`].",
+          "type": "string"
+        }
+      ]
+    },
     "Limits": {
       "description": "How fast and how much the action may act, within ssoxy's hard limits.",
       "properties": {
@@ -471,6 +551,49 @@
           "type": "object"
         }
       ]
+    },
+    "Mapping": {
+      "additionalProperties": false,
+      "description": "What of the answer reaches the agent.",
+      "properties": {
+        "each": {
+          "default": null,
+          "description": "A JSON Pointer to the array of the answer that holds one item per element: `/1/6`. Without it the whole answer is one item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Field2"
+          },
+          "description": "What each item has: a name, and where its value is in the element.",
+          "type": "object"
+        },
+        "list": {
+          "default": null,
+          "description": "The name of the list in the tool's answer (`devices`): next to it are `devices_total`, `more` and `warnings` (ADR 0038). Default: `items`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max": {
+          "default": null,
+          "description": "At most this many items ([`RESULT_DEFAULT`] when left out, and never over [`RESULT_MAX`]).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "type": "object"
     },
     "Mark": {
       "description": "One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its HTML, or of its title (lowercase).",
@@ -535,6 +658,90 @@
           "description": "A page the site shows only to its subscribers, in place of the content."
         }
       },
+      "type": "object"
+    },
+    "Nested": {
+      "additionalProperties": false,
+      "description": "A list inside an item.",
+      "properties": {
+        "each": {
+          "description": "The pointer, relative to the item, to the array.",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Field2"
+          },
+          "description": "What each element has.",
+          "type": "object"
+        },
+        "max": {
+          "default": null,
+          "description": "At most this many ([`NESTED_MAX`] when left out, and never more).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Only"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keep only the elements whose value at a pointer is in a list. An element that is not in it is left out, and the answer says how many were: a list of things the recipe knows keeps a field it never saw (a stream's address, a network's name) from reaching the agent."
+        }
+      },
+      "required": [
+        "each",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "Official": {
+      "additionalProperties": false,
+      "description": "The official route to the same service, when there is one: said on the catalog page and in every tool's description.",
+      "properties": {
+        "note": {
+          "description": "What it is and what it costs or needs: one line.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Where it is described: an https address.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "note"
+      ],
+      "type": "object"
+    },
+    "Only": {
+      "additionalProperties": false,
+      "description": "Which elements of a list inside an item to keep.",
+      "properties": {
+        "at": {
+          "description": "The pointer, relative to the element, to a string.",
+          "type": "string"
+        },
+        "values": {
+          "description": "The values to keep: at least one, at most [`ONLY_MAX`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "values"
+      ],
       "type": "object"
     },
     "PageList": {
@@ -657,6 +864,66 @@
       ],
       "type": "object"
     },
+    "Param2": {
+      "additionalProperties": false,
+      "description": "A value the agent gives a tool.",
+      "properties": {
+        "max": {
+          "default": null,
+          "description": "For an integer: the most.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_items": {
+          "default": null,
+          "description": "For a list: at most this many items ([`LIST_MAX`] when left out, and never more).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_length": {
+          "default": null,
+          "description": "For a string, or each item of a list: at most this many characters ([`VALUE_MAX`] when left out, and never more).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min": {
+          "default": null,
+          "description": "For an integer: the least value.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Said to the agent: what it is and where to find it.",
+          "type": "string"
+        },
+        "type": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Kind2"
+            }
+          ],
+          "description": "`string` (the default), `integer`, `boolean` or `list` (of strings)."
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
     "PlacePage": {
       "additionalProperties": false,
       "description": "A `stay` site's page of one place, which a result's `url` opens: the offers of the booking sites for the trip, and what the page says of the place.",
@@ -758,6 +1025,55 @@
       "required": [
         "param",
         "path"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "additionalProperties": false,
+      "description": "The request of a tool.",
+      "properties": {
+        "fill": {
+          "description": "Where the agent's values go in `json`, in order.",
+          "items": {
+            "$ref": "#/definitions/Fill"
+          },
+          "type": "array"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Headers, by name, with `{name}` for a param or a setting. Not `Authorization`, `Cookie`, `Host` or `Content-Length`: the session is the credential. A body gets `Content-Type: application/json` unless the headers say another (Google's `application/json+protobuf`).",
+          "type": "object"
+        },
+        "json": {
+          "default": null,
+          "description": "The body, as JSON: a template that `fill` completes with the agent's values."
+        },
+        "method": {
+          "default": null,
+          "description": "`GET`, or `POST` (the default with a `json` body).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sapisid_origin": {
+          "default": null,
+          "description": "Sign the request as the Google web app at this origin, such as `https://home.google.com` (`ssoxy request --sapisid-origin`, ADR 0060).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The address, with `{name}` for a param or a setting. A value is percent-encoded, and none can be in the scheme or the host: a param can't send the session elsewhere. https, or http to the machine itself.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
       ],
       "type": "object"
     },
@@ -904,6 +1220,25 @@
       ],
       "description": "How to read a value: one rule, or a list of them, of which the first that finds a value wins. A rule that is a string is a JSON Pointer when it starts with `/` (or is empty), else a CSS selector."
     },
+    "Setting": {
+      "additionalProperties": false,
+      "description": "A value the user sets once in the config file (`web.settings.<entry id>.<name>`) for every tool of the entry, such as the web app's API key, which ssoxy ships no copy of (ADR 0060).",
+      "properties": {
+        "about": {
+          "description": "Where to find it, said to the agent and the user when it is missing: at most 300 characters, one line.",
+          "type": "string"
+        },
+        "title": {
+          "description": "What it is: one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "about"
+      ],
+      "type": "object"
+    },
     "Site": {
       "additionalProperties": false,
       "description": "One entry of the catalog.",
@@ -1008,6 +1343,17 @@
         "name": {
           "description": "The name people know it by.",
           "type": "string"
+        },
+        "official": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Official"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The official route to the same service, when there is one: said on the catalog page and in the description of each tool."
         },
         "page": {
           "additionalProperties": {
@@ -1120,6 +1466,13 @@
           },
           "type": "array"
         },
+        "settings": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Setting"
+          },
+          "description": "Values the user sets once for the `tools` (`web.settings.<id>.<name>` in the config file), such as the web app's API key, which ssoxy ships no copy of (ADR 0060).",
+          "type": "object"
+        },
         "sign_in": {
           "default": false,
           "description": "Whether its results need the user signed in to it, in their browser. `ssoxy web catalog check` and the docs' catalog say so.",
@@ -1161,6 +1514,13 @@
             "string",
             "null"
           ]
+        },
+        "tools": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Tool"
+          },
+          "description": "What an agent can ask the service's own API for, as MCP tools named `<id>_<tool>`, each one request with the user's session and a mapping of the answer to named fields (ADR 0076). Served by `ssoxy web mcp` once the user has allowed the hosts they call.",
+          "type": "object"
         },
         "units": {
           "additionalProperties": {
@@ -1338,6 +1698,61 @@
         }
       ],
       "description": "Elements that match `css` and, when given, whose text contains `text` (case ignored). A bare string is a selector."
+    },
+    "Tool": {
+      "additionalProperties": false,
+      "description": "One MCP tool: a request and what to keep of its answer.",
+      "properties": {
+        "about": {
+          "default": null,
+          "description": "More the agent should know: what the fields mean, what to do with them. At most 300 characters, one line.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "access": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Access"
+            }
+          ],
+          "description": "`read` (the default) is the only one served. It is the file author's word: a request can't tell ssoxy whether it changes anything (every call of a Google `$rpc` API is a `POST`), so only an entry that ships with ssoxy tells the MCP host that its tools only read."
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Param2"
+          },
+          "description": "What the agent gives, by name. `{name}` in the `url` and the `headers` takes it, and `fill` puts it into the body.",
+          "type": "object"
+        },
+        "request": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Request"
+            }
+          ],
+          "description": "The request, made with the user's session."
+        },
+        "result": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Mapping"
+            }
+          ],
+          "description": "What of the answer reaches the agent."
+        },
+        "title": {
+          "description": "What the tool does, said to the agent in its list: one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "request",
+        "result"
+      ],
+      "type": "object"
     },
     "Unwrap": {
       "anyOf": [
