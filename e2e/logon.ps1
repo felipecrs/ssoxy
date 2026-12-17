@@ -1,17 +1,29 @@
 # Windows runs this from the shared folder at each logon, in the desktop session (see the xtask).
 # Test runs put the tests in the shared folder; without them, this is the image build, so it
-# installs Chrome (baked into the image) and powers off.
+# installs Chrome (baked into the image), if Google signed it, and powers off.
 $share = '\\host.lan\Data'
 
 if (-not (Test-Path "$share\e2e.exe")) {
     # Image build: install Chrome into the image so every later (snapshot) run already has it, then
     # power off. msiexec from a UNC path is flaky, so copy it local first.
+    $result = 'provisioned'
     if (Test-Path "$share\chrome.msi") {
         Copy-Item "$share\chrome.msi" C:\chrome.msi
-        Start-Process msiexec -ArgumentList '/i', 'C:\chrome.msi', '/qn', '/norestart' -Wait
+        # No hash pins the MSI, which is whatever Google serves now. Its signature says who published
+        # it and that it was not altered since, so it must be valid and Google's, or nothing installs.
+        $sig = Get-AuthenticodeSignature C:\chrome.msi
+        $signer = $sig.SignerCertificate.Subject
+        $result = "Chrome MSI signature: $($sig.Status) ($($sig.StatusMessage)), signed by $signer"
+        if ($sig.Status -eq 'Valid' -and $signer -match '(^|, )CN="?Google LLC"?(,|$)') {
+            Start-Process msiexec -ArgumentList '/i', 'C:\chrome.msi', '/qn', '/norestart' -Wait
+        } else {
+            $result = "failed: the Chrome MSI is not validly signed by Google LLC. $result"
+        }
         Remove-Item C:\chrome.msi
     }
-    Set-Content "$share\provisioned" 'provisioned'
+    # The xtask prints this. Written elsewhere and moved in, so it never reads it half written.
+    Set-Content "$share\provisioned.partial" $result
+    Move-Item "$share\provisioned.partial" "$share\provisioned"
     Stop-Computer -Force
     exit
 }

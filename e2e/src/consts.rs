@@ -10,7 +10,7 @@ pub const DOCKUR_IMAGE: &str = "docker.io/dockurr/windows:6.06@sha256:16fd7c39a3
 
 /// Google Chrome's enterprise MSI. The screen method drives whatever Chrome it finds in a standard
 /// install location, so the VM image bakes Chrome in at build time. Downloaded and installed while
-/// building the image.
+/// building the image, if Google signed it (`e2e/logon.ps1` checks).
 ///
 /// Not pinned: this URL always serves the latest stable Chrome and Google publishes no versioned
 /// one, so a pinned hash is wrong from the day of each release and fails every run until a bump

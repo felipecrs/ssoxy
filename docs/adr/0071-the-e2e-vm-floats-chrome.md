@@ -24,6 +24,12 @@ macOS jobs use the runner's current one, and the GNOME desktop image installs
 `google-chrome-stable_current`. A Chrome that breaks the capture method now fails the next run, which
 is the signal the pin only delayed.
 
+**The MSI's signature is checked, in place of the hash.** `e2e/logon.ps1` runs `Get-AuthenticodeSignature`
+on the MSI before installing it, and the image build stops, saying what it found, unless the status
+is `Valid` and the signer is Google LLC. That covers the publisher and that the file was not altered
+since it was signed. It does not pin a version, so a Chrome release can still change behavior. The
+xtask prints the status, its message and the signer on every image build.
+
 **The dockur image stays pinned** by tag and digest, since a registry versions it and Renovate can
 follow it. A custom manager in `renovate.json` reads the constant, and the PR it opens runs on any
 day, alone, and merges itself once `required-checks-passed` is green, which includes the VM suite

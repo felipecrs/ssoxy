@@ -466,6 +466,12 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         // logon.ps1 installs Chrome, writes this and powers off at the first logon, since no tests
         // are in the shared folder yet.
         vm.wait_for_file("provisioned", INSTALL_TIMEOUT)?;
+        // What logon.ps1 found: the Chrome MSI's signature, or why it refused to install it.
+        let provisioned = String::from_utf8_lossy(&fs::read(vm.file("provisioned"))?).into_owned();
+        println!("{}", provisioned.trim());
+        if provisioned.starts_with("failed:") {
+            return Err(provisioned.trim().to_owned().into());
+        }
         wait_until("the VM to power off", SHUTDOWN_TIMEOUT, || {
             Ok(!vm.running()?)
         })?;
