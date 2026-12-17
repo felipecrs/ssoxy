@@ -355,9 +355,16 @@ async fn ask(
     )
 }
 
+/// The longest message over [`MAX_FRAME`] that is read through: the answer of an extension without
+/// the guard (`MAX_ANSWER` in `background.js`), which sent it whole. Reading it costs no memory but
+/// waits for every byte, so a length past this is taken for a stream out of step and ends the host,
+/// as any over the limit did before.
+const MAX_SKIP: usize = 4 * MAX_FRAME;
+
 /// Reads one message; `None` at the end of the stream. One over the limit is an error, unless
-/// `skip` says to read it through, which leaves the stream in step: it then comes back as the
-/// `too_large` error of the request it answered ([`too_large`]), and the host keeps serving.
+/// `skip` says to read it through (up to [`MAX_SKIP`]), which leaves the stream in step: it then
+/// comes back as the `too_large` error of the request it answered ([`too_large`]), and the host
+/// keeps serving.
 async fn read_frame(r: &mut (impl AsyncRead + Unpin), skip: bool) -> io::Result<Option<Vec<u8>>> {
     let mut prefix = [0; 4];
     match r.read_exact(&mut prefix).await {
@@ -365,8 +372,11 @@ async fn read_frame(r: &mut (impl AsyncRead + Unpin), skip: bool) -> io::Result<
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
+    let announced = u32::from_ne_bytes(prefix);
     let len = match frame_len(prefix) {
-        Err(_) if skip => return too_large(r, u32::from_ne_bytes(prefix)).await.map(Some),
+        Err(_) if skip && announced as usize <= MAX_SKIP => {
+            return too_large(r, announced).await.map(Some);
+        }
         len => len?,
     };
     let mut body = vec![0; len];
@@ -387,9 +397,11 @@ async fn too_large(r: &mut (impl AsyncRead + Unpin), len: u32) -> io::Result<Vec
     }
     let mut end = vec![0; tail as usize];
     r.read_exact(&mut end).await?;
-    let id = std::str::from_utf8(&end)
-        .ok()
-        .and_then(|end| end.strip_suffix('}')?.rsplit_once("\"id\":"))
+    // Lossy: the page's text before the id can leave the window starting inside a character, and
+    // the id itself is ASCII.
+    let id = String::from_utf8_lossy(&end)
+        .strip_suffix('}')
+        .and_then(|end| end.rsplit_once("\"id\":"))
         .and_then(|(_, id)| id.parse::<u64>().ok());
     let mut msg = error(
         code::TOO_LARGE,
@@ -795,14 +807,9 @@ mod ask_tests {
     #[tokio::test]
     async fn an_answer_over_the_limit_is_an_error_for_its_request_and_the_host_goes_on() {
         let over = MAX_FRAME as u64 + 1;
-        let whole = |tail: &'static [u8]| {
-            let prefix = std::io::Cursor::new((over as u32).to_ne_bytes());
-            let body = tokio::io::repeat(b' ').take(over - tail.len() as u64);
-            prefix.chain(body).chain(tail)
-        };
         let ok = encode(br#"{"type":"cookies","id":8,"cookies":[]}"#);
-        let stream = whole(br#","type":"read","id":7}"#)
-            .chain(whole(b"no id here"))
+        let stream = message_of(over, br#","type":"read","id":7}"#)
+            .chain(message_of(over, b"no id here"))
             .chain(std::io::Cursor::new(ok));
         let pending = Pending::default();
         let mut answers = Vec::new();
@@ -826,5 +833,46 @@ mod ask_tests {
             pending.lock().unwrap().contains_key(&9),
             "an oversize message with no id answers nobody"
         );
+    }
+
+    /// A message of `len` bytes, length prefix included, that ends with `tail` and is spaces before.
+    fn message_of(len: u64, tail: &[u8]) -> impl AsyncRead + Unpin + use<> {
+        let prefix = std::io::Cursor::new((len as u32).to_ne_bytes());
+        let body = tokio::io::repeat(b' ').take(len - tail.len() as u64);
+        prefix
+            .chain(body)
+            .chain(std::io::Cursor::new(tail.to_vec()))
+    }
+
+    /// The id sits in the last bytes of the message, and what is before it is the page's own text:
+    /// with Chinese text there, the window the host keeps can start inside a character, and the id
+    /// is still found.
+    #[tokio::test]
+    async fn the_id_of_an_oversize_answer_is_found_after_multibyte_text() {
+        let mut tail = "中".repeat(20).into_bytes();
+        tail.extend_from_slice(br#"","type":"read","id":77}"#);
+        assert!(
+            std::str::from_utf8(&tail[tail.len() - 32..]).is_err(),
+            "the window starts inside a character"
+        );
+        let mut stream = message_of(MAX_FRAME as u64 + 1, &tail);
+        let body = read_frame(&mut stream, true).await.unwrap().unwrap();
+        let msg: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(msg["code"], code::TOO_LARGE);
+        assert_eq!(msg["id"], 77);
+    }
+
+    /// Reading a message through waits for every byte of it, so one is read up to `MAX_SKIP` and no
+    /// further: past it, the length is a stream out of step, which ends the host as before. The
+    /// refusal leaves the body unread (an `UnexpectedEof` would be a read through that found none).
+    #[tokio::test]
+    async fn a_length_past_the_cap_is_not_read_through() {
+        let mut at = message_of(MAX_SKIP as u64, br#","type":"read","id":3}"#);
+        let body = read_frame(&mut at, true).await.unwrap().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["id"], 3);
+
+        let mut past = std::io::Cursor::new(((MAX_SKIP + 1) as u32).to_ne_bytes());
+        let err = read_frame(&mut past, true).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

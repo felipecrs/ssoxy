@@ -174,7 +174,7 @@ function reply(id, answer, type) {
   let msg = answer.error === undefined ? { ...answer, type, id } : { type: "error", id, code: answer.code ?? "failed", error: answer.error };
   const size = JSON.stringify(msg).length;
   if (size > MAX_ANSWER) {
-    msg = { type: "error", id, code: "too_large", error: `the answer is ${Math.round(size / 1e6)} million characters, more than the ${MAX_ANSWER / 1e6} million that ssoxy takes` };
+    msg = { type: "error", id, code: "too_large", error: `the answer is ${size} characters, more than the ${MAX_ANSWER} that ssoxy takes` };
   }
   port?.postMessage(msg);
 }
@@ -191,9 +191,10 @@ function grant(host, scope) {
 }
 
 // The URL, if it is an http(s) URL of a site the user allowed; else {code, error}. A refusal lists
-// the host for the popup only when ssoxy asked for the URL: with `asked` false it is an address a
-// page chose (a click's link), and a page on an allowed site must not put a host there.
-async function allowed(url, what, scope, asked = true) {
+// the host for the popup only when `asked`: ssoxy asked for the URL and waits for the Allow. Without
+// it (the default) the address is one a page chose (a click's link), and a page on an allowed site
+// must not put a host there.
+async function allowed(url, what, scope, asked = false) {
   let u;
   try {
     u = new URL(url);
@@ -227,7 +228,7 @@ async function allowed(url, what, scope, asked = true) {
 }
 
 async function answer(url) {
-  const checked = await allowed(url, "cookies");
+  const checked = await allowed(url, "cookies", undefined, true);
   if (checked.error) return checked;
   // partitionKey {} returns partitioned cookies too; ssoxy keeps the ones for this top-level site.
   const cookies = await chrome.cookies.getAll({ url: checked.url.href, partitionKey: {} });
@@ -396,7 +397,7 @@ function guard(tabId, scope) {
 // instead: `op` "front", "read" (as it is, or once settled with `read.settle`) or "close".
 // Read-only: nothing on the page is clicked or typed into (actions do that: act.js).
 async function readPage(url, read) {
-  const checked = await allowed(url, "pages", read.scope);
+  const checked = await allowed(url, "pages", read.scope, true);
   if (checked.error) return checked;
   const u = checked.url;
   if (read.tab != null) return keptTab(read);

@@ -321,20 +321,29 @@ const action = (opens = () => true) => {
   assert.equal(goto.code, "site_not_allowed");
   assert.deepEqual(plain(await W.list(session)).map((e) => [e.host, e.allow]), [["sub.a.test", "*.a.test"]], "a host ssoxy asked for is");
 
+  // A caller that says nothing about whether ssoxy asked is a page's choice: it lists nothing.
+  assert.equal((await ctx.allowed("http://other.a.test/", "pages", ["a.test", "*.a.test"])).code, "site_not_allowed");
+  assert.deepEqual((await W.list(session)).map((e) => e.host), ["sub.a.test"], "the default is not asked");
+
   // A name with a `*` is a pattern, not a host: `new URL("https://*/").hostname` is `*`, and a row for
   // it would ask for every site. Nothing is listed for it.
   for (const url of ["https://*/", "https://*.a.test/"]) assert.equal((await ctx.answer(url)).code, "invalid_url", url);
   assert.deepEqual((await W.list(session)).map((e) => e.host), ["sub.a.test"]);
 
   // An answer over what the host takes would end the host, and every run with it: it is an error for
-  // its request, and a small one goes as it is.
+  // its request, whose text gives the real size and limit, and one of the limit's own size goes as it
+  // is. The size is that of the whole message, so the page's share is what is left of the limit.
+  const max = vm.runInContext("MAX_ANSWER", ctx);
+  const room = max - JSON.stringify({ page: { html: "" }, type: "read", id: 5 }).length;
   const before = sent.length;
-  ctx.reply(5, { page: { html: "x".repeat(21_000_000) } }, "read");
-  ctx.reply(6, { page: { html: "x" } }, "read");
-  assert.deepEqual(plain(sent.slice(before)), [
-    { type: "error", id: 5, code: "too_large", error: "the answer is 21 million characters, more than the 20 million that ssoxy takes" },
-    { type: "read", id: 6, page: { html: "x" } },
-  ]);
+  ctx.reply(5, { page: { html: "x".repeat(room) } }, "read");
+  ctx.reply(6, { page: { html: "x".repeat(room + 1) } }, "read");
+  ctx.reply(7, { page: { html: "x" } }, "read");
+  const [atLimit, over, small] = plain(sent.slice(before));
+  assert.deepEqual([atLimit.type, atLimit.id], ["read", 5], "an answer of the limit's own size goes as it is");
+  assert.equal(atLimit.page.html.length, room);
+  assert.deepEqual(over, { type: "error", id: 6, code: "too_large", error: `the answer is ${max + 1} characters, more than the ${max} that ssoxy takes` });
+  assert.deepEqual(small, { type: "read", id: 7, page: { html: "x" } });
 
   // What the host says of an update is kept for the popup (ADR 0079): the version ssoxy needs, when
   // it says one; nothing, or anything that isn't a version, is no update.

@@ -121,7 +121,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another could not be read (its database locked, say), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
       --login-cookie <NAME>
           The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
@@ -205,7 +205,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another could not be read (its database locked, say), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
       --login-cookie <NAME>
           The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
@@ -288,7 +288,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another could not be read (its database locked, say), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
       --login-cookie <NAME>
           The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
@@ -366,7 +366,7 @@ Options:
           [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
-          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, except when Firefox's profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
+          `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another could not be read (its database locked, say), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
 
       --login-cookie <NAME>
           The name of a cookie that is your login, such as the one the site's own page sets when you sign in. ssoxy says so when none of the cookies it sends looks like a login, and this teaches it yours. Repeatable
