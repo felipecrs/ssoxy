@@ -2358,7 +2358,7 @@ mod tests {
                 false,
                 false,
             );
-            built.unwrap().1.extensions.get().cloned()
+            built.unwrap().1.listed_extensions().map(<[_]>::to_vec)
         };
         // Your own browser loads the pages: it keeps what it has.
         assert_eq!(build(None), None);

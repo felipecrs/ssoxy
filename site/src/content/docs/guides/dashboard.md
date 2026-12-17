@@ -255,17 +255,13 @@ in turn.
 │points-value         not set                default               ││`ssoxy allow add` and **Always allow**  │
 │quiet                false                  default               ││in `ssoxy web` write the list. A catalog│
 │web.browser          not set                default               ││entry's `session` hosts never give it   │
-│web.method           extension              top-level `method`    ││your session. A host that isn't allowed │
-│web.quiet            true                   default               ││fails with `site_not_allowed`, except in│
-│web.render           not set                default               ││`ssoxy web`, where its page loads in a  │
-│                                                                  ││private browser context with no cookies,│
-│                                                                  ││or, with the `extension` method, in your│
+│web.extensions       not set                default               ││your session. A host that isn't allowed │
+│web.method           extension              top-level `method`    ││fails with `site_not_allowed`, except in│
+│web.quiet            true                   default               ││`ssoxy web`, where its page loads in a  │
+│web.render           not set                default               ││private browser context with no cookies,│
+│web.settings         (never shown)          file                  ││or, with the `extension` method, in your│
 │                                                                  ││running browser if you allowed its site │
-│                                                                  ││in the extension. Read when a command   │
-│                                                                  ││starts. A host is a name (`wiki`,       │
-│                                                                  ││`xn--caf-dma.com.br` for `café.com.br`),│
-│                                                                  ││an IPv4 address or `[::1]`, with no     │
-╰──────────────────────────────────────────────────────────── 1/15 ╯╰────────────────────────────────────────╯
+╰──────────────────────────────────────────────────────────── 1/18 ╯╰────────────────────────────────────────╯
  Enter change  d unset  s scope  / filter  Tab next  ? help  q quit
 ```
 

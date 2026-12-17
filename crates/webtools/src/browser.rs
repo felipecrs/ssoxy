@@ -355,7 +355,7 @@ pub struct Browser {
     quiet: std::sync::OnceLock<crate::quiet::Quiet>,
     /// The unpacked extensions the user listed, for ssoxy's own browser to load at each start
     /// ([`Browser::use_extensions`]).
-    pub(crate) extensions: std::sync::OnceLock<Vec<ExtensionFolder>>,
+    extensions: std::sync::OnceLock<Vec<ExtensionFolder>>,
 }
 
 /// What a look at the extension found.
@@ -483,6 +483,13 @@ impl Browser {
         if self.via == Via::Own {
             let _ = self.extensions.set(folders);
         }
+    }
+
+    /// What [`Browser::use_extensions`] was given, for the tests that build a browser through the
+    /// CLI.
+    #[cfg(test)]
+    pub(crate) fn listed_extensions(&self) -> Option<&[ExtensionFolder]> {
+        self.extensions.get().map(Vec::as_slice)
     }
 
     /// Puts the quiet tier in front of ssoxy's own browser (ADR 0058), sending the Chrome nearest

@@ -153,9 +153,10 @@ extension asks for.
   page. It loads without that extension, and the answer's `warnings` name the entry as you wrote
   it, once for each time ssoxy starts the browser. They never say what is inside it. A browser that
   stops answering ends the loading, and the warning says how many folders were not tried.
-- Current Chrome-family browsers no longer load Manifest V2 extensions, so the full uBlock Origin
-  can't be used here. Brave has Shields built in, which block ads and trackers with no extension
-  at all (`"render": "brave"`); how well they hold up in ssoxy's own browser is not measured.
+- Chrome no longer loads Manifest V2 extensions, and ssoxy has not checked each of the other
+  browsers, so the full uBlock Origin (Manifest V2) can't be counted on here. Brave has Shields
+  built in, which block ads and trackers with no extension at all (`"render": "brave"`); how well
+  they hold up in ssoxy's own browser is not measured.
 - ssoxy's own extension is loaded with the same DevTools command in Chrome, Edge, Brave and
   Chromium by the weekly browser job. `web.extensions` itself has been run in Chrome only, and not
   in Vivaldi. A browser that doesn't take an extension this way gets a warning.
