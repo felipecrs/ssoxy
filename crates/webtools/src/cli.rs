@@ -1,7 +1,7 @@
 //! `ssoxy web`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
-use crate::browser::{Browser, Shoot, Via};
+use crate::browser::{Browser, Shoot, Theme, Via};
 use crate::check::{Checked, Env, Results, Run};
 use crate::draft;
 use crate::failure::{Code, Failure};
@@ -87,19 +87,8 @@ pub enum Command {
         /// Where to save it: a file that ends in `.png` or `.jpg`.
         #[arg(long)]
         output: std::path::PathBuf,
-        /// A CSS selector: the picture is of the first element it matches (a chart, a panel, a
-        /// form), and ssoxy waits for one to show. Without it, the page.
-        #[arg(long)]
-        selector: Option<String>,
-        /// The whole page from its top, up to 6000 pixels, in place of the part a window shows.
-        #[arg(long)]
-        full_page: bool,
-        /// The window's width in pixels, 200 to 3840: 375 for a phone.
-        #[arg(long, default_value_t = Shoot::default().width)]
-        width: u32,
-        /// The window's height in pixels, 200 to 3840.
-        #[arg(long, default_value_t = Shoot::default().height)]
-        height: u32,
+        #[command(flatten)]
+        look: Look,
         #[command(flatten)]
         out: Out,
     },
@@ -408,6 +397,42 @@ pub struct Out {
     json: Json,
 }
 
+/// What a picture is of and how it is drawn: the options of `screenshot` that become a [`Shoot`].
+#[derive(Args, Debug)]
+pub struct Look {
+    /// A CSS selector: the picture is of the first element it matches (a chart, a panel, a
+    /// form), and ssoxy waits for one to show. Without it, the page.
+    #[arg(long)]
+    selector: Option<String>,
+    /// The whole page from its top, up to 6000 pixels, in place of the part a window shows.
+    #[arg(long)]
+    full_page: bool,
+    /// The window's width in pixels, 200 to 3840: 375 for a phone.
+    #[arg(long, default_value_t = Shoot::default().width)]
+    width: u32,
+    /// The window's height in pixels, 200 to 3840.
+    #[arg(long, default_value_t = Shoot::default().height)]
+    height: u32,
+    /// The page's colour scheme. A page with no style for it is unchanged. Without it, the
+    /// browser's own scheme.
+    #[arg(long, value_enum)]
+    theme: Option<Theme>,
+}
+
+impl Look {
+    /// The request for a picture in the format `jpeg` says.
+    fn shoot(self, jpeg: bool) -> Shoot {
+        Shoot {
+            selector: self.selector,
+            full_page: self.full_page,
+            jpeg,
+            width: self.width,
+            height: self.height,
+            theme: self.theme,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum ExtractArg {
     Auto,
@@ -705,10 +730,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
         Command::Screenshot {
             url,
             output,
-            selector,
-            full_page,
-            width,
-            height,
+            look,
             out,
         } => {
             Box::pin(async move {
@@ -735,14 +757,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     )
                     .into());
                 }
-                let shoot = Shoot {
-                    selector,
-                    full_page,
-                    jpeg,
-                    width,
-                    height,
-                };
-                let mut got = Box::pin(web.screenshot(&url, shoot)).await?;
+                let mut got = Box::pin(web.screenshot(&url, look.shoot(jpeg))).await?;
                 std::fs::write(&output, &got.image)
                     .with_context(|| format!("saving the picture to {}", output.display()))?;
                 got.path = Some(output.display().to_string());
@@ -1985,6 +2000,26 @@ fn browsers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_theme_of_a_screenshot_reaches_the_request_for_the_picture() {
+        use clap::{FromArgMatches as _, Subcommand as _};
+        let look = |extra: &[&str]| {
+            let args = ["web", "screenshot", "https://a.test", "--output", "a.png"];
+            let command = Command::augment_subcommands(clap::Command::new("web"));
+            let m = command.try_get_matches_from([&args[..], extra].concat());
+            match Command::from_arg_matches(&m.map_err(|e| e.to_string())?) {
+                Ok(Command::Screenshot { look, .. }) => Ok(look),
+                other => Err(format!("{other:?}")),
+            }
+        };
+        assert_eq!(look(&[]).unwrap().shoot(false).theme, None);
+        for (word, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+            let shoot = look(&["--theme", word]).unwrap().shoot(true);
+            assert_eq!((shoot.theme, shoot.jpeg), (Some(theme), true));
+        }
+        assert!(look(&["--theme", "dim"]).is_err());
+    }
 
     #[test]
     fn an_answer_with_a_failed_store_or_a_site_left_out_exits_1() {

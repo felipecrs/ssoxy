@@ -21,3 +21,10 @@ final-status-level = "flaky"
 [[profile.default.overrides]]
 filter = 'test(the_session_stays_on_its_hosts)'
 threads-required = 'num-test-threads'
+
+# The fingerprint test says how Chrome's request differed from a first load's when it left a reload
+# out of the comparison (#308), and nextest hides the output of a test that passes. It is shown in
+# the summary, which is also where the table of what the quiet client and Chrome send is.
+[[profile.ci.overrides]]
+filter = 'test(chrome_and_the_quiet_client_send_the_same_connection)'
+success-output = "final"

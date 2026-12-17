@@ -2,14 +2,15 @@
 //! the extension disconnects. Every message has a `type` (docs/adr/0036-extension-protocol-v2.md).
 //! The extension first says `hello`: its `protocol`, its `version` and the `browser` it runs in, and
 //! the host listens on that browser's endpoint. It sends the extension `ready`, with its own
-//! `protocol` and `version`, once it listens, or `error` with a `code` when it cannot, then relays
+//! `protocol` and `version` (and `update_extension`, the version an older extension must update to:
+//! ADR 0079), once it listens, or `error` with a `code` when it cannot, then relays
 //! each request of `ssoxy` (`cookies`, `read`, `act`) as `{type, id, ..}` and the extension's
 //! answer back. A request `status` it answers itself, with who it serves and what the extension
 //! said it is: what `ssoxy web` lists when it can't reach a browser.
 //! An extension that speaks another protocol, or none (every one older than 0.11), gets `error`
 //! `protocol_mismatch`, which says what to update. The host keeps its endpoint and answers each
 //! request of `ssoxy` the same, so `ssoxy` can name the browser whose extension to update.
-use crate::protocol::{PROTOCOL, VERSION, code, mismatch};
+use crate::protocol::{PROTOCOL, VERSION, code, mismatch, update_to};
 use crate::{HostBrowser, MAX_FRAME, encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -102,6 +103,18 @@ fn refused(code: &str, text: impl Into<String>) -> Value {
     msg
 }
 
+/// The host's `ready`: who it serves, and, with `update_extension`, the version the extension
+/// that announced `extension` must update to (ADR 0079). The field is there only when it matters,
+/// so an extension that doesn't know it (every one before it) reads `ready` as ever.
+fn ready(served: Option<&str>, extension: Option<&str>) -> Value {
+    let mut msg =
+        json!({ "type": "ready", "protocol": PROTOCOL, "version": VERSION, "browser": served });
+    if let Some(min) = update_to(extension) {
+        msg["update_extension"] = json!(min);
+    }
+    msg
+}
+
 async fn serve() -> Result<()> {
     let (out, mut outgoing) = mpsc::channel::<Value>(16);
     let writer = tokio::spawn(async move {
@@ -142,9 +155,7 @@ async fn serve() -> Result<()> {
     let served = hello.browser.map(HostBrowser::name);
     let why = hello.refusal();
     let first = match &why {
-        None => {
-            json!({ "type": "ready", "protocol": PROTOCOL, "version": VERSION, "browser": served })
-        }
+        None => ready(served, hello.version.as_deref()),
         Some(text) => refused(code::PROTOCOL_MISMATCH, text),
     };
     out.send(first).await?;
@@ -638,6 +649,31 @@ mod ask_tests {
         let newer =
             Hello::parse(br#"{"type":"hello","protocol":3,"version":"0.12.0","browser":"edge"}"#);
         assert!(newer.refusal().unwrap().ends_with("Update ssoxy"));
+    }
+
+    #[test]
+    fn ready_names_the_version_that_an_older_extension_updates_to() {
+        use crate::protocol::MIN_EXTENSION;
+        let old = ready(Some("chrome"), Some("0.0.2"));
+        assert_eq!(old["update_extension"], MIN_EXTENSION, "{old}");
+        // The rest is as it always was: an extension that doesn't know the field reads it as before.
+        assert_eq!(
+            (
+                old["type"].clone(),
+                old["protocol"].clone(),
+                old["browser"].clone()
+            ),
+            (json!("ready"), json!(PROTOCOL), json!("chrome"))
+        );
+        // Up to date, a development build, or one that says nothing usable: no field at all.
+        for fine in [Some(MIN_EXTENSION), Some("0.0.1"), Some("99.0.0"), None] {
+            let msg = ready(None, fine);
+            assert_eq!(
+                msg,
+                json!({ "type": "ready", "protocol": PROTOCOL, "version": VERSION, "browser": null }),
+                "{fine:?}"
+            );
+        }
     }
 
     fn serving(refusal: Option<Value>) -> Serving {

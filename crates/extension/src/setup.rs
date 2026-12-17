@@ -470,9 +470,20 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
                      just updated"
                 ));
             }
-            (Some(Some(version)), _) => {
-                let _ = writeln!(out, "  extension: connected, version {version}");
-            }
+            (Some(Some(version)), _) => match crate::protocol::update_to(Some(version)) {
+                None => {
+                    let _ = writeln!(out, "  extension: connected, version {version}");
+                }
+                // A note, not something missing: the connection works, and a store's review keeps
+                // the update from its users for days after the release that raised the minimum.
+                Some(min) => {
+                    let _ = writeln!(
+                        out,
+                        "  extension: connected, version {version}, older than the {min} that \
+                         this ssoxy needs: update it (a copy from a store updates by itself)"
+                    );
+                }
+            },
             (Some(None), _) => {
                 let _ = writeln!(
                     out,
@@ -753,12 +764,15 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let mut chrome = browser(HostBrowser::Chrome);
         chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
-        chrome.connected = Some(Some("0.7.0".into()));
+        chrome.connected = Some(Some(crate::MIN_EXTENSION.into()));
         let sites = vec![("grafana".to_owned(), Allowed::Yes(HostBrowser::Chrome, 3))];
         let (text, missing) = report_of(&facts(vec![chrome, browser(HostBrowser::Edge)], sites));
         assert!(missing.is_empty(), "{missing:?}");
         assert!(
-            text.contains("extension: connected, version 0.7.0"),
+            text.contains(&format!(
+                "extension: connected, version {}\n",
+                crate::MIN_EXTENSION
+            )),
             "{text}"
         );
         assert!(
@@ -778,8 +792,41 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let mut chrome = browser(HostBrowser::Chrome);
         chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
-        chrome.connected = Some(Some("0.7.0".into()));
+        chrome.connected = Some(Some(crate::MIN_EXTENSION.into()));
         chrome
+    }
+
+    /// A store's review keeps the update from its users for days after the release that raised
+    /// the minimum, so an old extension is a note beside the line that names it: what is missing,
+    /// the exit code (which follows it) and what to do next stay as they were (ADR 0079).
+    #[test]
+    fn an_extension_older_than_ssoxy_needs_is_a_note_and_nothing_is_missing() {
+        let min = crate::MIN_EXTENSION;
+        let with = |version: &str| {
+            let mut chrome = connected_chrome();
+            chrome.connected = Some(Some(version.into()));
+            report(&facts(vec![chrome], vec![]), false)
+        };
+        let (current, missing, next) = with(min);
+        let (old, old_missing, old_next) = with("0.0.2");
+        let note = format!(
+            "  extension: connected, version 0.0.2, older than the {min} that this ssoxy needs: \
+             update it (a copy from a store updates by itself)\n"
+        );
+        assert!(old.contains(&note), "{old}");
+        assert_eq!(
+            old.replace(&note, &format!("  extension: connected, version {min}\n")),
+            current
+        );
+        assert!(old.contains("Everything works."), "{old}");
+        assert!(!old.contains("Missing:"), "{old}");
+        assert_eq!((old_missing, old_next), (missing, next));
+        // A development build of the extension has no note at all.
+        let (dev, ..) = with("0.0.1");
+        assert!(
+            dev.contains("extension: connected, version 0.0.1\n"),
+            "{dev}"
+        );
     }
 
     #[test]
@@ -946,7 +993,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let mut brave = browser(HostBrowser::Brave);
         brave.registrations = vec![registration(HostBrowser::Brave, exe.to_str())];
-        brave.connected = Some(Some("0.7.0".into()));
+        brave.connected = Some(Some(crate::MIN_EXTENSION.into()));
         let sites = vec![
             (
                 "atlassian".to_owned(),
@@ -968,7 +1015,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let mut chrome = browser(HostBrowser::Chrome);
         chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
-        chrome.connected = Some(Some("0.7.0".into()));
+        chrome.connected = Some(Some(crate::MIN_EXTENSION.into()));
         let sites = vec![("app".to_owned(), Allowed::NotInAllow("app.example".into()))];
         let (text, missing) = report_of(&facts(vec![chrome], sites));
         assert!(text.contains("app: not in `allow`"), "{text}");
@@ -1011,7 +1058,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let mut chrome = browser(HostBrowser::Chrome);
         chrome.registrations = vec![registration(HostBrowser::Chrome, exe.to_str())];
-        chrome.connected = Some(Some("0.7.0".into()));
+        chrome.connected = Some(Some(crate::MIN_EXTENSION.into()));
         let brave = browser(HostBrowser::Brave);
         let mut f = facts(vec![chrome.clone(), brave.clone()], vec![]);
         // No site uses the extension, and no `web` either: nothing is missing.
@@ -1039,7 +1086,7 @@ mod tests {
         // With the host in Brave, and its extension connected, everything works.
         let mut ready = brave;
         ready.registrations = vec![registration(HostBrowser::Brave, exe.to_str())];
-        ready.connected = Some(Some("0.7.0".into()));
+        ready.connected = Some(Some(crate::MIN_EXTENSION.into()));
         f.browsers = vec![chrome, ready];
         let (text, missing) = report_of(&f);
         assert!(missing.is_empty(), "{missing:?}");

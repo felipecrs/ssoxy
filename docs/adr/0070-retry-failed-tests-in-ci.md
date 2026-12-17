@@ -1,6 +1,6 @@
 # ADR 0070: CI runs a failed test again before it fails the job
 
-Status: accepted (2026-12-16).
+Status: accepted (2026-12-16); what the Context says of the fingerprint test is amended below (2026-12-17).
 
 ## Context
 
@@ -56,3 +56,17 @@ nextest's `--list` as a single test.
 - A flaky test no longer fails a job, so nothing in a green job says it flaked except the `FLAKY`
   lines in the log. A test that flakes often is worth a fix, not a retry.
 - The workspace has no doctests, which nextest doesn't run. `cargo test --doc` reports a new one.
+
+## Amendment: why the fingerprint test failed (2026-12-17, [#308](https://github.com/felipecrs/ssoxy/issues/308))
+
+The Context says the fingerprint test fails because a runner image carries another Chrome than the
+quiet client's, "so a retry on the same runner changes nothing". That is true of a newer Chrome's
+hello, which the test now only reports (its JA4 and extension rows must match for the same version
+alone). It is not true of the failures of 2026-12-13 and 2026-12-14, which the count includes. Both
+ran Chrome 158, and the one difference was a `cache-control` header that Chrome puts first on a
+request when it reloads a page (its value was not logged: `max-age=0` is from Chromium's source).
+The first request the test's server saw from Chrome was a reload in the failed run and not in the
+re-run. That varies inside one Chrome, so a retry on the same runner absorbs it. The test now leaves
+`cache-control: max-age=0` out of the comparison, only where Chrome puts it, and
+`.config/nextest.toml` shows the test's output in the summary of a run that passes, so a reload it
+left out is not lost.

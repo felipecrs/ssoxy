@@ -122,10 +122,24 @@ fn drive(front: &Front, opts: &CaptureOptions) -> Result<Captured> {
         find_devtools(front.pid, &window, &known)
     })
     .ok_or_else(|| {
+        // What the browser showed, so that a miss says whether the keys went to another app or
+        // window, opened a window, or docked DevTools whose web area never came (no titles: the
+        // error reaches the AI client).
+        let areas = web_areas(&window);
+        let focused = focused_window(front.pid).is_some_and(|f| f == window);
+        let ahead =
+            front_app().map_or_else(|| "unknown".to_owned(), |(n, p)| format!("{n} (pid {p})"));
         anyhow!(
             "DevTools did not open in {name} within {}s. It may be turned off by policy \
-                 (DeveloperToolsAvailability), which this method needs",
-            opts.timeout
+                 (DeveloperToolsAvailability), which this method needs. Before the keys the \
+                 browser listed {} window(s); now {}. The capture window has the focus: \
+                 {focused}; the app in front is {ahead}. The capture window holds {} web \
+                 area(s), {} of them DevTools",
+            opts.timeout,
+            known.len(),
+            windows_seen(front.pid),
+            areas.len(),
+            areas.iter().filter(|a| is_devtools(a)).count()
         )
     })?;
     // Undocked, the keys go to DevTools' window from here on.
@@ -779,12 +793,18 @@ fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
         .ok()
 }
 
-/// What app `pid` showed of its windows, for the error when it has no focused one: how many it
-/// lists, each one's role, subrole and whether it is minimized, and whether the app is frontmost.
-/// No titles: the error reaches the AI client, and titles would show the user's pages.
+/// The most windows `windows_seen` describes: a browser may list dozens, and each costs the
+/// accessibility calls below.
+const WINDOWS_SHOWN: usize = 8;
+
+/// What app `pid` showed of its windows, for the errors that need to say where the browser stood:
+/// how many it lists, the role, subrole and minimized state of the first few, and whether the app
+/// is frontmost. No titles: the error reaches the AI client, and titles would show the user's pages.
 fn windows_seen(pid: i32) -> String {
-    let windows: Vec<String> = windows_of(pid)
+    let listed = windows_of(pid);
+    let windows: Vec<String> = listed
         .iter()
+        .take(WINDOWS_SHOWN)
         .map(|w| {
             let minimized = copy_attr(w, "AXMinimized")
                 .and_then(|v| v.downcast::<CFBoolean>().ok())
@@ -798,8 +818,13 @@ fn windows_seen(pid: i32) -> String {
         })
         .collect();
     format!(
-        "{} window(s) listed {windows:?}, frontmost: {}",
-        windows.len(),
+        "{} window(s) listed {windows:?}{}, frontmost: {}",
+        listed.len(),
+        if listed.len() > windows.len() {
+            format!(" (the first {} shown)", windows.len())
+        } else {
+            String::new()
+        },
         is_frontmost(pid)
     )
 }

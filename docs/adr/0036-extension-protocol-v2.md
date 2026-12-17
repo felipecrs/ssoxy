@@ -43,7 +43,7 @@ and `ssoxy` to host.
 | Message | From → to | Fields besides `type` |
 |---|---|---|
 | `hello` | extension → host, first | `protocol`, `version`, `browser` (`null` for a browser ssoxy doesn't know) |
-| `ready` | host → extension | `protocol`, `version`, `browser` |
+| `ready` | host → extension | `protocol`, `version`, `browser`, and `update_extension` when the extension is older than ssoxy needs ([ADR 0079](0079-the-binary-tells-the-extension-when-to-update.md)) |
 | `error` | host → extension, instead of `ready` | `protocol`, `version`, `code`, `error` |
 | `cookies`, `read`, `act` | host → extension, and `ssoxy` → host | `id` (to the extension), `url`, `read` or `act` |
 | `cookies`, `read`, `act` | extension → host → `ssoxy`: the answer | `id` (host only), the payload: `cookies`, `page`, or the step's fields |
@@ -65,6 +65,8 @@ change it: an extension that doesn't know a request's `type` answers `unsupporte
 says to update the extension in that browser. That is the feature check ADR 0029 meant, without a
 number to raise for each feature. It matters because an extension update waits days in the stores,
 and equality of the number would stop every user in that time if it changed for each feature.
+What a newer ssoxy uses of an extension without a new request type (a field the old one ignores) is
+told by the extension's version instead: [ADR 0079](0079-the-binary-tells-the-extension-when-to-update.md).
 
 When they differ, the older one updates:
 

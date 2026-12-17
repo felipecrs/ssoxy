@@ -85,10 +85,21 @@ export const NOT_SYNCED = "Removed here, but the sync storage refused the change
  * what else to try (`hint`), and how the user sees the fix (`after`).
  */
 export function connection({ status, code, host, protocol, needs, browser, name }, after) {
+  if (status === "ready" && host?.update) {
+    // ssoxy works with this extension, but uses what only a newer one has. The binary says so, since only it
+    // knows what it uses (docs/adr/0079-the-binary-tells-the-extension-when-to-update.md).
+    return {
+      state: "warn",
+      title: "Update the extension",
+      detail: [`Connected to ssoxy${host.version ? ` v${host.version}` : ""}, which needs extension ${host.update} or later. This one is v${chrome.runtime.getManifest().version}. Update it on the browser's extensions page.`],
+      hint: ["Loaded unpacked? Run ", h("code", {}, `ssoxy setup --browser ${name ?? "<browser>"} --unpacked`), " and reload it there."],
+      after,
+    };
+  }
   if (status === "ready") {
     return {
       state: "ok",
-      title: "Connected",
+      title: host?.version ? `Connected to ssoxy v${host.version}` : "Connected",
       detail: browser
         ? [`ssoxy serves this browser as ${NAMES[browser] ?? browser}. `, h("code", {}, `--browser ${browser}`), " picks it."]
         : ["ssoxy can use this browser."],

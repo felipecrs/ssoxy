@@ -26,7 +26,7 @@ pub mod store;
 mod win;
 
 pub use install::{Changes, HostBrowser, Installed, SetupArgs, UninstallArgs, Uninstalled};
-pub use protocol::{PROTOCOL, code};
+pub use protocol::{MIN_EXTENSION, PROTOCOL, code};
 pub use setup::{BrowserStatus, HostManifest, Setup, WebUse, browsers, setup, uninstall};
 
 use anyhow::{Context, Result, bail};
@@ -424,7 +424,12 @@ pub fn sees(up: &[Connected]) -> String {
                 });
             let version = c.version.as_deref().unwrap_or("of unknown version");
             match c.protocol {
-                Some(PROTOCOL) => format!("{name} (extension {version})"),
+                Some(PROTOCOL) => match protocol::update_to(c.version.as_deref()) {
+                    None => format!("{name} (extension {version})"),
+                    Some(min) => format!(
+                        "{name} (extension {version}, older than the {min} that this ssoxy needs: update it)"
+                    ),
+                },
                 // Its protocol isn't ssoxy's: the extension is older (or newer) than this ssoxy,
                 // or the host that answered was started by an ssoxy older than this one.
                 _ => format!(
@@ -1374,16 +1379,28 @@ mod tests {
             "{none}"
         );
         let two = sees(&[
-            up(Some(HostBrowser::Brave), Some("0.11.0"), Some(PROTOCOL)),
+            up(
+                Some(HostBrowser::Brave),
+                Some(MIN_EXTENSION),
+                Some(PROTOCOL),
+            ),
             up(None, None, None),
         ]);
         let want = format!(
-            "What ssoxy sees: the ssoxy extension is connected in {brave} (extension 0.11.0) and "
+            "What ssoxy sees: the ssoxy extension is connected in {brave} (extension {MIN_EXTENSION}) and "
         ) + &format!(
             "a browser that doesn't say which it is (extension of unknown version, which doesn't speak ssoxy's protocol {PROTOCOL}: update it, or restart the browser if ssoxy was just updated); "
         );
         assert!(two.starts_with(&want), "{two}");
         assert!(two.ends_with('.'), "{two}");
+        // One older than this ssoxy needs says so, and which version to update to.
+        let edge = HostBrowser::Edge.kind().name();
+        let old = sees(&[up(Some(HostBrowser::Edge), Some("0.0.2"), Some(PROTOCOL))]);
+        let want = format!(
+            "What ssoxy sees: the ssoxy extension is connected in {edge} (extension 0.0.2, older \
+             than the {MIN_EXTENSION} that this ssoxy needs: update it); "
+        );
+        assert!(old.starts_with(&want), "{old}");
         assert_eq!(join(&["a".into()]), "a");
         assert_eq!(join(&["a".into(), "b".into()]), "a and b");
         assert_eq!(join(&["a".into(), "b".into(), "c".into()]), "a, b and c");
