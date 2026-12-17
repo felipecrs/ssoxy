@@ -8,6 +8,40 @@ use std::collections::BTreeSet;
 
 /// The longest string of a result.
 const TEXT_MAX: usize = 200;
+/// The most a result may hold, in the bytes of its names and values: what is left past it is not
+/// mapped, `more` says so, and so does a warning. A home of 200 devices listed (the most
+/// `list_devices` keeps) comes to about 35 KiB, and the state of the 20 devices that
+/// `get_device_state` takes, about 15 KiB: this is nearly twice the first. An agent's context is
+/// what it protects: more than this would not fit in it with room left.
+pub const RESULT_BYTES: usize = 64 * 1024;
+
+/// What is left of [`RESULT_BYTES`] for the rest of a result.
+struct Budget {
+    left: usize,
+    cut: bool,
+}
+
+impl Budget {
+    /// Takes `bytes` that no choice is left about: the braces and commas of what is already built.
+    fn spend(&mut self, bytes: usize) {
+        self.left = self.left.saturating_sub(bytes);
+    }
+
+    /// Whether there is room for `bytes`, and takes them. When there is not, nothing more is
+    /// taken: the result stops there.
+    fn take(&mut self, bytes: usize) -> bool {
+        match self.left.checked_sub(bytes) {
+            Some(left) if !self.cut => {
+                self.left = left;
+                true
+            }
+            _ => {
+                self.cut = true;
+                false
+            }
+        }
+    }
+}
 
 /// `answer` as the tool's result: `{"<list>": [...], "<list>_total": n, "more": bool,
 /// "warnings": [...]}`, in the names of ADR 0038. A failure when the answer isn't what the
@@ -36,9 +70,18 @@ pub fn result(tool: &Tool, answer: &Value) -> anyhow::Result<Value> {
     let max = m.max.unwrap_or(RESULT_DEFAULT).min(RESULT_MAX);
     let mut items = Vec::new();
     let mut empty = 0usize;
+    let mut budget = Budget {
+        left: RESULT_BYTES,
+        cut: false,
+    };
     for element in elements.iter().take(max) {
-        let item = object(&m.fields, element, &mut warnings);
+        if budget.cut {
+            break;
+        }
+        let item = object(&m.fields, element, &mut warnings, &mut budget);
         match item.is_empty() {
+            // The budget ran out before the first field: nothing the service changed.
+            true if budget.cut => {}
             true => empty += 1,
             false => items.push(Value::Object(item)),
         }
@@ -50,11 +93,17 @@ pub fn result(tool: &Tool, answer: &Value) -> anyhow::Result<Value> {
             elements.len().min(max)
         ));
     }
+    if budget.cut {
+        warnings.insert(format!(
+            "the result was cut at {} KiB: the rest of the answer was not read",
+            RESULT_BYTES / 1024
+        ));
+    }
     let list = m.list_name();
     let mut out = Map::new();
     out.insert(list.to_owned(), Value::Array(items));
     out.insert(format!("{list}_total"), json!(elements.len()));
-    out.insert("more".into(), json!(elements.len() > max));
+    out.insert("more".into(), json!(elements.len() > max || budget.cut));
     if !warnings.is_empty() {
         out.insert("warnings".into(), json!(warnings));
     }
@@ -66,9 +115,13 @@ fn object(
     fields: &std::collections::BTreeMap<String, Field>,
     element: &Value,
     warnings: &mut BTreeSet<String>,
+    budget: &mut Budget,
 ) -> Map<String, Value> {
     let mut out = Map::new();
     for (name, field) in fields {
+        if budget.cut {
+            break;
+        }
         let got = match field {
             Field::Pointer(p) => match probe(element, p) {
                 Probe::Got(v) => Some(v),
@@ -123,16 +176,38 @@ fn object(
                 if kept.len() > max {
                     warnings.insert(format!("field `{name}` was cut at {max} of {}", kept.len()));
                 }
-                let nested: Vec<Value> = (kept.into_iter().take(max))
-                    .map(|e| object(&n.fields, e, warnings))
-                    .filter(|o| !o.is_empty())
-                    .map(Value::Object)
-                    .collect();
+                let mut nested: Vec<Value> = Vec::new();
+                for e in kept.into_iter().take(max) {
+                    if budget.cut {
+                        break;
+                    }
+                    let o = object(&n.fields, e, warnings, budget);
+                    if !o.is_empty() {
+                        budget.spend(3);
+                        nested.push(Value::Object(o));
+                    }
+                }
                 (!nested.is_empty()).then(|| Value::Array(nested))
             }
         };
         if let Some(v) = got {
-            out.insert(name.clone(), v);
+            // The name and the value as JSON writes them, near enough: quotes, a colon, a comma.
+            let cost = name.len() + 4;
+            match &v {
+                // Built already, within the budget: what is left to pay is its name.
+                Value::Array(_) => {
+                    budget.spend(cost + 2);
+                    out.insert(name.clone(), v);
+                }
+                Value::String(s) if budget.take(cost + s.len()) => {
+                    out.insert(name.clone(), v);
+                }
+                Value::String(_) => {}
+                _ if budget.take(cost + 8) => {
+                    out.insert(name.clone(), v);
+                }
+                _ => {}
+            }
         }
     }
     out

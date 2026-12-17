@@ -162,7 +162,8 @@ Nothing here ran against a real Google Home session: the live check is the owner
   `ssoxy request` with the seeded session against a local server that records the request. The cookie, the
   key header and the body arrive, and ssoxy's own token does not.
 - The load-time checks: a placeholder in a host, a `GET` with a body, a header `Cookie`, a pointer that
-  isn't one, a `fill` that finds nothing in the template, a tool name over 64 characters, `write`.
+  isn't one, a `fill` that finds nothing in the template, a tool name over 52 characters, `write`, a param
+  that goes nowhere, an `each` without `{item}`, a misspelt key inside a field.
 
 The recipe was run by hand through `ssoxy request` on 2026-12-16 ([#339](https://github.com/felipecrs/ssoxy/issues/339)):
 `GetHomeGraph` answered 200 with homes, rooms and devices, and `GetTraits` answered 200 for seven devices.
@@ -203,22 +204,48 @@ as itself or as the message, and warns when it finds neither.
   an agent find out. A maintainer finds out by a live call through `ssoxy web mcp` with their own
   session, which no test of this repository does.
 
+## Limits, and what is read how
+
+Found in the reviews of the first version, and settled after it:
+
+- **Calls and results are bounded.** At most four calls are in flight at once (`CALLS_AT_ONCE`); the
+  others wait their turn, and a call cancelled while it waits gives nothing up. Each call is a process
+  and holds up to 16 MiB of answer, and a `Value` several times that. A result is cut at 64 KiB of
+  names and values (`RESULT_BYTES`), `more` is true and a warning says so. The numbers come from
+  what Google Home needs: 200 devices listed (the most `list_devices` keeps) come to about 35 KiB and the
+  state of 20 devices (the most `get_device_state` takes) with every trait the entry keeps, about
+  15 KiB, so 64 KiB is nearly twice the first, and a test builds both. It is also what an agent's context can
+  take with room left. A body is bounded as well: the template, plus for each `fill` a value of the
+  most characters for each of the most items (`each` copies included), at most 64 KiB, checked when
+  the file loads.
+- **`Field` is read by hand.** As an untagged enum its unknown keys are invisible to the check that
+  warns of them, so a misspelt `only` was dropped and every element came through. A key the format
+  doesn't know inside a field is now an error when the file loads, and so is a field that is none of
+  a pointer, a list of pointers or an object.
+- **The body goes in beside the readers.** The command's output readers start before the body is
+  written, and the body is written concurrently: a command that fills stderr before it reads, or stops
+  without reading (a broken pipe, with its reason on stderr), no longer leaves the call waiting on a
+  pipe nobody empties.
+- **A stop for the user is told by the command's own sentences**, not by a word they share. `request`
+  exits 1 for the allow list's refusal, an expired session and the extension's per-site refusal, so
+  the exit code can't tell them apart. The allow list's refusal contains `is not in `allow` in` (a
+  constant of `ssoxy-core`, `ssoxy allow add` is its fix), an expired session starts with
+  `ssoxy: the session for ` (a constant of `expiry`, sign in), and the rest, the extension's, is
+  told as the user acting in the browser, since its words are the extension's and can't be told from a
+  question the user left unanswered.
+- **The name limit** is 52 for `<entry id>_<tool>`: hosts refuse a tool name over 64, and the one they
+  build is `mcp__<server>__<name>`, 12 characters for a server called `ssoxy`. A server with a longer
+  name takes more of the 52.
+- **A recipe that sends nothing it was asked is refused.** A param that no address, header or `fill`
+  uses, and an `each` with no `{item}`, would make a tool that answers the same whatever it is asked.
+- **A config that can't be read is said**, with its path and nothing of its content, and is not taken
+  for "setting not set".
+- **`list_devices` is cut at 200 devices** (`max`), which `more: true` says; the home graph has no
+  paging, so there is no offset to add, and the tool's description says so. The format has no natural
+  place for one: the whole graph is one answer.
+
 ## Deferred
 
-Found in review and left for later, none of them a way to read what a field does not map: `more: true`
-with no offset param on `list_devices`; no overall budget for the size of nested lists; no progress
-report or limit on concurrent calls (each is a process); the 64-character tool name ignores the
-`mcp__<server>__` prefix some hosts add; 404 and 429 are `http_status` with no more said; a check that
-a fill's `each` holds `{item}` and that every declared param is used; a half-edited config file reads
-as no settings (`Config::load` falls back to the default); helpers that `actions/recipe.rs` and this
-module share are written twice (`body::plain`, `body::fill`, the refused headers).
-
-Found in the second review, also left: the `catalog add` disclosure prints the address with its
-`{name}` placeholders stripped, and no tool title; `stdin` is written before the readers start, so a
-body that fills the pipe before the command reads it waits on a command that waits on it (a body is at
-most 16 KiB of template and a few thousand characters of values); no limit of output or of calls at
-once; `user_must` picks its remedy from the command's words and may pick the wrong one; `Field` is
-untagged, so a misspelt key in an object field (`onyl`) may read as no field and fail open (a trait
-with no `only` is then not filtered): untested; the tests of the answer cap and of a cancelled call are
-weak; and the `fill` place is documented as one that "must hold `null`" where the code only requires
-that it exists.
+Found in review and left for later: no progress report for a long call; a 404 is `http_status` with
+no more said; helpers that `actions/recipe.rs` and this module share are written twice
+(`body::plain`, `body::fill`, the refused headers).

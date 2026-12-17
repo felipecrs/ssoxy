@@ -15,7 +15,7 @@ It is built in, and served once you allow the host.
 
 | Tool | What it gives |
 |------|---------------|
-| `google-home_list_devices` | Each device's `id`, `name`, `type`, `maker` and `model`, from `StructuresService/GetHomeGraph`. |
+| `google-home_list_devices` | Each device's `id`, `name`, `type`, `maker` and `model`, from `StructuresService/GetHomeGraph`. The list stops at 200 devices (`more` says if there were more): the answer has no paging, so there is no way to ask for the rest. |
 | `google-home_get_device_state` | For the ids you pass (at most 20): each device's traits, each with its parameters as key and value, from `HomeControlService/GetTraits`. Only the traits on and off, volume, media state and device status come back: they are the ones the entry was checked against. A device's other traits (a camera's stream address, a network's name) are left out, and the answer says that some were. |
 
 The home graph holds your home's address, the linked users' e-mails and every device's local auth token.

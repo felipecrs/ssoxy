@@ -450,7 +450,7 @@ fn a_recipe_that_could_go_wrong_live_is_refused_when_it_loads() {
         r#"{{"entries": [{{"id": "{long}", "name": "X", "tools": {{"tool_name": {}}}}}]}}"#,
         ok("https://a.test/", "")
     );
-    assert!(format!("{:#}", Sites::parse(&text).unwrap_err()).contains("MCP hosts"));
+    assert!(format!("{:#}", Sites::parse(&text).unwrap_err()).contains("mcp__ssoxy__"));
 }
 
 #[test]
@@ -613,4 +613,271 @@ fn only_the_traits_the_recipe_knows_reach_the_agent() {
         said.contains("left out") && said.contains("`traits`"),
         "{said}"
     );
+}
+
+#[test]
+fn a_misspelt_key_inside_a_nested_field_is_refused_and_not_dropped() {
+    // `only` filters what the agent may see: if a typo left it out, every element would come
+    // through. A field is read by a reader that unknown-key warnings can't see into, so the keys
+    // inside it are checked by the format itself.
+    let with = |extra: Value| {
+        let mut things = json!({"each": "/a", "fields": {"n": "/n"}});
+        things
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"entries": [{"id": "x", "name": "X", "tools": {"t": {
+            "title": "t",
+            "request": {"url": "https://a.test/"},
+            "result": {"fields": {"things": things}}}}}]})
+        .to_string()
+    };
+    let only = json!({"at": "/k", "values": ["a"]});
+    Sites::parse(&with(json!({"only": only}))).expect("the right spelling loads");
+    for (extra, key) in [
+        (json!({"onlyy": only}), "onlyy"),
+        (json!({"max_": 1}), "max_"),
+        (
+            json!({"only": {"at": "/k", "values": ["a"], "valuez": []}}),
+            "valuez",
+        ),
+    ] {
+        let e = format!("{:#}", Sites::parse(&with(extra)).unwrap_err());
+        assert!(e.contains(key), "wanted {key} in {e}");
+    }
+    // A field that is none of the three shapes says what the shapes are.
+    let bad = json!({"entries": [{"id": "x", "name": "X", "tools": {"t": {"title": "t",
+        "request": {"url": "https://a.test/"}, "result": {"fields": {"n": 7}}}}}]});
+    let e = format!("{:#}", Sites::parse(&bad.to_string()).unwrap_err());
+    assert!(e.contains("pointer"), "{e}");
+}
+
+/// A tool in an entry, as a file: `tool` is the tool's JSON.
+fn entry(tool: &Value) -> String {
+    json!({"entries": [{"id": "x", "name": "X",
+        "settings": {"key": {"title": "k", "about": "a"}},
+        "tools": {"t": tool}}]})
+    .to_string()
+}
+
+#[test]
+fn a_name_that_will_not_fit_behind_the_hosts_prefix_is_refused() {
+    let named = |id_len: usize| {
+        let id = "i".repeat(id_len);
+        let tool = json!({"title": "t", "request": {"url": "https://a.test/"},
+            "result": {"fields": {"n": "/n"}}});
+        json!({"entries": [{"id": id, "name": "X", "tools": {"t": tool}}]}).to_string()
+    };
+    // `mcp__ssoxy__` is 12 characters, and a host refuses a name over 64: 52 for `<id>_<tool>`.
+    assert_eq!(ssoxy_webtools::api::recipe::NAME_MAX, 52);
+    assert!(Sites::parse(&named(50)).is_ok(), "`<50>_t` is 52 long");
+    let e = format!("{:#}", Sites::parse(&named(51)).unwrap_err());
+    assert!(e.contains("mcp__ssoxy__"), "{e}");
+}
+
+#[test]
+fn a_recipe_that_would_send_nothing_it_was_asked_is_refused_when_it_loads() {
+    let refused = |tool: Value, why: &str| {
+        let e = format!("{:#}", Sites::parse(&entry(&tool)).unwrap_err());
+        assert!(e.contains(why), "wanted {why:?} in {e}");
+    };
+    let base = |request: Value, params: Value| {
+        json!({"title": "t", "params": params, "request": request,
+            "result": {"fields": {"n": "/n"}}})
+    };
+    // A param that no address, header or fill names.
+    refused(
+        base(
+            json!({"url": "https://a.test/"}),
+            json!({"q": {"title": "q"}}),
+        ),
+        "`params.q` goes nowhere",
+    );
+    // An `each` with no `{item}`: the same element, whatever the list holds.
+    refused(
+        base(
+            json!({"url": "https://a.test/", "json": [[]],
+                "fill": [{"at": "/0", "param": "ids", "each": ["x"]}]}),
+            json!({"ids": {"title": "i", "type": "list"}}),
+        ),
+        "no `\"{item}\"`",
+    );
+    // A body that can grow past what a body may be, from a big `each` times many items.
+    let big = "x".repeat(2000);
+    refused(
+        base(
+            json!({"url": "https://a.test/", "json": [[]],
+                "fill": [{"at": "/0", "param": "ids", "each": [{"a": "{item}", "b": big}]}]}),
+            json!({"ids": {"title": "i", "type": "list"}}),
+        ),
+        "can grow to",
+    );
+    // What is used loads: an address, a header, a fill.
+    for ok in [
+        base(
+            json!({"url": "https://a.test/{q}"}),
+            json!({"q": {"title": "q"}}),
+        ),
+        base(
+            json!({"url": "https://a.test/", "headers": {"X-Q": "{q}"}}),
+            json!({"q": {"title": "q"}}),
+        ),
+        base(
+            json!({"url": "https://a.test/", "json": [null], "fill": [{"at": "/0", "param": "q"}]}),
+            json!({"q": {"title": "q"}}),
+        ),
+    ] {
+        Sites::parse(&entry(&ok)).expect("a param that is used loads");
+    }
+}
+
+#[test]
+fn the_google_home_tools_fit_the_result_budget_with_room() {
+    // The most `list_devices` keeps: 200 devices, as a real home names them (a UUID for an id).
+    let sites = home();
+    let site = sites.iter().next().unwrap();
+    let uuid = |n: usize| format!("{n:08x}-1111-4222-8333-444455556666");
+    let devices: Vec<Value> = (0..200)
+        .map(|n| {
+            let mut d = vec![Value::Null; 17];
+            d[0] = json!([uuid(n)]);
+            d[3] = json!(format!("Living room lamp number {n}"));
+            d[5] = json!("action.devices.types.LIGHT");
+            d[16] = json!(["Philips", "Hue white and color ambiance"]);
+            Value::Array(d)
+        })
+        .collect();
+    let list = json!([null, [null, null, null, null, null, null, devices]]);
+    let got = map::result(&site.tools["list_devices"], &list).unwrap();
+    assert!(got.get("warnings").is_none(), "{got}");
+    assert_eq!(got["more"], false);
+    assert_eq!(got["devices"].as_array().unwrap().len(), 200);
+    let size = got.to_string().len();
+    // A third of the budget to spare, at least, over what the biggest home needs.
+    assert!(size <= map::RESULT_BYTES * 2 / 3, "{size} bytes");
+    // The state of the most devices a call takes, with every trait the entry keeps.
+    let traits = |n: usize| {
+        json!([
+            [
+                "home.platform.traits.OnOff",
+                [["on", [null, null, null, true]]],
+                null
+            ],
+            [
+                "home.platform.traits.Volume",
+                [
+                    ["level", [null, 0.35]],
+                    ["muted", [null, null, null, false]]
+                ],
+                null
+            ],
+            [
+                "home.platform.traits.MediaState",
+                [
+                    ["playback", [null, null, "PLAYING"]],
+                    ["position", [null, n]]
+                ],
+                null
+            ],
+            [
+                "home.platform.traits.DeviceStatus",
+                [["online", [null, null, null, true]]],
+                null
+            ]
+        ])
+    };
+    let state: Vec<Value> = (0..20).map(|n| json!([[uuid(n)], traits(n)])).collect();
+    let got = map::result(&site.tools["get_device_state"], &json!([state])).unwrap();
+    assert!(got.get("warnings").is_none(), "{got}");
+    let size = got.to_string().len();
+    assert!(size <= map::RESULT_BYTES / 2, "{size} bytes");
+}
+
+#[test]
+fn a_result_past_the_budget_is_cut_and_says_so() {
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"each": "/items", "max": 200, "fields": {
+            "a": "/a", "list": {"each": "/l", "fields": {"v": "/v"}}}}
+    }))
+    .unwrap();
+    let long = "x".repeat(200);
+    let items: Vec<Value> = (0..200)
+        .map(|_| json!({"a": long, "l": (0..50).map(|_| json!({"v": long})).collect::<Vec<_>>()}))
+        .collect();
+    let got = map::result(&tool, &json!({"items": items})).unwrap();
+    let size = got.to_string().len();
+    assert!(size <= map::RESULT_BYTES + 1024, "{size} bytes");
+    assert_eq!(got["more"], true, "{got}");
+    assert_eq!(got["items_total"], 200);
+    assert!(
+        got["warnings"].to_string().contains("cut at 64 KiB"),
+        "{got}"
+    );
+    // A cut is no change of the service's answer.
+    assert!(
+        !got["warnings"].to_string().contains("none of the mapped"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_pointer_reads_the_escapes_of_rfc_6901() {
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"fields": {"slash": "/a~1b", "tilde": "/m~0n", "both": "/~01"}}
+    }))
+    .unwrap();
+    let a = json!({"a/b": "one", "m~n": 2, "~1": true});
+    let got = map::result(&tool, &a).unwrap();
+    assert_eq!(
+        got["items"][0],
+        json!({"slash": "one", "tilde": 2, "both": true})
+    );
+}
+
+#[test]
+fn an_only_that_meets_a_value_that_is_not_a_string_leaves_that_element_out() {
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"fields": {"things": {"each": "/things",
+            "only": {"at": "/k", "values": ["1", "a"]},
+            "fields": {"n": "/n"}}}}
+    }))
+    .unwrap();
+    let a = json!({"things": [
+        {"k": "a", "n": "kept"},
+        {"k": 1, "n": "a number is not the string 1"},
+        {"k": ["a"], "n": "a list is not a"},
+        {"k": null, "n": "null"},
+        {"n": "no key"}
+    ]});
+    let got = map::result(&tool, &a).unwrap();
+    assert_eq!(got["items"][0]["things"], json!([{"n": "kept"}]));
+    assert!(got["warnings"].to_string().contains("left out"), "{got}");
+}
+
+#[test]
+fn what_a_person_sees_before_adding_a_file_names_the_address_the_choices_and_the_setting() {
+    let text = json!({"entries": [{"id": "x", "name": "X",
+        "settings": {"key": {"title": "k", "about": "a"}},
+        "tools": {"get": {
+            "title": "Get a thing", "about": "Say which one.",
+            "params": {"op": {"title": "o"}, "ids": {"title": "i", "type": "list"}},
+            "request": {"url": "https://api.example.test/v1/{op}",
+                "headers": {"X-Key": "{key}"}, "json": [[]], "sapisid_origin": "https://example.test",
+                "fill": [{"at": "/0", "param": "ids", "each": ["{item}"]}]},
+            "result": {"fields": {"n": "/n"}}}}}]})
+    .to_string();
+    let sites = Sites::parse(&text).unwrap();
+    let site = sites.iter().next().unwrap();
+    let said = site.tools["get"].disclosure(&site.id, "get", &site.settings);
+    for part in [
+        "x_get: POST https://api.example.test/v1/{op}, signed as https://example.test",
+        "the agent chooses: ids (body), op (address)",
+        "sends your setting key to api.example.test",
+        "tells the agent: Get a thing Say which one.",
+    ] {
+        assert!(said.contains(part), "wanted {part:?} in\n{said}");
+    }
 }
