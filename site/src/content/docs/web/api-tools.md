@@ -45,6 +45,12 @@ flowchart LR
 The tools are named `<entry id>_<tool>`, so two services never clash. Reads need no confirmation.
 `access: write` is not supported yet: a file that asks for it is refused when it loads.
 
+`access: read` is the word of whoever wrote the file: ssoxy can't tell from a request whether it
+changes anything (every call of a Google `$rpc` API is a `POST`). So only an entry that ships with
+ssoxy tells your MCP host that its tools only read. A tool from a file you added is listed with no
+such hint, and your host treats it like any tool that may change things, and may ask before a call.
+`ssoxy web catalog add` lists each tool's method, host and path before it saves the file; read them.
+
 ## Write one
 
 It is one `.jsonc` file in the `catalog` folder, installed with `ssoxy web catalog add` like any
@@ -90,6 +96,7 @@ It is one `.jsonc` file in the `catalog` folder, installed with `ssoxy web catal
 | `request.sapisid_origin` | Sign the request as the Google web app at that origin ([ADR 0060](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0060-sign-requests-as-a-google-web-app.md)). |
 | `result.each` | A pointer to the answer's array: one item per element. Leave it out and the whole answer is one item. |
 | `result.fields` | The name of each field of an item and where its value is, relative to the element: a pointer, a list of pointers (the first that has a value), or `{"each": pointer, "fields": {…}}` for a list inside the item. A value is a string, a number or a boolean: a pointer that lands on an object or a list gives nothing, and the answer says so. |
+| `only` (in a field's list) | Keeps only the elements whose value at the pointer `at` is one of `values`, and leaves the others out. The answer says that some were. A list of what the recipe knows keeps a field it never saw (a camera's stream address, a network's name) from reaching the agent. |
 | `result.list`, `result.max` | The name of the list in the answer (default `items`) and how many it keeps (100 by default, 200 at most). |
 
 A tool answers `{"devices": [...], "devices_total": 7, "more": false, "warnings": []}`
@@ -104,11 +111,13 @@ does not pass for an empty account.
 - `ssoxy web catalog add file.jsonc` checks the file before it saves it: a placeholder in a host, a
   `GET` with a body, a `fill` that finds nothing in `json`, a pointer that isn't one and a name over 64
   characters all fail then, with the reason.
-- To check the mapping offline, as the built-in entries do, record an answer, replace the values in it
-  with invented ones, and test `ssoxy_webtools::api::map::result` against it:
-  `crates/webtools/tests/fixtures/api/<entry id>-<tool>.json`, and the tool's `test.fields` must be in
-  each item.
-- To check it live, allow the host, set the settings, and call the tool from your MCP host.
+- A built-in entry comes with an answer recorded with invented values
+  (`crates/webtools/tests/fixtures/api/<entry id>-<tool>.json`), and this repository's tests read it with
+  the entry's mapping and fail unless every mapped field is in some item. That is how a change to a
+  built-in entry is checked; an entry of your own has no such file.
+- To check yours, allow the host, set the settings, and call the tool from your MCP host: a pointer
+  that finds nothing, or an answer whose layout is not the one the file expects, comes back as
+  `warnings`, not as an empty answer.
 
 The failures are the ones of [the error list](/web/errors/): `invalid_input` (a param, or a missing
 setting), `site_not_allowed`, `needs_user` (the session expired; sign in), `http_status` (the service

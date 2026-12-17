@@ -39,13 +39,19 @@ entry. Each tool is:
   may not be in the scheme or the host, so a value can't send the session elsewhere. The body is a
   template that `fill` completes: `{"at": "/0", "param": "ids"}` puts a param at a JSON Pointer
   (RFC 6901), and `{"at": "/0", "param": "ids", "each": ["{item}"]}` appends one element per item of
-  a list param. That is what a positional body needs; nothing else did.
+  a list param. That is what a positional body needs; nothing else did. Fills are made in order, and
+  the load checks them the same way, on a sample value of each param's kind: a place that an earlier
+  fill took away (`/0` made a string, then `/0/0`) refuses the file. At a call the same code runs and
+  fails as `invalid_input` instead of panicking: a recipe is data, and the release build aborts on a
+  panic, which would take every tool of the server down.
 - `result`: `each` (a pointer to the answer's array, or none for one item) and `fields`. A field is
   a pointer, a list of pointers (the first with a value), or `{"each", "fields"}` for a list inside
-  the item. **Only mapped fields come back.** A pointer that lands on an object or a list gives
+  the item, which may carry `only` (a pointer and the values to keep): the elements it does not name are
+  left out, counted in a warning, never read. **Only mapped fields come back.** A pointer that lands on an object or a list gives
   nothing and a warning, so a pointer that is a place too high can't carry a token with it. Strings
   are made one plain line and cut at 200 characters, as text read from a page is (ADR 0019).
-- `access`: `read` (the default). `write` is refused when the file loads; see "Deferred".
+- `access`: `read` (the default). `write` is refused when the file loads; see "Deferred". `read` is
+  the file author's word: see "Unofficial, said where it is read".
 
 The answer is `{ "<list>": [...], "<list>_total", "more", "warnings" }` (ADR 0038). A pointer to a list
 the answer lacks gives an empty list **and a warning**, and items that have none of the mapped fields
@@ -68,11 +74,21 @@ with (`--method`, `--browser`, `--ask`, `--notify`; not `capture`, which `reques
 the session, the `allow` list, the extension's allow, the expired-session handling and the signature
 are the ones `request` has, tested as it is, and the cookies stay in its proxy. The body goes in by
 standard input, not as an argument, because it holds the agent's values. What the child prints is read
-here and goes no further than the mapping. Its failures are mapped to the codes of ADR 0038:
-`invalid_input` for a param or a missing setting, `site_not_allowed` (checked here first, from the
-file as it is now), `needs_user` with `sign_in` when `request` says the session expired,
-`http_status` for a status of 400 or more, `other` for the rest. A failure's message never holds the
-answer, a setting's value or a query string: the child's own words are scrubbed of both.
+here and goes no further than the mapping. It stops reading at 16 MiB and kills the command, which
+may be blocked on a full pipe, so a huge answer ends the call at once with that error. Its failures are
+mapped to the codes of ADR 0038: `invalid_input` for a param or a missing setting, `site_not_allowed`
+(checked here first, from the file as it is now), `needs_user` with `sign_in` when `request` says the
+session expired, `http_status` for a status of 400 or more, `other` for the rest. A failure's message
+never holds the answer, a setting's value or a query string. When `request` stops for the user (exit
+1) the message is ssoxy's own, with the host: the command's words only pick one of three, because a
+site can imitate the answer that makes it stop (ADR 0060), and what it printed would be the site's
+text in the agent's error. For the other failures the command's own line is shown, with the settings
+and query strings taken out of it.
+
+Because a call reuses `request`, a setting that goes in a header is in the arguments of that child
+(`-H`) and in its `SSOXY_REQUEST_SPEC` variable, as it would be for a person who ran `request`
+themselves: another process of the same user can read it for as long as the call takes. The body is not
+(it goes by standard input). `Prepared`, which holds the values, has no `Debug`.
 
 **Settings.** ADR 0060 says ssoxy ships no API key. An entry declares `settings` (a name, a title and
 `about`: where to find it) and the user sets each once in the config file, `web.settings.<entry id>.<name>`.
@@ -90,9 +106,30 @@ API with the user's session and can change without notice, and links the entry's
 Home MCP is the official route for Google Home. An entry is retired when its official route opens
 to everybody.
 
+**`read` is a claim, so the host is told only what ssoxy knows.** MCP's `readOnlyHint` and
+`destructiveHint` are what a host uses to skip a confirmation. For a Google `$rpc` API every call is a
+`POST`, so the method can't tell a read from a write, and `access: read` is only what the author wrote.
+Telling a host that a tool from a user's file only reads would be that author's word, passed on as
+ssoxy's, and would defeat the confirmation of ADR 0019. So the hints are set (read only, not
+destructive, idempotent) for an entry that ships with ssoxy and was reviewed, and left out for one that
+comes from a user's file: the MCP default is the cautious one (it may change things). A user's file in
+place of a built-in entry is a user's file. `ssoxy web catalog add` prints each tool's method, host and
+path (and the origin it signs as) before the file is saved, and says that `read` is the author's word.
+
 **Logs.** `ssoxy web mcp` writes its usual `tool` line (the tool's name, the MCP client, the outcome and
 the time). Nothing of the params, the URL, the settings or the answer is logged (ADR 0044): a test
 checks the log against an invented key, id and token.
+
+## Google Home's traits are an allowlist
+
+`GetTraits` answers every trait of a device, and a trait's parameters are mapped generically (key and
+value). A device can have traits that carry a camera's stream address, a network's name or a signed
+address, and mapping all of them would hand those to the agent. The entry keeps only the traits whose
+values it was written against and has recorded answers for: on and off, volume, media state and device
+status (`only` on the `traits` list). A trait it does not know is left out and the answer says that some
+were, with no name or value. A device that is more than the recipe knows shows less, not more. The names
+are the community's (`home.platform.traits.*`); if the real answer names them otherwise, the state
+comes back empty with that warning, and the entry needs the names fixed: it fails closed.
 
 ## Deferred: `access: write`
 
@@ -147,10 +184,20 @@ as itself or as the message, and warns when it finds neither.
   catalog check` does not run API tools: it is for searches, it loads pages, and a tool reads the user's
   account, so running one is the user's call through `ssoxy web mcp`. What a recipe's author checks offline
   is the mapping, against an answer recorded with invented values, as a test of this repository does for
-  every built-in entry (a tool's `test.fields` must be in each item of its recorded answer). The catalog
+  every built-in entry (every mapped field must be in some item of its recorded answer). The catalog
   page lists the built-in ones.
 - Each call starts a process. It is not for a loop of hundreds of calls; each tool returns a list in one.
 - The `request` machinery stays the one place a session is used. A fix to it fixes the tools.
 - These entries break when the service changes its layout. The warnings of an answer are how a user and
   an agent find out. A maintainer finds out by a live call through `ssoxy web mcp` with their own
   session, which no test of this repository does.
+
+## Deferred
+
+Found in review and left for later, none of them a way to read what a field does not map: `more: true`
+with no offset param on `list_devices`; no overall budget for the size of nested lists; no progress
+report or limit on concurrent calls (each is a process); the 64-character tool name ignores the
+`mcp__<server>__` prefix some hosts add; 404 and 429 are `http_status` with no more said; a check that
+a fill's `each` holds `{item}` and that every declared param is used; a half-edited config file reads
+as no settings (`Config::load` falls back to the default); helpers that `actions/recipe.rs` and this
+module share are written twice.
