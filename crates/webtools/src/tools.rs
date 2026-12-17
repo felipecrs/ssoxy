@@ -6882,8 +6882,8 @@ pub(crate) mod tests {
             pages: [(url, fixture("booking.html", url))].into(),
             ..Fake::default()
         };
-        // It loads only in the user's own browser.
-        let w = web_with(Via::User, fake);
+        // ssoxy's own browser loads it (ADR 0081).
+        let w = web_with(Via::Own, fake);
         // As an agent has it from a stay's result: its id, its domain or its address.
         for site in ["booking", "booking.com", "https://www.booking.com/"] {
             let got = w.search_site(site, "Hotel Exemplo", 1).await.unwrap();
@@ -7790,22 +7790,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn ssoxys_own_browser_leaves_out_sites_that_need_the_users_browser() {
-        let w = web(vec![("www.bing.com", fixture("bing.html", "about:blank"))]);
+    async fn ssoxys_own_browser_searches_with_the_first_default_engine() {
+        // No search engine needs the user's browser (ADR 0081): the first answers, none is left out.
+        let w = web(vec![(
+            "www.google.com",
+            fixture("google-search.html", "https://www.google.com/search?q=x"),
+        )]);
         let s = w.search("rust html to markdown", None, 1).await.unwrap();
-        assert_eq!(s.engine, "bing");
-        let why = "ssoxy's config has its own browser load pages.";
-        let own = Code::ExtensionRequired;
-        assert_eq!(
-            left_out(&s.skipped),
-            [("google", own, why), ("duckduckgo", own, why)]
-        );
-        let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
-        assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        // Named, it fails without loading.
-        assert!(w.search("x", Some("google"), 1).await.is_err());
-        // Bing and four stores, never Google.
-        assert_eq!(loads(&w).len(), 5);
+        assert_eq!(s.engine, "google");
+        assert!(s.skipped.is_empty());
+        assert_eq!(loads(&w), [("www.google.com".to_owned(), Via::Own)]);
     }
 
     #[tokio::test]

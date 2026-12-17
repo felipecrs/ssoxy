@@ -3,7 +3,7 @@
 //! last time one was seen. `ssoxy web catalog check` runs the same case against the real site.
 use ssoxy_webtools::case::Verdict;
 use ssoxy_webtools::page::Page;
-use ssoxy_webtools::sites::Sites;
+use ssoxy_webtools::sites::{Kind, Sites};
 
 /// Each built-in site's saved results page, by id: a site can't join the catalog without one. The
 /// query a page was saved for needn't be its case's: a store marks results `related` only when
@@ -73,4 +73,13 @@ fn each_saved_page_meets_its_sites_case() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// ADR 0081: Google's first response is a page of scripts with nothing in it that asks for them,
+/// so the quiet fetch's empty read would be the answer (`ok`, no results) unless its entry says its
+/// pages need rendering.
+#[test]
+fn google_is_rendered_at_once() {
+    let sites = Sites::built_in().unwrap();
+    assert!(sites.get(Kind::Search, "google").unwrap().render);
 }

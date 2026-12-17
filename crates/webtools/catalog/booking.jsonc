@@ -8,10 +8,6 @@
       "kind": "site",
       "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url"] },
       // Booking.com has no OpenSearch link, so `search_site` can't find its search on its own.
-      // It answers an automated browser with an AWS WAF challenge (HTTP 202, no results; measured
-      // 2026-12-09 with a headless browser), and hides prices from one it spots: the user's
-      // browser, through the extension, gets the page. Its session loads the page too.
-      "browser": "user",
       // The search box's own address: a place or a property's name. Without dates it lists
       // properties, not prices: `search_stays` prices a trip.
       "url": "https://www.booking.com/searchresults.pt-br.html?ss={query}",
