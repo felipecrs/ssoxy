@@ -191,11 +191,12 @@ pub struct StayArgs {
     pub sort: Sort,
     /// The most places from each site, of its first results page: those with a price first.
     #[serde(default = "per_site")]
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = STAYS_PER_SITE_MAX))]
     pub per_source: usize,
     /// How many places, from the first, to open on their own page for their address and every
     /// provider's offer, which checks the price: one more page load each. 0 for none.
     #[serde(default = "offers")]
+    #[schemars(range(max = OFFERS_OPEN_MAX))]
     pub offers: usize,
     /// `true` to price each result after the best cashback or points program pays back at
     /// the provider of each of `offers`' offers, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
@@ -292,6 +293,10 @@ pub const OFFERS: usize = 3;
 fn offers() -> usize {
     OFFERS
 }
+/// The most places `search_stays` takes from each site: a results page lists fewer.
+pub const STAYS_PER_SITE_MAX: usize = 50;
+/// The most places it opens for their offers, each a page load in the user's browser.
+pub const OFFERS_OPEN_MAX: usize = 20;
 /// The adults a trip is for when the agent names none: the most common default.
 pub const ADULTS: u8 = 2;
 

@@ -59,6 +59,10 @@ const DRAIN: Duration = Duration::from_secs(1);
 const CLOSE: Duration = Duration::from_secs(1);
 /// Longest wait between attempts to reopen a stream.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Shortest wait before a stream is reopened, whatever its `retry:` says: a server that sends
+/// `retry: 0` and closes the stream again would otherwise be asked in a tight loop. Half the
+/// 1 second used when the server names none.
+const MIN_RETRY: Duration = Duration::from_millis(500);
 /// How many attempts in a row to resume a response stream that broke off may fail before the
 /// request does.
 const RESUMES: u32 = 3;
@@ -774,7 +778,7 @@ impl Bridge {
         retry: Option<u64>,
         session: Option<&str>,
     ) -> Result<Response, String> {
-        let mut wait = Duration::from_millis(retry.unwrap_or(1000));
+        let mut wait = retry_wait(retry.unwrap_or(1000));
         for _ in 0..RESUMES {
             tokio::time::sleep(wait).await;
             // JSON too, so ssoxy's proxy takes a login page in place of the stream for an expired
@@ -856,7 +860,7 @@ impl Bridge {
                             }
                         }
                         last = sse.id.or(last);
-                        wait = sse.retry.map_or(wait, Duration::from_millis);
+                        wait = sse.retry.map_or(wait, retry_wait);
                     }
                     Ok(resp)
                         if matches!(
@@ -1007,6 +1011,11 @@ fn short_wait(resp: &Response) -> Option<Duration> {
         .ok()
         .map(Duration::from_secs)?;
     (resp.status() == StatusCode::UNAUTHORIZED && after <= REREAD_AFTER).then_some(after)
+}
+
+/// How long to wait before reopening a stream when the server's `retry:` says `ms` milliseconds.
+fn retry_wait(ms: u64) -> Duration {
+    Duration::from_millis(ms).max(MIN_RETRY)
 }
 
 /// The arguments a tool's input schema mirrors into headers, as (path, header name), or why its
@@ -2183,6 +2192,16 @@ mod tests {
             assert_eq!(sse.id.as_deref(), Some("7"), "chunks of {size}");
             assert_eq!(sse.retry, Some(250));
         }
+    }
+
+    #[test]
+    fn a_retry_of_zero_still_waits() {
+        let mut sse = Sse::default();
+        sse.feed(b"retry: 0\ndata: x\n\n");
+        assert_eq!(sse.retry, Some(0));
+        assert_eq!(retry_wait(0), MIN_RETRY);
+        assert_eq!(retry_wait(100), MIN_RETRY);
+        assert_eq!(retry_wait(2500), Duration::from_millis(2500));
     }
 
     #[test]

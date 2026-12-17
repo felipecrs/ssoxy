@@ -43,6 +43,12 @@ pub fn http_client() -> reqwest::ClientBuilder {
     builder
 }
 
+/// [`http_client`] that follows no redirect, for an endpoint that answers where it is: a redirect
+/// (to `http`, or to an address on this machine's network) is the caller's to see, not to follow.
+pub fn http_client_no_redirect() -> reqwest::ClientBuilder {
+    http_client().redirect(reqwest::redirect::Policy::none())
+}
+
 /// One request to fulfill upstream. Headers are already sanitized by core (hop-by-hop, `Host`, the
 /// client's `Origin`/`Cookie`/`Authorization` removed; the target `Origin`/`Referer` and the XHR
 /// header set). `path_and_query` is appended to the target origin.

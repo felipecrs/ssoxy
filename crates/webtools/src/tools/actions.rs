@@ -14,6 +14,7 @@ use crate::actions::{Acted, CancellationToken, Job};
 use crate::browser::{Gone, Load, Peek, Scope, Via};
 use crate::failure::{Code, Failure, Reason};
 use crate::page::Page;
+use crate::quiet::MAX_BODY;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -612,18 +613,7 @@ impl<B: Acts> Web<B> {
         let url = list::url(list, params)?;
         match list {
             List::Json(j) => {
-                let body = ssoxy_core::upstream::http_client()
-                    .build()?
-                    .get(url.clone())
-                    .header("accept", "application/json")
-                    .send()
-                    .await
-                    .and_then(|r| r.error_for_status())
-                    .with_context(|| format!("reading {url}"))?
-                    .text()
-                    .await?;
-                let body: serde_json::Value =
-                    serde_json::from_str(&body).with_context(|| format!("{url} is not JSON"))?;
+                let body = get_json(&url, crate::quiet::TOTAL).await?;
                 Ok(list::from_json(j, &body, crate::actions::Timestamp::now()))
             }
             List::Page(p) => {
@@ -827,6 +817,37 @@ pub async fn ask_in_dialog(plan: &Plan) -> Option<bool> {
     .await
     .ok()??;
     Some(asked == ssoxy_core::ask::Answer::Yes)
+}
+
+/// The JSON of a public endpoint, read without the user's session. It answers where it is, so a
+/// redirect fails the read, and the whole read has `total` and the quiet client's body cap, so
+/// an endpoint that stalls or never ends can't hold up the call.
+async fn get_json(url: &url::Url, total: std::time::Duration) -> Result<serde_json::Value> {
+    let mut r = ssoxy_core::upstream::http_client_no_redirect()
+        .timeout(total)
+        .build()?
+        .get(url.clone())
+        .header("accept", "application/json")
+        .send()
+        .await
+        .with_context(|| format!("reading {url}"))?;
+    ensure!(
+        r.status().is_success(),
+        "{url} answered HTTP {}",
+        r.status()
+    );
+    let too_big = || anyhow::anyhow!("{url} is larger than ssoxy reads");
+    if r.content_length().is_some_and(|n| n > MAX_BODY as u64) {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = r.chunk().await.with_context(|| format!("reading {url}"))? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err(too_big());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).with_context(|| format!("{url} is not JSON"))
 }
 
 #[cfg(test)]
@@ -2278,6 +2299,77 @@ pub(crate) mod tests {
         assert_eq!(plan.hosts, ["www.meliuz.com.br"]);
         assert!(plan.user_browser);
         assert!(plan.source.is_none(), "built in");
+    }
+
+    /// A server that answers each request with what `reply` says for its path, as raw bytes, and
+    /// for `/stall`, headers and then nothing for good. Its port.
+    async fn serve_raw(reply: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let reply = Arc::new(reply);
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    let n = tcp.read(&mut buf).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = text.split(' ').nth(1).unwrap_or("/");
+                    let _ = tcp.write_all(&reply(path)).await;
+                    if path == "/stall" {
+                        std::future::pending::<()>().await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn answer(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let head = format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n");
+        [head.as_bytes(), body].concat()
+    }
+
+    /// A public endpoint's list is read as it is: a redirect isn't followed (it could lead to an
+    /// `http` page or an address on this network), a stall ends at the deadline and a body that is
+    /// too big ends the read.
+    #[tokio::test]
+    async fn a_json_list_is_read_within_a_deadline_a_cap_and_no_redirect() {
+        use std::time::{Duration, Instant};
+        let big = vec![b'['; crate::quiet::MAX_BODY + 1];
+        let port = serve_raw(move |path| match path {
+            "/ok" => answer(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                b"{\"a\": [1]}",
+            ),
+            "/go" => answer("302 Found", "Location: /ok\r\n", b""),
+            "/stall" => answer("200 OK", "Content-Length: 10\r\n", b""),
+            "/declared" => answer("200 OK", &format!("Content-Length: {}\r\n", big.len()), b""),
+            "/endless" => answer("200 OK", "", &big),
+            _ => answer("404 Not Found", "", b""),
+        })
+        .await;
+        let at = |p: &str| Url::parse(&format!("http://127.0.0.1:{port}{p}")).unwrap();
+        let read = async |p: &str| get_json(&at(p), Duration::from_secs(5)).await;
+        assert_eq!(read("/ok").await.unwrap(), serde_json::json!({"a": [1]}));
+        let e = format!("{:#}", read("/go").await.unwrap_err());
+        assert!(e.contains("HTTP 302"), "{e}");
+        let e = format!("{:#}", read("/missing").await.unwrap_err());
+        assert!(e.contains("HTTP 404"), "{e}");
+        for p in ["/declared", "/endless"] {
+            let e = format!("{:#}", read(p).await.unwrap_err());
+            assert!(e.contains("larger than"), "{p}: {e}");
+        }
+        let started = Instant::now();
+        let e = get_json(&at("/stall"), Duration::from_millis(300)).await;
+        assert!(e.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

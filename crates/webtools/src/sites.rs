@@ -1873,7 +1873,16 @@ impl Site {
         if let Some(p) = &self.paging
             && page > 1
         {
-            let at = p.first + (page - 1) * p.step;
+            let at = (page - 1)
+                .checked_mul(p.step)
+                .and_then(|n| n.checked_add(p.first))
+                .ok_or_else(|| {
+                    crate::failure::Failure::new(
+                        crate::failure::Code::InvalidInput,
+                        format!("`page` {page} is more than this site's results can number"),
+                    )
+                    .agent("Call again with a smaller `page`.")
+                })?;
             url.query_pairs_mut().append_pair(&p.param, &at.to_string());
         }
         Ok(url)
@@ -3779,6 +3788,11 @@ mod tests {
         );
         assert_eq!(slug("Pão de Açúcar", true), "pao-de-acucar");
         assert_eq!(slug("Straße 中", true), "stra%C3%9Fe-%E4%B8%AD");
+        // A `page` too big to number is the agent's input to fix, not a wrap or a panic.
+        let e = s.url("a", u32::MAX).unwrap_err();
+        let f = e.downcast_ref::<crate::failure::Failure>().unwrap();
+        assert_eq!(f.code, crate::failure::Code::InvalidInput);
+        assert!(s.url("a", 100_000).is_ok());
     }
 
     #[test]
