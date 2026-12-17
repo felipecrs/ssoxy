@@ -215,7 +215,7 @@ pub struct Web {
 }
 
 /// One entry of `web.extensions`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFolder {
     /// As the file writes it, for messages: a `~/` stays.
     pub written: String,
