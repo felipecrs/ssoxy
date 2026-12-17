@@ -214,7 +214,10 @@ Found in the reviews of the first version, and settled after it:
   and holds up to 16 MiB of answer, and a `Value` several times that. A result is cut at 64 KiB
   (`RESULT_BYTES`): each item is written as JSON, and the first that would take the items past the
   cap, and every one after it, is left out, so `more` is true, a warning says so, and no item is half
-  of one. The numbers come from what Google Home needs: 200 devices listed (the most `list_devices`
+  of one. The cap is on the array as written, to the byte. If the first item alone is over it the call
+  fails and says so, which is a recipe that maps too much, and not a short list. An item is built
+  whole before it is measured, so a recipe is refused when an item could hold over 8192 values (every
+  list at its most): Google Home's largest is 5051, and what is built over the cap is one item. The numbers come from what Google Home needs: 200 devices listed (the most `list_devices`
   keeps) come to about 35 KiB and the state of 20 devices (the most `get_device_state` takes) with every
   trait the entry keeps, about 15 KiB, so 64 KiB is nearly twice the first, and a test builds both. It
   is also what an agent's context can take with room left. A body is bounded as well: the template, plus for each `fill` a value of the
@@ -230,20 +233,29 @@ Found in the reviews of the first version, and settled after it:
   pipe nobody empties.
 - **A stop for the user is told by the line the command begins it with**, not by a word in it.
   `request` exits 1 for the allow list's refusal, an expired session and the extension's per-site
-  refusal, so the exit code can't tell them apart. Each is a line `exit_as` prints as `ssoxy: <text>`,
-  and the text is made by `Failure::report`, so the markers are constants that the writer and the
-  reader share: an expired session starts with `ssoxy: the session for ` (`expiry::EXPIRED_PREFIX`,
-  sign in, read first), the allow list's with `ssoxy: <host> is not in `allow` in`
-  (`allow::NOT_IN_ALLOW`, whose fix is `ssoxy allow add`) and the extension's with `ssoxy: the user
-  hasn't allowed the site in the ssoxy extension` (`failure::EXTENSION_REFUSED`, a click in the
-  browser). The last two are `site_not_allowed`, as everywhere else in ssoxy. A word in the middle of
-  a line, which a site may have put there, picks nothing; what is left is `needs_user` with the
-  reason `sign_in` (`consent` is a site's cookie banner, which this isn't).
+  refusal, so the exit code can't tell them apart. The markers are constants that the code that
+  prints a stop and the code that reads it share: an expired session is a line that starts with
+  `ssoxy: the session for ` (`expiry::EXPIRED_PREFIX`, which the proxy's messages are written with;
+  sign in, read first); the allow list's refusal is `<host> is not in `allow` in <file>`
+  (`allow::NOT_IN_ALLOW`, whose fix is `ssoxy allow add`) and the extension's is `the user hasn't
+  allowed the site in the ssoxy extension` (`failure::EXTENSION_REFUSED`, a click in the browser),
+  both made by `Failure::report`. `exit_as` prints that as `ssoxy: <text>`, and a call that waited for
+  the user puts what it waited for in front: an attended call on a desktop waits 5 minutes for the
+  click, and then says `ssoxy: the user didn't allow a.test in the extension within 5 minutes: the
+  user hasn't allowed the site in the ssoxy extension. ...`. So a marker counts when it begins a
+  `: `-separated part of a line that begins with `ssoxy: `, and a test builds both forms with the
+  real producers. The last two are `site_not_allowed`, as everywhere else in ssoxy. A word in the
+  middle of a part, which a site may have put there, picks nothing; what is left is `needs_user`
+  with the reason `sign_in` (`consent` is a site's cookie banner, which this isn't), and its remedy
+  names the extension too.
 - **What the person who adds a file reads is safe to read.** `catalog add` shows the address as
   written, the params with their titles, the settings sent with the words the agent is told if one
-  is missing, the tool's title and description, the entry's name and the official route. An address
+  is missing (the titles and descriptions: the fields of the result reach the agent as names, and
+  the static headers and body not at all), the tool's title and description, the entry's name and
+  the official route. An address
   (`url`), a header value, `sapisid_origin` and `official.url` are refused when the file loads if they
-  hold a control or invisible character: `Url::parse` drops a tab or a line break and escapes the
+  are over 2048 characters (a line of 250 KiB would scroll the others off the screen), as are more than
+  32 params, or if they hold a control or invisible character (a line or paragraph separator included): `Url::parse` drops a tab or a line break and escapes the
   other controls without a word, so the check on the parsed address would not see them. Whatever the
   disclosure prints from the file is also written with those characters spelt out, so a file that got
   past loading still can't erase or forge a line of what the person decides on.

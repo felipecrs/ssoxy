@@ -40,6 +40,12 @@ pub const NAME_MAX: usize = 64 - HOST_PREFIX.len();
 const RESERVED: [&str; 3] = ["item", "url", "site"];
 /// The most values an `only` lists.
 pub const ONLY_MAX: usize = 50;
+/// The most params a tool has: the person adding the file reads them on one line.
+const PARAMS_MAX: usize = 32;
+/// The most values one item of a result can hold, counting every element of its lists at the most
+/// they hold. An item is built whole before it is measured, and this bounds the one that goes
+/// over the cap. Google Home's `get_device_state` is the largest: 5051 (50 traits of 50 parameters).
+const LEAVES_MAX: usize = 8192;
 /// The most bytes of a request body template.
 const BODY_MAX: usize = 16 * 1024;
 /// The most bytes of a body once its `fill`s are made, at their largest: the template, a value of
@@ -303,9 +309,17 @@ pub fn placeholders(text: &str) -> Vec<&str> {
     out
 }
 
-/// `text` holds no control or invisible character: a terminal would act on it or hide it, and
-/// what a file writes in an address is shown to the person who adds it.
+/// The longest address, header value or origin: what a person adding the file reads in one line,
+/// where a value of 250 KiB would scroll the lines before it off the screen.
+const ADDRESS_MAX: usize = 2048;
+
+/// `text` holds no control or invisible character and is not long: a terminal would act on it or
+/// hide it, and what a file writes in an address is shown to the person who adds it.
 fn plain(what: &str, text: &str) -> Result<()> {
+    ensure!(
+        text.chars().count() <= ADDRESS_MAX,
+        "{what} is over {ADDRESS_MAX} characters"
+    );
     ensure!(
         !text.chars().any(hidden),
         "{what} holds a control or invisible character (a line break, an escape, a bidirectional \
@@ -365,6 +379,10 @@ impl Tool {
             "`access: write` is not supported: a tool that changes the account would need the \
              user's confirmation of ADR 0019, which API tools don't have yet (ADR 0076)"
         );
+        ensure!(
+            self.params.len() <= PARAMS_MAX,
+            "a tool has at most {PARAMS_MAX} params"
+        );
         for (p, param) in &self.params {
             ensure!(
                 is_name(p) && !RESERVED.contains(&p.as_str()),
@@ -412,7 +430,8 @@ impl Tool {
     /// What a person adding the file needs to see of this tool before they do, as lines: the
     /// request as written (the address with its `{name}`s, so what is the agent's choice shows),
     /// what the agent chooses and where it goes, which of the person's settings go to which host,
-    /// and every word the agent is told about the tool and its entry. What a file wrote is shown
+    /// and the titles and descriptions the agent is told about the tool, its params, its entry and
+    /// its settings (not the fields of the result, which it sees as names). What a file wrote is shown
     /// with its control and invisible characters escaped: the person decides on this text, and a
     /// file must not be able to erase or forge a line of it.
     pub fn disclosure(&self, site: &Site, name: &str) -> String {
@@ -452,7 +471,7 @@ impl Tool {
             let said: Vec<String> = (sent.iter())
                 .map(|n| match site.settings.get(n) {
                     Some(s) => format!(
-                        "{n} (unset, the agent is told: \"{}: {}\")",
+                        "{n} (if it is unset, the agent is told: \"{}: {}\")",
                         shown(&s.title),
                         shown(&s.about)
                     ),
@@ -681,13 +700,33 @@ impl Mapping {
                 "`result.each` {each:?} is no JSON Pointer"
             );
         }
-        check_fields(&self.fields, 0)
+        check_fields(&self.fields, 0)?;
+        let leaves = leaves(&self.fields);
+        ensure!(
+            leaves <= LEAVES_MAX,
+            "an item can hold {leaves} values at the most its lists allow, over the {LEAVES_MAX} an \
+             item may: lower a `max`, or take fields out"
+        );
+        Ok(())
     }
 
     /// The name of the list in the answer.
     pub fn list_name(&self) -> &str {
         self.list.as_deref().unwrap_or("items")
     }
+}
+
+/// The most values an item made of `fields` can hold.
+fn leaves(fields: &BTreeMap<String, Field>) -> usize {
+    fields
+        .values()
+        .map(|f| match f {
+            Field::Each(n) => {
+                (n.max.unwrap_or(NESTED_MAX).min(NESTED_MAX)).saturating_mul(leaves(&n.fields))
+            }
+            _ => 1,
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// Checks the names and pointers of `fields`, and of the lists in them, three deep at most.

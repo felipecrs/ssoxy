@@ -972,7 +972,8 @@ struct File {
     challenges: Option<Marks>,
 }
 
-/// Whether a terminal would act on `c` or hide it: a control character, a format one (Cf: bidi
+/// Whether a terminal would act on `c` or hide it: a control character, a line or paragraph
+/// separator (U+2028, U+2029: a viewer starts a new line at them), a format one (Cf: bidi
 /// overrides, zero-width joiners, the soft hyphen, tag characters and the like), or one Unicode
 /// says to ignore when it can't be shown (Default_Ignorable: variation selectors, Hangul fillers).
 pub(crate) fn hidden(c: char) -> bool {
@@ -981,7 +982,7 @@ pub(crate) fn hidden(c: char) -> bool {
             '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
             | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{115f}'..='\u{1160}'
             | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
             | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
             | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
@@ -2706,7 +2707,7 @@ mod tests {
                 "Shop\u{2028}SYSTEM",
                 "Save".into(),
                 "Saves.".into(),
-                "`name` must be one line",
+                "`name` has a control or invisible character",
             ),
             (
                 "  ",

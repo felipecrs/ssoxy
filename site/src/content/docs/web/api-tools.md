@@ -55,10 +55,10 @@ ssoxy tells your MCP host that its tools only read. A tool from a file you added
 such hint, and your host treats it like any tool that may change things, and may ask before a call.
 `ssoxy web catalog add` lists each tool before it saves the file: its method and address as the file
 writes it (a `{name}` in it is the agent's choice or one of your settings), what the agent chooses and
-where it goes, which of your settings it sends to which host, and every word the agent is told about it
-and its entry (titles, descriptions, the official route). What a file wrote is shown with its control and
-invisible characters spelt out, and an address, a header value or an official address that holds one is
-refused when the file loads. Read them.
+where it goes, which of your settings it sends to which host, and the titles and descriptions the agent is
+told about the tool, its params, its entry and its settings, with the official route. What a file wrote is
+shown with its control and invisible characters spelt out, and an address, a header value or an official
+address that holds one, or is over 2048 characters, is refused when the file loads. Read them.
 
 At most four calls run at once, and a result is cut between items at 64 KiB (`more` and a warning say so), so an
 agent can't ask for a stream of them or for the whole answer of a big account.
@@ -122,7 +122,7 @@ does not pass for an empty account.
 
 - `ssoxy web catalog add file.jsonc` checks the file before it saves it: a placeholder in a host, a
   `GET` with a body, a `fill` that finds nothing in `json` or an `each` with no `{item}`, a param that no
-  address, header or `fill` uses, a misspelt key in a field, a pointer that isn't one and a name over 52
+  address, header or `fill` uses, a misspelt key in a field, a pointer that isn't one, an item that could hold over 8192 values and a name over 52
   characters (a host adds `mcp__<server>__` and refuses a name over 64) all fail then, with the reason.
 - A built-in entry comes with an answer recorded with invented values
   (`crates/webtools/tests/fixtures/api/<entry id>-<tool>.json`), and this repository's tests read it with

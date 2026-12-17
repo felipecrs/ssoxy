@@ -237,30 +237,34 @@ fn reply(printed: Vec<u8>) -> Result<Reply> {
 /// The failure when `request` stopped for the user (exit 1, which is also the allow list's refusal
 /// and the extension's). The message is ssoxy's, with the host, never the command's words: a site
 /// can imitate the answer that makes it stop (ADR 0060), and what it printed would be the site's
-/// text in the agent's error. The words only pick which message, by the line each stop begins with
-/// (as `Failure::report` and `request` print them), so that a word in the middle of a line, which a
-/// site may have put there, picks nothing. An expired session is told first. Nothing else is
-/// known, so that stays the user acting in their browser.
+/// text in the agent's error. The words only pick which message, by where each stop begins (as
+/// `Failure::report` and `request` print them): a line `ssoxy: <context>: <context>: <the stop>`,
+/// where a call that waited for the user adds its context first (`the user didn't allow a.test in
+/// the extension within 5 minutes: ...`). A word in the middle of a part, which a site may have
+/// put there, picks nothing. An expired session is told first. Nothing else is known, so that
+/// stays the user acting in their browser.
 fn user_must(words: &str, host: &str) -> Failure {
     let lines = || words.lines().map(str::trim_start);
-    let ours = |l: &str| l.strip_prefix("ssoxy: ").unwrap_or_default().to_owned();
+    let parts = || {
+        (lines())
+            .filter_map(|l| l.strip_prefix("ssoxy: "))
+            .flat_map(|l| l.split(": "))
+    };
     let f = if lines().any(|l| l.starts_with(ssoxy_core::expiry::EXPIRED_PREFIX)) {
         Failure::needs_user(
             crate::failure::Reason::SignIn,
             format!("the user's session on {host} expired or was never there"),
         )
-    } else if lines().any(|l| {
-        // `ssoxy: <host> is not in `allow` in <file>, ...`
-        let said = ours(l);
-        (said.split_once(' '))
-            .is_some_and(|(_, rest)| rest.starts_with(ssoxy_core::allow::NOT_IN_ALLOW))
+    } else if parts().any(|p| {
+        // `<host> is not in `allow` in <file>, ...`
+        (p.split_once(' ')).is_some_and(|(_, r)| r.starts_with(ssoxy_core::allow::NOT_IN_ALLOW))
     }) {
         Failure::new(
             Code::SiteNotAllowed,
             format!("{host} is not in the user's allow list"),
         )
         .user(format!("allow it with `ssoxy allow add {host}`"))
-    } else if lines().any(|l| ours(l).starts_with(crate::failure::EXTENSION_REFUSED)) {
+    } else if parts().any(|p| p.starts_with(crate::failure::EXTENSION_REFUSED)) {
         Failure::new(
             Code::SiteNotAllowed,
             format!("the user hasn't allowed {host} in the ssoxy extension"),
@@ -274,7 +278,8 @@ fn user_must(words: &str, host: &str) -> Failure {
             format!("ssoxy needs the user to act in their browser for {host}"),
         )
         .user(format!(
-            "in your browser: sign in to {host} or answer what it asks, then ask again"
+            "in your browser: sign in to {host}, allow it in the ssoxy extension, or answer what it \
+             asks, then ask again"
         ))
     };
     let mut f = f.host(host.to_owned());
@@ -440,6 +445,31 @@ mod tests {
         assert!(
             said.contains("extension") && !said.contains("ssoxy allow add"),
             "{said}"
+        );
+        // The same refusals after a call that waited for the user (attended, on a desktop): the
+        // error carries what it waited for as context, which `Failure::report` puts in front.
+        let waited = stderr_of(
+            anyhow::Error::from(ssoxy_extension::NotAllowed(real.into()))
+                .context("the user didn't allow a.test in the extension within 5 minutes"),
+        );
+        assert!(!waited.starts_with(&format!("ssoxy: {}", crate::failure::EXTENSION_REFUSED)));
+        let f = user_must(&waited, "a.test");
+        assert_eq!(f.code, Code::SiteNotAllowed, "{waited}");
+        assert!(f.user.as_deref().unwrap().contains("Allow a.test"));
+        let listed = stderr_of(
+            anyhow::Error::from(ssoxy_core::allow::NotAllowed {
+                host: "a.test".into(),
+                file: "C:/c.jsonc".into(),
+            })
+            .context("reading the session"),
+        );
+        let f = user_must(&listed, "a.test");
+        assert!(
+            f.user
+                .as_deref()
+                .unwrap()
+                .contains("ssoxy allow add a.test"),
+            "{listed}"
         );
         // An expired session: the line `request` prints, as the proxy words it.
         let expired =
