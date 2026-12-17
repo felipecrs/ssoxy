@@ -1,7 +1,7 @@
 # Packaging
 
-Templates for installing ssoxy from a package manager. The install page lists only the ways that
-work today, so each section below ends with what to add there once its channel is live.
+Templates and notes for installing ssoxy from a package manager. The install page lists only the ways
+that work today, so each section below ends with what to add there once its channel is live.
 
 ## Homebrew
 
@@ -65,12 +65,8 @@ winget-pkgs' validation runs `ssoxy.exe` with no argument after the install, and
 and exits with code 2, so the first pull request got `Validation-Executable-Error`. The
 [validation guide](https://github.com/microsoft/winget-pkgs/blob/master/doc/ValidationFailureGuide.md)
 says to comment the argument to use, so that an administrator adds it as installation metadata. The
-merged [kjanat.actionlint 1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) went that way:
-its manifest has the block below, the validator ignored `InvocationParameter` and still ran the
-program with no argument, and an administrator validated it by hand. The same happened here: the
-block was added to the pull request on 2026-12-14, and after the next validation the label came
-back. So the block doesn't make the validator pass. It is what an administrator accepts, so keep it
-in every version, and ask in the pull request for a manual validation with `--version`:
+manifest of 0.12.3 has this block, added on 2026-12-14, and the label came back after the next
+validation:
 
 ```yaml
 InstallationMetadata:
@@ -81,6 +77,11 @@ InstallationMetadata:
       DisplayName: ssoxy
 ```
 
+A moderator removed the same label by hand from both kjanat.actionlint pull requests that hit it
+([1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) and
+[1.17.1](https://github.com/microsoft/winget-pkgs/pull/478458)), so expect to ask in the pull request
+for a manual validation with `ssoxy.exe --version`.
+
 The zip also holds `Inter-LICENSE.txt`, the notice of the overlay's font (SIL Open Font License). The
 Homebrew formula installs it into the keg; whether winget keeps it next to `ssoxy.exe` was not
 checked.
@@ -90,11 +91,11 @@ previous manifest from winget-pkgs and fills in the new URLs and hashes:
 [`wingetcreate update`](https://github.com/microsoft/winget-create#readme),
 [`komac update`](https://github.com/russellbanks/Komac#readme), or the
 [`winget-releaser`](https://github.com/vedantmgoyal9/winget-releaser#readme) action in the release
-workflow. All three need a classic token with `public_repo` for the pull request (a deploy key on the
-fork can push a branch but not open one). The action's default `installers-regex` matches `.exe`,
-`.msi`, `.msix` and `.appx`, not ssoxy's `.zip` assets, so set it (for example `windows-msvc\.zip$`).
-After a version, check that the manifest it sent still has the block above. Then add this to the
-install page:
+workflow. All three need a classic token with `public_repo` for the pull request (the action also
+asks for `workflow`), and a deploy key on the fork can push a branch but not open one. The action's
+default `installers-regex` matches `.exe`, `.msi`, `.msix` and `.appx`, not ssoxy's `.zip` assets, so
+set it (for example `windows-msvc\.zip$`). Check that the manifest a version sends still has the block
+above. Then add this to the install page:
 
 ````md
 ## With winget
