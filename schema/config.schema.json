@@ -110,6 +110,7 @@
             "chrome",
             "edge",
             "brave",
+            "brave-origin",
             "chromium",
             "vivaldi",
             "firefox",
@@ -258,6 +259,7 @@
             "chrome",
             "edge",
             "brave",
+            "brave-origin",
             "chromium",
             "vivaldi",
             "firefox",
@@ -296,11 +298,12 @@
           ]
         },
         "render": {
-          "description": "The browser ssoxy starts, without a window, to load the pages of `ssoxy web`, with your session copied in: `{\"method\": \"cookies\", \"browser\": \"chrome\", \"render\": \"brave\"}` reads Chrome's cookie store and loads the pages in Brave. Under `cookies` and `capture`, not set, it is the `browser` when that is Chromium-based, and else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Under `extension`, not set, your own browser loads the pages and keeps the session; set, ssoxy asks the extension for the session of each site you allowed there and loads the pages in this browser. Set it where a policy of your organization stops ssoxy from starting the browser your session is in (`chrome://policy`).",
+          "description": "The browser ssoxy starts, without a window, to load the pages of `ssoxy web`, with your session copied in: `{\"method\": \"cookies\", \"browser\": \"chrome\", \"render\": \"brave\"}` reads Chrome's cookie store and loads the pages in Brave. Under `cookies` and `capture`, not set, it is the `browser` when that is Chromium-based, and else the first of Chrome, Edge, Brave, Brave Origin, Chromium and Vivaldi that is installed. Under `extension`, not set, your own browser loads the pages and keeps the session; set, ssoxy asks the extension for the session of each site you allowed there and loads the pages in this browser. Set it where a policy of your organization stops ssoxy from starting the browser your session is in (`chrome://policy`).",
           "enum": [
             "chrome",
             "edge",
             "brave",
+            "brave-origin",
             "chromium",
             "vivaldi",
             null
@@ -359,6 +362,7 @@
         "chrome",
         "edge",
         "brave",
+        "brave-origin",
         "chromium",
         "vivaldi",
         "firefox",

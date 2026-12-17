@@ -35,9 +35,9 @@ dirs = "7.0.0"
 libc = "0.2.191"
 
 # The extension's named pipe: an ACL naming only the current user, the owner check, and the
-# registry key the browser reads.
+# registry key the browser reads; the browser that started the host (src/win.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [features]
 # `SSOXY_ENDPOINT` points the host and its clients at an endpoint of a test's own. Off in release

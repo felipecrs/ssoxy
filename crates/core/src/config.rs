@@ -11,6 +11,8 @@ pub enum BrowserKind {
     Chrome,
     Edge,
     Brave,
+    /// The standalone Brave Origin, which installs beside Brave (ADR 0083).
+    BraveOrigin,
     Chromium,
     Vivaldi,
 }
@@ -22,6 +24,7 @@ impl BrowserKind {
             Self::Chrome => "Chrome",
             Self::Edge => "Edge",
             Self::Brave => "Brave",
+            Self::BraveOrigin => "Brave Origin",
             Self::Chromium => "Chromium",
             Self::Vivaldi => "Vivaldi",
         }
@@ -33,6 +36,7 @@ impl BrowserKind {
             Self::Chrome => "chrome",
             Self::Edge => "edge",
             Self::Brave => "brave",
+            Self::BraveOrigin => "brave-origin",
             Self::Chromium => "chromium",
             Self::Vivaldi => "vivaldi",
         }

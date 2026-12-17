@@ -88,7 +88,7 @@ Chrome's policy no longer stops the call, and the answer's `via.browser` says `b
   `{"web": {"method": "extension", "browser": "chrome", "render": "brave"}}`, or from a browser
   `cookies` can read, such as Firefox (`"browser": "firefox"`).
 - `render` takes the Chromium-based names `--browser` takes: `chrome`, `edge`, `brave`,
-  `chromium` and `vivaldi`. Not set, it is the browser the session is in when that is
+  `brave-origin`, `chromium` and `vivaldi`. Not set, it is the browser the session is in when that is
   Chromium-based, else the first of them that is installed. `browser` not set is the first
   installed too, whatever `render` says.
 - Under `extension`, `render` makes ssoxy start a browser of its own instead of your browser
@@ -158,7 +158,7 @@ extension asks for.
   built in, which block ads and trackers with no extension at all (`"render": "brave"`); how well
   they hold up in ssoxy's own browser is not measured.
 - ssoxy's own extension is loaded with the same DevTools command in Chrome, Edge, Brave and
-  Chromium by the weekly browser job. `web.extensions` itself has been run in Chrome only, and not
+  Chromium by the weekly browser job, and in Brave Origin (headless, on a throwaway profile) by hand. `web.extensions` itself has been run in Chrome only, and not
   in Vivaldi. A browser that doesn't take an extension this way gets a warning.
 - ssoxy's own browser has no window, so an extension runs with its defaults: there is no popup or
   settings page to open.

@@ -116,6 +116,13 @@ pub fn place(browser: BrowserKind) -> Option<&'static str> {
             "com.brave.Browser",
             "/etc/brave/policies/managed",
         ),
+        // The same key and folder as Brave: brave-core cuts the product name off the policy key,
+        // and has no Origin case for the folder. Only the macOS domain is the app's bundle ID.
+        BraveOrigin => (
+            r"SOFTWARE\Policies\BraveSoftware\Brave",
+            "com.brave.Browser.origin",
+            "/etc/brave/policies/managed",
+        ),
         Chromium => (
             r"SOFTWARE\Policies\Chromium",
             "org.chromium.Chromium",

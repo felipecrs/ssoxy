@@ -15,13 +15,14 @@ use rookie_cookies::report::{
     ExtractionIssue, ExtractionReport, ProfileExtraction, ProfileIdentity,
 };
 use ssoxy_core::{
-    config::Browser,
+    config::{Browser, BrowserKind},
     cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies},
 };
 use std::{fs, io, path::Path};
 use url::{Host, Url};
 
 mod firefox;
+mod origin;
 
 /// Which browser and profile to read. The `cookies` subcommand parses this directly; `run` builds
 /// it from its own flags.
@@ -123,6 +124,9 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     };
     if src.browser == Browser::Firefox {
         return firefox::load_for(target, &host, src.profile.as_deref());
+    }
+    if src.browser == Browser::Chromium(BrowserKind::BraveOrigin) {
+        return origin::load_for(target, &host, src.profile.as_deref());
     }
     let hints = domain_hints(&host);
     let browser = src.browser.id();
@@ -596,7 +600,12 @@ mod tests {
             })
         };
         assert!(source(Browser::Firefox).reads_silently());
-        for kind in [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Brave] {
+        for kind in [
+            BrowserKind::Chrome,
+            BrowserKind::Edge,
+            BrowserKind::Brave,
+            BrowserKind::BraveOrigin,
+        ] {
             let browser = Browser::Chromium(kind);
             assert!(!source(browser).reads_silently(), "{browser:?}");
         }
@@ -618,7 +627,12 @@ mod tests {
             (firefox.renews_within, firefox.polls_every),
             (Duration::from_secs(20), Duration::from_secs(3))
         );
-        for kind in [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Brave] {
+        for kind in [
+            BrowserKind::Chrome,
+            BrowserKind::Edge,
+            BrowserKind::Brave,
+            BrowserKind::BraveOrigin,
+        ] {
             let chromium = sign_in(Browser::Chromium(kind));
             assert_eq!(
                 (chromium.renews_within, chromium.polls_every),

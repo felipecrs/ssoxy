@@ -38,7 +38,7 @@ says so in `warnings`. A selector that matches nothing, or only an element with 
 Always in a browser that ssoxy starts, without a window, on a throwaway profile: the browser you
 use gives no picture without the `debugger` permission, which the extension never asks for
 ([ADR 0069](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0069-screenshot.md)). It takes a
-Chromium-based browser installed (Chrome, Edge, Brave, Chromium or Vivaldi).
+Chromium-based browser installed (Chrome, Edge, Brave, Brave Origin, Chromium or Vivaldi).
 
 - With `cookies` or `capture`, or `extension` with [`render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another),
   nothing changes: the page loads in the browser `fetch` would use, the same checks apply, and your

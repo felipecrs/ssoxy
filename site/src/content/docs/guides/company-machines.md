@@ -55,8 +55,10 @@ matter from where IT puts them
 | Where | `HKLM` and `HKCU\SOFTWARE\Policies\<vendor>`, from Group Policy or Intune | `/Library/Managed Preferences/<bundle ID>.plist` for the device and `/Library/Managed Preferences/<user>/<bundle ID>.plist` for one user, from the MDM's configuration profiles | `/etc/opt/chrome/policies/managed`, `/etc/opt/edge/policies/managed`, `/etc/brave/policies/managed` and `/etc/chromium/policies/managed`. The Chromium snap reads `/etc/chromium-browser/policies/managed` and `/var/snap/chromium/current/policies/managed` instead, and Flatpak browsers only [an extension point](#snap-and-flatpak-browsers) |
 | When both set a policy | The machine's wins | The user's wins: Chrome takes the value macOS gives it ([source](https://chromium.googlesource.com/chromium/src/+/main/components/policy/core/common/policy_loader_mac.mm)), which is the user's (checked on macOS 26) | The file whose name sorts last wins ([source](https://chromium.googlesource.com/chromium/src/+/main/components/policy/core/common/config_dir_policy_loader.cc)) |
 
-The bundle IDs are `com.google.Chrome`, `com.microsoft.Edge`, `com.brave.Browser` and
-`org.chromium.Chromium`. CI checks this on Linux and macOS: it sets the policies below as IT would,
+The bundle IDs are `com.google.Chrome`, `com.microsoft.Edge`, `com.brave.Browser`,
+`com.brave.Browser.origin` (the standalone Brave Origin) and `org.chromium.Chromium`. Brave Origin
+reads Brave's policy key and folder on Windows and Linux (`HKLM\SOFTWARE\Policies\BraveSoftware\Brave`,
+`/etc/brave/policies/managed`), so a policy for Brave applies to both there. CI checks this on Linux and macOS: it sets the policies below as IT would,
 machine-wide and on macOS for one user too, then checks that ssoxy names each one and that Chrome
 does what ssoxy says.
 
@@ -190,12 +192,14 @@ It writes the host manifest here:
 | Edge | `C:\Program Files\ssoxy\edge\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts` | `/Library/Microsoft/Edge/NativeMessagingHosts` | `/etc/opt/edge/native-messaging-hosts` |
 | Chromium | `C:\Program Files\ssoxy\chromium\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Chromium\NativeMessagingHosts` | `/Library/Application Support/Chromium/NativeMessagingHosts` | `/etc/chromium/native-messaging-hosts`, which the Chromium snap reads too |
 | Brave | `C:\Program Files\ssoxy\brave\NativeMessagingHosts`, and the same Chromium key | Chrome's: `/Library/Google/Chrome/NativeMessagingHosts` | Chrome's: `/etc/opt/chrome/native-messaging-hosts` |
+| Brave Origin | `C:\Program Files\ssoxy\brave-origin\NativeMessagingHosts`, and the same Chromium key | Chrome's | Chrome's |
 
-Brave reads Chrome's machine-wide folder on macOS and Linux because brave-core overrides Chromium's
-`DIR_NATIVE_MESSAGING` there
-([`PreSandboxStartup`](https://github.com/brave/brave-core/blob/18ab535/app/brave_main_delegate.cc#L142-L164)),
-so `--system` for Brave and for Chrome write the same file. On Windows it keeps Chromium's key
-(checked with Brave 158).
+Brave and Brave Origin read Chrome's machine-wide folder on macOS and Linux because brave-core
+overrides Chromium's `DIR_NATIVE_MESSAGING` there
+([`PreSandboxStartup`](https://github.com/brave/brave-core/blob/v1.101.66/app/brave_main_delegate.cc#L142-L164),
+with no case for Origin), so `--system` for Brave, Brave Origin and Chrome write the same file. On
+Windows they keep Chromium's key (checked with Brave 158; Brave Origin 159 also finds a host that
+is only under Chrome's key, and has no key of its own).
 
 Install ssoxy itself somewhere every user can read and no user can write, such as
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it

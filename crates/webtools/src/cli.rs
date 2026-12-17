@@ -1939,7 +1939,7 @@ fn first_installed() -> Result<BrowserKind> {
         .copied()
         .find(|&b| ssoxy_core::browser::installed(b).is_some())
         .context(
-            "no Chromium-based browser (Chrome, Edge, Brave, Chromium, Vivaldi) is installed in \
+            "no Chromium-based browser (Chrome, Edge, Brave, Brave Origin, Chromium, Vivaldi) is installed in \
              a standard location: install one, or pass --browser or --render and set \
              SSOXY_BROWSER_PATH",
         )

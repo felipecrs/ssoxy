@@ -389,7 +389,7 @@ fn exe_names(kind: BrowserKind) -> &'static [&'static str] {
     match kind {
         BrowserKind::Chrome => &["chrome"],
         BrowserKind::Edge => &["msedge"],
-        BrowserKind::Brave => &["brave"],
+        BrowserKind::Brave | BrowserKind::BraveOrigin => &["brave"],
         BrowserKind::Chromium => &["chromium", "chromium-browser", "chrome"],
         BrowserKind::Vivaldi => &["vivaldi-bin"],
     }
@@ -401,6 +401,8 @@ fn app_name(kind: BrowserKind) -> &'static str {
         BrowserKind::Chrome => "Google Chrome",
         BrowserKind::Edge => "Microsoft Edge",
         BrowserKind::Brave => "Brave",
+        // Its `IDS_PRODUCT_NAME`, where Brave's is "Brave" (brave-core app/brave_origin_strings.grd).
+        BrowserKind::BraveOrigin => "Brave Origin",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",
     }

@@ -521,12 +521,15 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
             let _ = writeln!(
                 out,
                 "No browser has the ssoxy native messaging host: `ssoxy setup --browser chrome` \
-                 registers it and adds the extension (or edge, brave, chromium). To read a \
+                 registers it and adds the extension (or edge, brave, brave-origin, chromium). To read a \
                  browser's cookie store instead, pass `--method cookies --browser <name>`; \
                  Firefox works only that way.\n"
             );
         }
-        let which = web_browser.map_or("<chrome|edge|brave|chromium>", HostBrowser::name);
+        let which = web_browser.map_or(
+            "<chrome|edge|brave|brave-origin|chromium>",
+            HostBrowser::name,
+        );
         missing.push(format!(
             "register the host: `ssoxy setup --browser {which}`"
         ));
