@@ -3,6 +3,7 @@
 //! param could change) fails when the catalog loads, or in `ssoxy web catalog add`.
 use super::body::{self, Given};
 use crate::actions::recipe::line;
+use crate::sites::{Site, hidden, shown};
 use anyhow::{Result, bail, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -28,16 +29,28 @@ pub const RESULT_DEFAULT: usize = 100;
 pub const RESULT_MAX: usize = 200;
 /// The most items of a list inside an item, whatever its `max` says.
 pub const NESTED_MAX: usize = 50;
-/// The longest an MCP tool's name is (what hosts accept).
-pub const NAME_MAX: usize = 64;
+/// The prefix an MCP host puts before a tool's name, for a server called `ssoxy`: `mcp__ssoxy__`.
+const HOST_PREFIX: &str = "mcp__ssoxy__";
+/// The longest `<entry id>_<tool>` is: hosts refuse a name over 64 characters, and the one they
+/// build is `mcp__<server>__<name>`. A server with a longer name than `ssoxy` takes more of it.
+pub const NAME_MAX: usize = 64 - HOST_PREFIX.len();
 /// Names a param can't have: `item` is the list item in a `fill`'s `each`, and `url` and `site` are
 /// the arguments of any tool that `ssoxy web mcp` writes into its log (the host of a `url`, the id
 /// of a `site`: ADR 0044), which a param of the same name would put there.
 const RESERVED: [&str; 3] = ["item", "url", "site"];
 /// The most values an `only` lists.
 pub const ONLY_MAX: usize = 50;
+/// The most params a tool has: the person adding the file reads them on one line.
+const PARAMS_MAX: usize = 32;
+/// The most values one item of a result can hold, counting every element of its lists at the most
+/// they hold. An item is built whole before it is measured, and this bounds the one that goes
+/// over the cap. Google Home's `get_device_state` is the largest: 5051 (50 traits of 50 parameters).
+const LEAVES_MAX: usize = 8192;
 /// The most bytes of a request body template.
 const BODY_MAX: usize = 16 * 1024;
+/// The most bytes of a body once its `fill`s are made, at their largest: the template, a value of
+/// the most characters for each place, and a copy of `each` for each item of the most items.
+const FILLED_MAX: usize = 64 * 1024;
 /// Headers a recipe can't set: the session is the credential, and `ssoxy request` refuses them.
 const REFUSED: [&str; 5] = [
     "authorization",
@@ -176,8 +189,9 @@ pub struct Request {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct Fill {
-    /// A JSON Pointer (RFC 6901) to the place in `json`: `/0/2`. It must be there already: the
-    /// template holds `null` where a value goes.
+    /// A JSON Pointer (RFC 6901) to the place in `json`: `/0/2`. The place has to be in the
+    /// template when this fill is made, after the fills before it. What is there is replaced: put
+    /// a `null` where a value goes.
     pub at: String,
     /// The param.
     pub param: String,
@@ -209,7 +223,10 @@ pub struct Mapping {
 }
 
 /// Where the value of a field is, relative to its element.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+// Read by hand (the `Deserialize` below), not as an untagged enum: the check for keys a file has and
+// the format doesn't know can't see inside an untagged reader, so a misspelt `only` would be
+// dropped without a word and every element would come through. Here an unknown key is an error.
+#[derive(Clone, Debug, JsonSchema)]
 #[serde(untagged)]
 pub enum Field {
     /// A JSON Pointer to a string, a number or a boolean. Anything else (an object, a list, null)
@@ -221,8 +238,28 @@ pub enum Field {
     Each(Nested),
 }
 
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match Value::deserialize(d)? {
+            Value::String(pointer) => Ok(Field::Pointer(pointer)),
+            Value::Array(all) => serde_json::from_value(Value::Array(all))
+                .map(Field::Any)
+                .map_err(|e| Error::custom(format!("a list of pointers: {e}"))),
+            object @ Value::Object(_) => serde_json::from_value(object)
+                .map(Field::Each)
+                .map_err(|e| Error::custom(format!("a list inside the item: {e}"))),
+            other => Err(Error::custom(format!(
+                "a field is a pointer (\"/a/b\"), a list of pointers, or an object with `each` and \
+                 `fields`, not {other}"
+            ))),
+        }
+    }
+}
+
 /// A list inside an item.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct Nested {
     /// The pointer, relative to the item, to the array.
@@ -241,6 +278,7 @@ pub struct Nested {
 
 /// Which elements of a list inside an item to keep.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct Only {
     /// The pointer, relative to the element, to a string.
@@ -271,6 +309,36 @@ pub fn placeholders(text: &str) -> Vec<&str> {
     out
 }
 
+/// The longest address, header value or origin: what a person adding the file reads in one line,
+/// where a value of 250 KiB would scroll the lines before it off the screen.
+const ADDRESS_MAX: usize = 2048;
+
+/// `text` holds no control or invisible character and is not long: a terminal would act on it or
+/// hide it, and what a file writes in an address is shown to the person who adds it.
+fn plain(what: &str, text: &str) -> Result<()> {
+    ensure!(
+        text.chars().count() <= ADDRESS_MAX,
+        "{what} is over {ADDRESS_MAX} characters"
+    );
+    ensure!(
+        !text.chars().any(hidden),
+        "{what} holds a control or invisible character (a line break, an escape, a bidirectional \
+         override): {}",
+        shown(text)
+    );
+    Ok(())
+}
+
+/// Whether `each`, a `fill`'s element, holds the string `{item}` somewhere.
+fn has_item(each: &Value) -> bool {
+    match each {
+        Value::String(s) => s == "{item}",
+        Value::Array(all) => all.iter().any(has_item),
+        Value::Object(o) => o.values().any(has_item),
+        _ => false,
+    }
+}
+
 /// Whether `pointer` is a JSON Pointer: empty (the whole value) or starting with `/`.
 fn is_pointer(pointer: &str) -> bool {
     pointer.is_empty() || pointer.starts_with('/')
@@ -298,7 +366,8 @@ impl Tool {
         );
         ensure!(
             Tool::mcp_name(site, name).len() <= NAME_MAX,
-            "`{}` is over {NAME_MAX} characters, which MCP hosts refuse as a tool name",
+            "`{}` is over {NAME_MAX} characters: hosts refuse a name over 64, and put `{HOST_PREFIX}` \
+             before this one",
             Tool::mcp_name(site, name)
         );
         line("`title`", &self.title, TITLE_MAX)?;
@@ -309,6 +378,10 @@ impl Tool {
             self.access == Access::Read,
             "`access: write` is not supported: a tool that changes the account would need the \
              user's confirmation of ADR 0019, which API tools don't have yet (ADR 0076)"
+        );
+        ensure!(
+            self.params.len() <= PARAMS_MAX,
+            "a tool has at most {PARAMS_MAX} params"
         );
         for (p, param) in &self.params {
             ensure!(
@@ -335,8 +408,98 @@ impl Tool {
             }
         }
         self.request.validate(&self.params, settings)?;
+        // A param that goes nowhere would ask the agent for a value and send nothing of it: a tool
+        // that silently answers the same whatever it is asked.
+        for p in self.params.keys() {
+            let r = &self.request;
+            let used = placeholders(&r.url).contains(&p.as_str())
+                || r.headers
+                    .values()
+                    .any(|v| placeholders(v).contains(&p.as_str()))
+                || r.fill.iter().any(|f| f.param == *p);
+            ensure!(
+                used,
+                "`params.{p}` goes nowhere: name it as `{{{p}}}` in `request.url` or a header, or in a \
+                 `request.fill`"
+            );
+        }
         self.result.validate()?;
         Ok(())
+    }
+
+    /// What a person adding the file needs to see of this tool before they do, as lines: the
+    /// request as written (the address with its `{name}`s, so what is the agent's choice shows),
+    /// what the agent chooses and where it goes, which of the person's settings go to which host,
+    /// and the titles and descriptions the agent is told about the tool, its params, its entry and
+    /// its settings (not the fields of the result, which it sees as names). What a file wrote is shown
+    /// with its control and invisible characters escaped: the person decides on this text, and a
+    /// file must not be able to erase or forge a line of it.
+    pub fn disclosure(&self, site: &Site, name: &str) -> String {
+        let r = &self.request;
+        let signed = (r.sapisid_origin.as_deref())
+            .map(|o| format!(", signed as {}", shown(o)))
+            .unwrap_or_default();
+        let mut out = format!(
+            "{}: {} {}{signed}",
+            Tool::mcp_name(&site.id, name),
+            r.method(),
+            shown(&r.url)
+        );
+        let chosen: Vec<String> = (self.params.iter())
+            .map(|(p, param)| {
+                let mut places = Vec::new();
+                if placeholders(&r.url).contains(&p.as_str()) {
+                    places.push("address".to_owned());
+                }
+                for (h, v) in &r.headers {
+                    if placeholders(v).contains(&p.as_str()) {
+                        places.push(format!("header {h}"));
+                    }
+                }
+                if r.fill.iter().any(|f| f.param == *p) {
+                    places.push("body".to_owned());
+                }
+                format!("{p} ({}) \"{}\"", places.join(", "), shown(&param.title))
+            })
+            .collect();
+        if !chosen.is_empty() {
+            out += &format!("\n      the agent chooses: {}", chosen.join("; "));
+        }
+        let sent = self.needs(&site.settings);
+        if !sent.is_empty() {
+            let host = self.host().unwrap_or_else(|| "?".to_owned());
+            let said: Vec<String> = (sent.iter())
+                .map(|n| match site.settings.get(n) {
+                    Some(s) => format!(
+                        "{n} (if it is unset, the agent is told: \"{}: {}\")",
+                        shown(&s.title),
+                        shown(&s.about)
+                    ),
+                    None => n.clone(),
+                })
+                .collect();
+            out += &format!(
+                "\n      sends your setting {} to {}",
+                said.join(", "),
+                shown(&host)
+            );
+        }
+        out += &format!(
+            "\n      tells the agent: {} {}(of {}, an unofficial use of its web app API)",
+            shown(&self.title),
+            self.about
+                .as_deref()
+                .map_or(String::new(), |a| format!("{} ", shown(a))),
+            shown(&site.name)
+        );
+        if let Some(o) = &site.official {
+            out += &format!(
+                "\n      and of an official route: {} ({})",
+                shown(&o.note),
+                shown(&o.url)
+            );
+        }
+        out
     }
 
     /// The names of the entry's `settings` that this tool's address or headers take: what has to
@@ -367,6 +530,9 @@ impl Request {
         params: &BTreeMap<String, Param>,
         settings: &BTreeMap<String, Setting>,
     ) -> Result<()> {
+        // What is shown to the person adding the file, and put in a request: `Url::parse` drops a
+        // tab or a line break and escapes the other controls, so it would let these through.
+        plain("`url`", &self.url)?;
         // The address, with each placeholder as a plain word, must be a web address.
         let names = placeholders(&self.url);
         for n in names
@@ -428,12 +594,10 @@ impl Request {
                 !REFUSED.contains(&name.to_ascii_lowercase().as_str()),
                 "header `{name}`: ssoxy sets that one, the session is the credential"
             );
-            ensure!(
-                !value.chars().any(char::is_control),
-                "header `{name}` holds a control character"
-            );
+            plain(&format!("header `{name}`"), value)?;
         }
         if let Some(origin) = &self.sapisid_origin {
+            plain("`sapisid_origin`", origin)?;
             let o = Url::parse(origin).ok();
             ensure!(
                 o.as_ref().is_some_and(|o| o.scheme() == "https"
@@ -452,7 +616,8 @@ impl Request {
         // Each fill is made on the template as the fills before it left it, with a value of its
         // param's kind: a place that an earlier fill took away is a place that isn't there.
         let mut template = self.json.clone();
-        for fill in &self.fill {
+        let mut filled = self.json.as_ref().map_or(0, |j| j.to_string().len());
+        for (n, fill) in self.fill.iter().enumerate() {
             let Some(body) = template.as_mut() else {
                 bail!("`fill` needs a `json` body to fill");
             };
@@ -472,6 +637,20 @@ impl Request {
                 "`fill`'s `each` is for a `list` param, `{}` isn't",
                 fill.param
             );
+            let items = param.max_items.unwrap_or(LIST_MAX).min(LIST_MAX);
+            let value = param.max_length.unwrap_or(VALUE_MAX).min(VALUE_MAX) + 3;
+            match (&fill.each, param.kind) {
+                (Some(each), _) => {
+                    ensure!(
+                        has_item(each),
+                        "`request.fill[{n}].each` has no `\"{{item}}\"`: every element would be the \
+                         same whatever the list holds"
+                    );
+                    filled += items * (each.to_string().len() + value);
+                }
+                (None, Kind::List) => filled += items * value,
+                (None, _) => filled += value,
+            }
             let sample = match param.kind {
                 Kind::String => Given::Text("x".into()),
                 Kind::Integer => Given::Int(0),
@@ -480,6 +659,12 @@ impl Request {
             };
             body::apply(body, fill, &sample).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
+        ensure!(
+            filled <= FILLED_MAX,
+            "the body can grow to {} KiB with its `fill`s, over the {} KiB a body may be",
+            filled.div_ceil(1024),
+            FILLED_MAX / 1024
+        );
         Ok(())
     }
 
@@ -515,13 +700,33 @@ impl Mapping {
                 "`result.each` {each:?} is no JSON Pointer"
             );
         }
-        check_fields(&self.fields, 0)
+        check_fields(&self.fields, 0)?;
+        let leaves = leaves(&self.fields);
+        ensure!(
+            leaves <= LEAVES_MAX,
+            "an item can hold {leaves} values at the most its lists allow, over the {LEAVES_MAX} an \
+             item may: lower a `max`, or take fields out"
+        );
+        Ok(())
     }
 
     /// The name of the list in the answer.
     pub fn list_name(&self) -> &str {
         self.list.as_deref().unwrap_or("items")
     }
+}
+
+/// The most values an item made of `fields` can hold.
+fn leaves(fields: &BTreeMap<String, Field>) -> usize {
+    fields
+        .values()
+        .map(|f| match f {
+            Field::Each(n) => {
+                (n.max.unwrap_or(NESTED_MAX).min(NESTED_MAX)).saturating_mul(leaves(&n.fields))
+            }
+            _ => 1,
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// Checks the names and pointers of `fields`, and of the lists in them, three deep at most.
@@ -601,6 +806,7 @@ impl Official {
     /// Checks the words and the address.
     pub fn validate(&self) -> Result<()> {
         line("`official.note`", &self.note, ABOUT_MAX)?;
+        plain("`official.url`", &self.url)?;
         let url = Url::parse(&self.url).ok();
         ensure!(
             url.is_some_and(|u| u.scheme() == "https" && u.host().is_some()),

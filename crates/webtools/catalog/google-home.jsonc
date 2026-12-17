@@ -22,7 +22,7 @@
       "tools": {
         "list_devices": {
           "title": "List the devices of the user's Google Home",
-          "about": "Each device has an id, a name, a type and the maker and model. Pass the ids to `google-home_get_device_state`.",
+          "about": "Each device has an id, a name, a type and the maker and model. Pass the ids to `google-home_get_device_state`. The list stops at 200 devices: `more` says if there were more, and this tool has no way to get the rest.",
           "request": {
             "url": "https://googlehomefoyer-pa.clients6.google.com/$rpc/google.internal.home.foyer.v1.StructuresService/GetHomeGraph",
             "sapisid_origin": "https://home.google.com",
@@ -37,6 +37,8 @@
             "list": "devices",
             // The home's devices: field 2 (`home`), its field 7 (`devices`).
             "each": "/1/6",
+            // The most a result may keep: `more` says when the home has more, and nothing here pages.
+            "max": 200,
             "fields": {
               "id": "/0/0",
               "name": "/3",

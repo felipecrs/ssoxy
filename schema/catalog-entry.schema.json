@@ -307,7 +307,7 @@
       "description": "One place in the body a param goes.",
       "properties": {
         "at": {
-          "description": "A JSON Pointer (RFC 6901) to the place in `json`: `/0/2`. It must be there already: the template holds `null` where a value goes.",
+          "description": "A JSON Pointer (RFC 6901) to the place in `json`: `/0/2`. The place has to be in the template when this fill is made, after the fills before it. What is there is replaced: put a `null` where a value goes.",
           "type": "string"
         },
         "each": {

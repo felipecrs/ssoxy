@@ -1497,8 +1497,8 @@ fn api(b: &BrowserArgs) -> Result<Option<mcp::api::Api>> {
     let file = paths.config.clone();
     // Read at each call: the user can set a value while the host keeps this server.
     let settings = move || {
-        let config = Config::load(&file).unwrap_or_default();
-        config.web.map(|w| w.settings).unwrap_or_default()
+        let config = Config::load(&file).ok()?;
+        Some(config.web.map(|w| w.settings).unwrap_or_default())
     };
     Ok(Some(mcp::api::Api::new(
         Arc::new(crate::api::send::Spawn::new(
@@ -1648,32 +1648,19 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
             );
         }
         let tools: Vec<String> = (sites.iter())
-            .flat_map(|s| {
-                s.tools.iter().map(move |(name, t)| {
-                    let r = &t.request;
-                    let url = url::Url::parse(&r.url.replace(['{', '}'], "")).ok();
-                    let at = url.as_ref().map_or_else(
-                        || "?".to_owned(),
-                        |u| format!("{}{}", u.host_str().unwrap_or("?"), u.path()),
-                    );
-                    let signed = r
-                        .sapisid_origin
-                        .as_deref()
-                        .map(|o| format!(", signed as {o}"))
-                        .unwrap_or_default();
-                    format!("{}_{name}: {} {at}{signed}", s.id, r.method())
-                })
-            })
+            .flat_map(|s| (s.tools.iter()).map(move |(name, t)| t.disclosure(s, name)))
             .collect();
         if !tools.is_empty() {
             eprintln!(
                 "{source} adds API tools (ADR 0076): `ssoxy web mcp` serves them once you allow \
-                 the host they call (`ssoxy allow add <host>`), and each call is a request made \
-                 with your session. They give an agent only the fields their file maps, but \
+                 the host they call by name (`ssoxy allow add <host>`), or allow it some other way \
+                 and set what they need in `web.settings`, and each call is a request made with \
+                 your session. They give an agent only the fields their file maps, but \
                  nobody reviewed them, and they use the service's own web app API, which can \
                  change without notice. Whether a tool only reads is the file author's word \
                  (`access: read`): ssoxy can't tell from a request, and so it does not tell your \
-                 AI host that a tool from your file only reads.\n  {}",
+                 AI host that a tool from your file only reads. Each tool, with what it sends \
+                 and what it tells the agent:\n  {}",
                 tools.join("\n  ")
             );
         }

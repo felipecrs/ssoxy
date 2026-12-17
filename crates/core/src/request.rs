@@ -24,6 +24,8 @@ const SPEC_ENV: &str = "SSOXY_REQUEST_SPEC";
 /// The exit code for an HTTP status of 400 or more, as `curl --fail` has it.
 pub const HTTP_ERROR: u8 = 22;
 /// The exit code when the session expired and the user has to sign in: ssoxy's, not the site's.
+/// The allow list's refusal and the extension's exit 1 as well: the words tell them apart
+/// ([`crate::expiry::EXPIRED_PREFIX`], [`crate::allow::NOT_IN_ALLOW`]).
 pub const NEEDS_YOU: u8 = 1;
 /// The largest body `--data @file` reads: a request body is a few kilobytes of JSON.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
@@ -299,13 +301,14 @@ async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<
 /// either saying `ssoxy: the session for ...`. A site that imitates it only changes the exit code
 /// and what stderr says, which is escaped.
 fn expired(body: &[u8]) -> Option<String> {
-    const OURS: &str = "ssoxy: the session for ";
     let message = match serde_json::from_slice::<serde_json::Value>(body) {
         Ok(json) if json["error"] == "session_expired" => json["message"].as_str()?.to_owned(),
         Ok(_) => return None,
         Err(_) => std::str::from_utf8(body).ok()?.trim().to_owned(),
     };
-    message.starts_with(OURS).then_some(message)
+    message
+        .starts_with(crate::expiry::EXPIRED_PREFIX)
+        .then_some(message)
 }
 
 /// The request body `text` stands for: itself, a file's content for `@file`, or standard input's

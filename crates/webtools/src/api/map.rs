@@ -8,6 +8,13 @@ use std::collections::BTreeSet;
 
 /// The longest string of a result.
 const TEXT_MAX: usize = 200;
+/// The most the items of a result may come to, written as the JSON array of them: an item that
+/// would take it past this and every one after it is left out, `more` says so, and so does a
+/// warning. A home of 200 devices
+/// listed (the most `list_devices` keeps) comes to about 35 KiB, and the state of the 20 devices
+/// that `get_device_state` takes, about 15 KiB: this is nearly twice the first. An agent's context
+/// is what it protects: more than this would not fit in it with room left.
+pub const RESULT_BYTES: usize = 64 * 1024;
 
 /// `answer` as the tool's result: `{"<list>": [...], "<list>_total": n, "more": bool,
 /// "warnings": [...]}`, in the names of ADR 0038. A failure when the answer isn't what the
@@ -36,12 +43,31 @@ pub fn result(tool: &Tool, answer: &Value) -> anyhow::Result<Value> {
     let max = m.max.unwrap_or(RESULT_DEFAULT).min(RESULT_MAX);
     let mut items = Vec::new();
     let mut empty = 0usize;
+    // The array as it is written: its brackets, each item, a comma between two.
+    let mut size = 2usize;
+    let mut cut = false;
     for element in elements.iter().take(max) {
         let item = object(&m.fields, element, &mut warnings);
-        match item.is_empty() {
-            true => empty += 1,
-            false => items.push(Value::Object(item)),
+        if item.is_empty() {
+            empty += 1;
+            continue;
         }
+        let item = Value::Object(item);
+        let written = item.to_string().len() + usize::from(!items.is_empty());
+        if size + written > RESULT_BYTES {
+            // Not even the first fits: nothing of the answer can be passed on, which is a change of
+            // the service's answer or of the recipe, not a short list.
+            anyhow::ensure!(
+                !items.is_empty(),
+                "an item of the answer comes to over the {} KiB a result may hold: the service \
+                 changed its answer, or the tool's recipe maps too much of it",
+                RESULT_BYTES / 1024
+            );
+            cut = true;
+            break;
+        }
+        size += written;
+        items.push(item);
     }
     if empty > 0 {
         warnings.insert(format!(
@@ -50,11 +76,19 @@ pub fn result(tool: &Tool, answer: &Value) -> anyhow::Result<Value> {
             elements.len().min(max)
         ));
     }
+    if cut {
+        warnings.insert(format!(
+            "the result was cut at {} KiB: {} of {} items fit",
+            RESULT_BYTES / 1024,
+            items.len(),
+            elements.len().min(max)
+        ));
+    }
     let list = m.list_name();
     let mut out = Map::new();
     out.insert(list.to_owned(), Value::Array(items));
     out.insert(format!("{list}_total"), json!(elements.len()));
-    out.insert("more".into(), json!(elements.len() > max));
+    out.insert("more".into(), json!(elements.len() > max || cut));
     if !warnings.is_empty() {
         out.insert("warnings".into(), json!(warnings));
     }
