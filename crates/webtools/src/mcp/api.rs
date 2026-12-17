@@ -20,13 +20,24 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// How many calls are in flight at once, over all tools. Each is a process, and holds up to
+/// 16 MiB of answer and a `Value` several times that, so an agent that asks for twenty devices'
+/// states at once gets four at a time and the rest wait their turn.
+pub const CALLS_AT_ONCE: usize = 4;
+
+/// The settings by entry and name: `web.settings`, or none when the config file can't be read.
+type Settings = BTreeMap<String, BTreeMap<String, String>>;
+
 /// What serving API tools needs of the process around it.
 pub struct Api {
     requests: Arc<dyn Requests>,
     /// The config file, for the message that asks the user for a setting.
     config: String,
-    /// The user's settings, `web.settings` of the config file, read at each call.
-    settings: Arc<dyn Fn() -> BTreeMap<String, BTreeMap<String, String>> + Send + Sync>,
+    /// The user's settings, `web.settings` of the config file, read at each call: none when the
+    /// file can't be read, which is not the same as no setting being set.
+    settings: Arc<dyn Fn() -> Option<Settings> + Send + Sync>,
+    /// Whoever is in flight holds a permit ([`CALLS_AT_ONCE`]).
+    calls: tokio::sync::Semaphore,
     /// Whether the user allowed a host (`allow` in the config file).
     allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
     /// Whether the user listed a host by its own name in `allow`, not through a wildcard.
@@ -37,7 +48,7 @@ impl Api {
     pub fn new(
         requests: Arc<dyn Requests>,
         config: impl Into<String>,
-        settings: impl Fn() -> BTreeMap<String, BTreeMap<String, String>> + Send + Sync + 'static,
+        settings: impl Fn() -> Option<Settings> + Send + Sync + 'static,
         allowed: impl Fn(&str) -> bool + Send + Sync + 'static,
         listed: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Self {
@@ -45,6 +56,7 @@ impl Api {
             requests,
             config: config.into(),
             settings: Arc::new(settings),
+            calls: tokio::sync::Semaphore::new(CALLS_AT_ONCE),
             allowed: Box::new(allowed),
             listed: Box::new(listed),
         }
@@ -63,7 +75,9 @@ impl Call {
     /// The tool's answer for the agent's `args`.
     async fn make(&self, args: Option<JsonObject>) -> Result<Value> {
         let given = body::given(&self.tool, args.as_ref())?;
-        let all = (self.api.settings)();
+        let Some(all) = (self.api.settings)() else {
+            return Err(unreadable(&self.api.config));
+        };
         let values = all.get(&self.site).cloned().unwrap_or_default();
         let prepared = body::prepare(
             &self.site,
@@ -77,6 +91,10 @@ impl Call {
     }
 
     async fn answer(&self, req: &Prepared) -> Result<Value> {
+        // Waits its turn; a call that is cancelled while it waits gives nothing up.
+        let _turn = self.api.calls.acquire().await.map_err(|_| {
+            Failure::new(Code::Other, "ssoxy is shutting down: no API call can start")
+        })?;
         let reply = self.api.requests.send(req).await?;
         if reply.status >= 400 {
             let host = req.url.host_str().unwrap_or_default().to_owned();
@@ -131,6 +149,24 @@ impl Call {
     }
 }
 
+/// The failure of a call when the config file can't be read: it names the file, and says nothing
+/// of what is in it or of what the parser found there, which may be a setting.
+fn unreadable(config: &str) -> anyhow::Error {
+    Failure::new(
+        Code::Other,
+        format!("ssoxy could not read the config file {config}, which holds the tool's settings"),
+    )
+    .agent(
+        "This is for the user to fix: don't look for another way. Tell them what the message \
+         says, then call again once they have.",
+    )
+    .user(format!(
+        "fix {config}: it is not valid JSON with comments, so ssoxy can't read it. ssoxy reads it \
+         again at the next call."
+    ))
+    .into()
+}
+
 impl<B: Acts + 'static> Server<B> {
     /// Serves the API tools of the entries in the catalog whose hosts the user allowed.
     pub fn with_api(mut self, api: Api) -> Self {
@@ -158,7 +194,7 @@ impl<B: Acts + 'static> Server<B> {
             let needs: Vec<String> = (site.tools.values())
                 .flat_map(|t| t.needs(&site.settings))
                 .collect();
-            let all = (api.settings)();
+            let all = (api.settings)().unwrap_or_default();
             let set = |n: &String| {
                 (all.get(&site.id))
                     .and_then(|v| v.get(n))
@@ -360,6 +396,30 @@ mod tests {
         allowed: bool,
         listed: bool,
     ) -> (Server<crate::tools::tests::Fake>, Arc<Fake>) {
+        let key = key.map(str::to_owned);
+        serving_with(
+            answers,
+            move || {
+                Some(match &key {
+                    Some(k) => BTreeMap::from([(
+                        "google-home".to_owned(),
+                        BTreeMap::from([("key".to_owned(), k.clone())]),
+                    )]),
+                    None => BTreeMap::new(),
+                })
+            },
+            allowed,
+            listed,
+        )
+    }
+
+    /// [`serving`], with the settings the closure says (none: the config can't be read).
+    fn serving_with(
+        answers: Vec<(u16, &str)>,
+        settings: impl Fn() -> Option<Settings> + Send + Sync + 'static,
+        allowed: bool,
+        listed: bool,
+    ) -> (Server<crate::tools::tests::Fake>, Arc<Fake>) {
         let fake = Arc::new(Fake {
             answers: Mutex::new(
                 answers
@@ -369,17 +429,10 @@ mod tests {
             ),
             seen: Mutex::default(),
         });
-        let key = key.map(str::to_owned);
         let api = Api::new(
             fake.clone(),
             "config.jsonc",
-            move || match &key {
-                Some(k) => BTreeMap::from([(
-                    "google-home".to_owned(),
-                    BTreeMap::from([("key".to_owned(), k.clone())]),
-                )]),
-                None => BTreeMap::new(),
-            },
+            settings,
             move |_| allowed,
             move |_| listed,
         );
@@ -636,5 +689,93 @@ mod tests {
         assert_eq!(served(Some("AIzaInventedKey"), false, false), 0);
         // A blank key is none.
         assert_eq!(served(Some("  "), true, false), 0);
+    }
+
+    #[tokio::test]
+    async fn a_config_that_cant_be_read_is_said_and_not_taken_for_a_missing_setting() {
+        let (server, fake) = serving_with(vec![], || None, true, true);
+        let mut host = host(server);
+        let got = call(&mut host, "google-home_list_devices", json!({})).await;
+        assert_eq!(got["isError"], true, "{got}");
+        let e = &got["structuredContent"]["error"];
+        let said = e["message"].as_str().unwrap();
+        assert!(
+            said.contains("could not read the config file config.jsonc"),
+            "{got}"
+        );
+        assert!(!got.to_string().contains("is not set"), "{got}");
+        assert!(
+            e["user"].as_str().unwrap().contains("config.jsonc"),
+            "{got}"
+        );
+        assert!(fake.seen.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// A service that takes a while, and counts how many calls are in it at once.
+    struct Slow {
+        now: std::sync::atomic::AtomicUsize,
+        most: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Requests for Slow {
+        fn send<'a>(
+            &'a self,
+            _: &'a Prepared,
+        ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            Box::pin(async move {
+                let n = self.now.fetch_add(1, SeqCst) + 1;
+                self.most.fetch_max(n, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                self.now.fetch_sub(1, SeqCst);
+                Ok(Reply {
+                    status: 200,
+                    body: LIST.as_bytes().to_vec(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn no_more_than_four_calls_are_in_flight_at_once() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let slow = Arc::new(Slow {
+            now: Default::default(),
+            most: Default::default(),
+        });
+        let api = Arc::new(Api::new(
+            slow.clone(),
+            "config.jsonc",
+            || {
+                Some(BTreeMap::from([(
+                    "google-home".to_owned(),
+                    BTreeMap::from([("key".to_owned(), "k".to_owned())]),
+                )]))
+            },
+            |_| true,
+            |_| true,
+        ));
+        let sites = crate::sites::Sites::built_in().unwrap();
+        let site = sites.iter().find(|s| s.id == "google-home").unwrap();
+        let call = Arc::new(Call {
+            site: site.id.clone(),
+            tool: site.tools["list_devices"].clone(),
+            settings: site.settings.clone(),
+            api,
+        });
+        let all: Vec<_> = (0..12)
+            .map(|_| {
+                let call = call.clone();
+                tokio::spawn(async move { call.make(None).await })
+            })
+            .collect();
+        for one in all {
+            one.await
+                .unwrap()
+                .expect("every call is answered in its turn");
+        }
+        let most = slow.most.load(SeqCst);
+        assert!((2..=CALLS_AT_ONCE).contains(&most), "{most} at once");
+        assert_eq!(slow.now.load(SeqCst), 0);
     }
 }

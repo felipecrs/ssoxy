@@ -450,7 +450,7 @@ fn a_recipe_that_could_go_wrong_live_is_refused_when_it_loads() {
         r#"{{"entries": [{{"id": "{long}", "name": "X", "tools": {{"tool_name": {}}}}}]}}"#,
         ok("https://a.test/", "")
     );
-    assert!(format!("{:#}", Sites::parse(&text).unwrap_err()).contains("MCP hosts"));
+    assert!(format!("{:#}", Sites::parse(&text).unwrap_err()).contains("mcp__ssoxy__"));
 }
 
 #[test]
@@ -613,4 +613,484 @@ fn only_the_traits_the_recipe_knows_reach_the_agent() {
         said.contains("left out") && said.contains("`traits`"),
         "{said}"
     );
+}
+
+#[test]
+fn a_misspelt_key_inside_a_nested_field_is_refused_and_not_dropped() {
+    // `only` filters what the agent may see: if a typo left it out, every element would come
+    // through. A field is read by a reader that unknown-key warnings can't see into, so the keys
+    // inside it are checked by the format itself.
+    let with = |extra: Value| {
+        let mut things = json!({"each": "/a", "fields": {"n": "/n"}});
+        things
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"entries": [{"id": "x", "name": "X", "tools": {"t": {
+            "title": "t",
+            "request": {"url": "https://a.test/"},
+            "result": {"fields": {"things": things}}}}}]})
+        .to_string()
+    };
+    let only = json!({"at": "/k", "values": ["a"]});
+    Sites::parse(&with(json!({"only": only}))).expect("the right spelling loads");
+    for (extra, key) in [
+        (json!({"onlyy": only}), "onlyy"),
+        (json!({"max_": 1}), "max_"),
+        (
+            json!({"only": {"at": "/k", "values": ["a"], "valuez": []}}),
+            "valuez",
+        ),
+    ] {
+        let e = format!("{:#}", Sites::parse(&with(extra)).unwrap_err());
+        assert!(e.contains(key), "wanted {key} in {e}");
+    }
+    // A field that is none of the three shapes says what the shapes are.
+    let bad = json!({"entries": [{"id": "x", "name": "X", "tools": {"t": {"title": "t",
+        "request": {"url": "https://a.test/"}, "result": {"fields": {"n": 7}}}}}]});
+    let e = format!("{:#}", Sites::parse(&bad.to_string()).unwrap_err());
+    assert!(e.contains("pointer"), "{e}");
+}
+
+/// A tool in an entry, as a file: `tool` is the tool's JSON.
+fn entry(tool: &Value) -> String {
+    json!({"entries": [{"id": "x", "name": "X",
+        "settings": {"key": {"title": "k", "about": "a"}},
+        "tools": {"t": tool}}]})
+    .to_string()
+}
+
+#[test]
+fn a_name_that_will_not_fit_behind_the_hosts_prefix_is_refused() {
+    let named = |id_len: usize| {
+        let id = "i".repeat(id_len);
+        let tool = json!({"title": "t", "request": {"url": "https://a.test/"},
+            "result": {"fields": {"n": "/n"}}});
+        json!({"entries": [{"id": id, "name": "X", "tools": {"t": tool}}]}).to_string()
+    };
+    // `mcp__ssoxy__` is 12 characters, and a host refuses a name over 64: 52 for `<id>_<tool>`.
+    assert_eq!(ssoxy_webtools::api::recipe::NAME_MAX, 52);
+    assert!(Sites::parse(&named(50)).is_ok(), "`<50>_t` is 52 long");
+    let e = format!("{:#}", Sites::parse(&named(51)).unwrap_err());
+    assert!(e.contains("mcp__ssoxy__"), "{e}");
+}
+
+#[test]
+fn a_recipe_that_would_send_nothing_it_was_asked_is_refused_when_it_loads() {
+    let refused = |tool: Value, why: &str| {
+        let e = format!("{:#}", Sites::parse(&entry(&tool)).unwrap_err());
+        assert!(e.contains(why), "wanted {why:?} in {e}");
+    };
+    let base = |request: Value, params: Value| {
+        json!({"title": "t", "params": params, "request": request,
+            "result": {"fields": {"n": "/n"}}})
+    };
+    // A param that no address, header or fill names.
+    refused(
+        base(
+            json!({"url": "https://a.test/"}),
+            json!({"q": {"title": "q"}}),
+        ),
+        "`params.q` goes nowhere",
+    );
+    // An `each` with no `{item}`: the same element, whatever the list holds.
+    refused(
+        base(
+            json!({"url": "https://a.test/", "json": [[]],
+                "fill": [{"at": "/0", "param": "ids", "each": ["x"]}]}),
+            json!({"ids": {"title": "i", "type": "list"}}),
+        ),
+        "no `\"{item}\"`",
+    );
+    // A body that can grow past what a body may be, from a big `each` times many items.
+    let big = "x".repeat(2000);
+    refused(
+        base(
+            json!({"url": "https://a.test/", "json": [[]],
+                "fill": [{"at": "/0", "param": "ids", "each": [{"a": "{item}", "b": big}]}]}),
+            json!({"ids": {"title": "i", "type": "list"}}),
+        ),
+        "can grow to",
+    );
+    // What is used loads: an address, a header, a fill.
+    for ok in [
+        base(
+            json!({"url": "https://a.test/{q}"}),
+            json!({"q": {"title": "q"}}),
+        ),
+        base(
+            json!({"url": "https://a.test/", "headers": {"X-Q": "{q}"}}),
+            json!({"q": {"title": "q"}}),
+        ),
+        base(
+            json!({"url": "https://a.test/", "json": [null], "fill": [{"at": "/0", "param": "q"}]}),
+            json!({"q": {"title": "q"}}),
+        ),
+    ] {
+        Sites::parse(&entry(&ok)).expect("a param that is used loads");
+    }
+}
+
+#[test]
+fn the_google_home_tools_fit_the_result_budget_with_room() {
+    // The most `list_devices` keeps: 200 devices, as a real home names them (a UUID for an id).
+    let sites = home();
+    let site = sites.iter().next().unwrap();
+    let uuid = |n: usize| format!("{n:08x}-1111-4222-8333-444455556666");
+    let devices: Vec<Value> = (0..200)
+        .map(|n| {
+            let mut d = vec![Value::Null; 17];
+            d[0] = json!([uuid(n)]);
+            d[3] = json!(format!("Living room lamp number {n}"));
+            d[5] = json!("action.devices.types.LIGHT");
+            d[16] = json!(["Philips", "Hue white and color ambiance"]);
+            Value::Array(d)
+        })
+        .collect();
+    let list = json!([null, [null, null, null, null, null, null, devices]]);
+    let got = map::result(&site.tools["list_devices"], &list).unwrap();
+    assert!(got.get("warnings").is_none(), "{got}");
+    assert_eq!(got["more"], false);
+    assert_eq!(got["devices"].as_array().unwrap().len(), 200);
+    let size = got.to_string().len();
+    // A third of the budget to spare, at least, over what the biggest home needs.
+    assert!(size <= map::RESULT_BYTES * 2 / 3, "{size} bytes");
+    // The state of the most devices a call takes, with every trait the entry keeps.
+    let traits = |n: usize| {
+        json!([
+            [
+                "home.platform.traits.OnOff",
+                [["on", [null, null, null, true]]],
+                null
+            ],
+            [
+                "home.platform.traits.Volume",
+                [
+                    ["level", [null, 0.35]],
+                    ["muted", [null, null, null, false]]
+                ],
+                null
+            ],
+            [
+                "home.platform.traits.MediaState",
+                [
+                    ["playback", [null, null, "PLAYING"]],
+                    ["position", [null, n]]
+                ],
+                null
+            ],
+            [
+                "home.platform.traits.DeviceStatus",
+                [["online", [null, null, null, true]]],
+                null
+            ]
+        ])
+    };
+    let state: Vec<Value> = (0..20).map(|n| json!([[uuid(n)], traits(n)])).collect();
+    let got = map::result(&site.tools["get_device_state"], &json!([state])).unwrap();
+    assert!(got.get("warnings").is_none(), "{got}");
+    let size = got.to_string().len();
+    assert!(size <= map::RESULT_BYTES / 2, "{size} bytes");
+}
+
+#[test]
+fn a_result_past_the_budget_is_cut_between_items_and_says_so() {
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"each": "/items", "max": 200, "fields": {
+            "a": "/a", "list": {"each": "/l", "fields": {"v": "/v"}}}}
+    }))
+    .unwrap();
+    let long = "x\"y".repeat(60);
+    let items: Vec<Value> = (0..200)
+        .map(|_| json!({"a": long, "l": (0..30).map(|_| json!({"v": long})).collect::<Vec<_>>()}))
+        .collect();
+    let got = map::result(&tool, &json!({"items": items})).unwrap();
+    // Exact: the items as they are written fit, and no item is half of one.
+    let kept = got["items"].as_array().unwrap();
+    let written = serde_json::to_string(&got["items"]).unwrap().len();
+    assert!(written <= map::RESULT_BYTES, "{written} bytes");
+    assert!(!kept.is_empty() && kept.len() < 200, "{} kept", kept.len());
+    assert!(kept.iter().all(|i| i == &kept[0]), "an item was cut in two");
+    // One more item would not have fit.
+    assert!(written + serde_json::to_string(&kept[0]).unwrap().len() + 1 > map::RESULT_BYTES);
+    assert_eq!(got["more"], true, "{got}");
+    assert_eq!(got["items_total"], 200);
+    assert!(
+        got["warnings"].to_string().contains("cut at 64 KiB"),
+        "{got}"
+    );
+    // A cut is no change of the service's answer.
+    assert!(
+        !got["warnings"].to_string().contains("none of the mapped"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_pointer_reads_the_escapes_of_rfc_6901() {
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"fields": {"slash": "/a~1b", "tilde": "/m~0n", "both": "/~01"}}
+    }))
+    .unwrap();
+    let a = json!({"a/b": "one", "m~n": 2, "~1": true});
+    let got = map::result(&tool, &a).unwrap();
+    assert_eq!(
+        got["items"][0],
+        json!({"slash": "one", "tilde": 2, "both": true})
+    );
+}
+
+#[test]
+fn an_only_that_meets_a_value_that_is_not_a_string_leaves_that_element_out() {
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"fields": {"things": {"each": "/things",
+            "only": {"at": "/k", "values": ["1", "a"]},
+            "fields": {"n": "/n"}}}}
+    }))
+    .unwrap();
+    let a = json!({"things": [
+        {"k": "a", "n": "kept"},
+        {"k": 1, "n": "a number is not the string 1"},
+        {"k": ["a"], "n": "a list is not a"},
+        {"k": null, "n": "null"},
+        {"n": "no key"}
+    ]});
+    let got = map::result(&tool, &a).unwrap();
+    assert_eq!(got["items"][0]["things"], json!([{"n": "kept"}]));
+    assert!(got["warnings"].to_string().contains("left out"), "{got}");
+}
+
+#[test]
+fn what_a_person_sees_before_adding_a_file_names_the_address_the_choices_and_the_setting() {
+    let text = json!({"entries": [{"id": "x", "name": "X",
+        "official": {"note": "A paid plan", "url": "https://example.test/pricing"},
+        "settings": {"key": {"title": "k", "about": "Where to find it."}},
+        "tools": {"get": {
+            "title": "Get a thing", "about": "Say which one.",
+            "params": {"op": {"title": "o"}, "ids": {"title": "i", "type": "list"}},
+            "request": {"url": "https://api.example.test/v1/{op}",
+                "headers": {"X-Key": "{key}"}, "json": [[]], "sapisid_origin": "https://example.test",
+                "fill": [{"at": "/0", "param": "ids", "each": ["{item}"]}]},
+            "result": {"fields": {"n": "/n"}}}}}]})
+    .to_string();
+    let sites = Sites::parse(&text).unwrap();
+    let site = sites.iter().next().unwrap();
+    let said = site.tools["get"].disclosure(site, "get");
+    for part in [
+        "x_get: POST https://api.example.test/v1/{op}, signed as https://example.test",
+        "the agent chooses: ids (body) \"i\"; op (address) \"o\"",
+        "sends your setting key (if it is unset, the agent is told: \"k: Where to find it.\") to api.example.test",
+        "tells the agent: Get a thing Say which one. (of X, an unofficial use of its web app API)",
+        "an official route: A paid plan (https://example.test/pricing)",
+    ] {
+        assert!(said.contains(part), "wanted {part:?} in\n{said}");
+    }
+    assert!(
+        !said.chars().any(|c| c.is_control() && c != '\n'),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn an_address_that_can_write_over_the_screen_is_refused_and_never_shown_raw() {
+    let load = |tool: Value| Sites::parse(&entry(&tool)).map(|_| ());
+    let with_url = |url: &str| {
+        json!({"title": "t", "request": {"url": url},
+            "result": {"fields": {"n": "/n"}}})
+    };
+    // Escape sequences that move the cursor and erase lines, a line break that starts a forged
+    // line, a bidirectional override, and the tab that `Url::parse` drops without a word: none is
+    // an address a person can be shown or a request can hold.
+    for hostile in [
+        "https://a.test/\u{1b}[1A\u{1b}[2Kforged",
+        "https://a.test/ok\nforged: line",
+        "https://a.test/\u{202e}gnp.exe",
+        "https://a.test/a\tb",
+        // A viewer starts a new line at these two, which are neither controls nor formatting.
+        "https://a.test/a\u{2028}forged",
+        "https://a.test/a\u{2029}forged",
+    ] {
+        let e = format!("{:#}", load(with_url(hostile)).unwrap_err());
+        assert!(e.contains("control or invisible"), "{hostile:?}: {e}");
+        // The refusal itself shows the address with the characters spelt out.
+        assert!(!e.chars().any(|c| c.is_control()), "{e:?}");
+    }
+    // The same for a header's value, the origin it signs as, and the official address.
+    let mut tool = with_url("https://a.test/");
+    tool["request"]["headers"] = json!({"X-A": "v\u{1b}[2K"});
+    assert!(format!("{:#}", load(tool).unwrap_err()).contains("control or invisible"));
+    let mut tool = with_url("https://a.test/");
+    tool["request"]["sapisid_origin"] = json!("https://a.test\t");
+    assert!(format!("{:#}", load(tool).unwrap_err()).contains("control or invisible"));
+    let official = json!({"entries": [{"id": "x", "name": "X",
+        "official": {"note": "n", "url": "https://a.test/\u{1b}[2K"},
+        "tools": {"t": with_url("https://a.test/")}}]})
+    .to_string();
+    assert!(format!("{:#}", Sites::parse(&official).unwrap_err()).contains("control or invisible"));
+}
+
+#[test]
+fn the_disclosure_escapes_whatever_a_file_wrote_even_if_it_got_past_loading() {
+    // A site that never went through the checks of loading: every word the disclosure prints from
+    // the file is written with its control and invisible characters spelt out.
+    let evil = "\u{1b}[2K\u{202e}\u{2028}\nforged";
+    let site: ssoxy_webtools::sites::Site = serde_json::from_value(json!({
+        "id": "x", "name": format!("X{evil}"),
+        "official": {"note": evil, "url": format!("https://a.test/{evil}")},
+        "settings": {"key": {"title": evil, "about": evil}},
+        "tools": {"t": {
+            "title": evil, "about": evil,
+            "params": {"p": {"title": evil}},
+            "request": {"url": format!("https://a.test/{{p}}{evil}"),
+                "headers": {"X-A": "{key}"}, "sapisid_origin": format!("https://a.test{evil}")},
+            "result": {"fields": {"n": "/n"}}}}
+    }))
+    .unwrap();
+    let said = site.tools["t"].disclosure(&site, "t");
+    assert_eq!(
+        said.lines().count(),
+        5,
+        "a file can't add a line of its own:\n{said}"
+    );
+    assert!(
+        !said.chars().any(|c| c.is_control() && c != '\n'),
+        "{said:?}"
+    );
+    assert!(!said.contains('\u{202e}'), "{said:?}");
+    assert!(said.contains("\\u{1b}"), "{said}");
+}
+
+#[test]
+fn an_address_or_a_header_that_would_scroll_the_prompt_away_is_refused() {
+    let load = |tool: Value| Sites::parse(&entry(&tool)).map(|_| ());
+    let with_url = |url: &str| {
+        json!({"title": "t", "request": {"url": url},
+            "result": {"fields": {"n": "/n"}}})
+    };
+    let long = "a".repeat(250 * 1024);
+    let e = format!(
+        "{:#}",
+        load(with_url(&format!("https://a.test/{long}"))).unwrap_err()
+    );
+    assert!(
+        e.contains("over 2048 characters"),
+        "{}",
+        &e[..200.min(e.len())]
+    );
+    // The longest that is allowed loads.
+    load(with_url(&format!(
+        "https://a.test/{}",
+        "a".repeat(2048 - 15)
+    )))
+    .unwrap();
+    let mut tool = with_url("https://a.test/");
+    tool["request"]["headers"] = json!({"X-A": long});
+    assert!(format!("{:#}", load(tool).unwrap_err()).contains("over 2048 characters"));
+    let official = json!({"entries": [{"id": "x", "name": "X",
+        "official": {"note": "n", "url": format!("https://a.test/{long}")},
+        "tools": {"t": with_url("https://a.test/")}}]})
+    .to_string();
+    assert!(format!("{:#}", Sites::parse(&official).unwrap_err()).contains("over 2048 characters"));
+    // And the params, which the disclosure puts on one line.
+    let params: serde_json::Map<String, Value> = (0..33)
+        .map(|i| (format!("p{i}"), json!({"title": "t"})))
+        .collect();
+    let url = format!(
+        "https://a.test/{}",
+        (0..33)
+            .map(|i| format!("{{p{i}}}"))
+            .collect::<Vec<_>>()
+            .join("/")
+    );
+    let mut tool = with_url(&url);
+    tool["params"] = Value::Object(params);
+    assert!(format!("{:#}", load(tool).unwrap_err()).contains("at most 32 params"));
+}
+
+#[test]
+fn an_item_that_can_hold_more_than_a_budget_of_values_is_refused_when_it_loads() {
+    let tool = |fields: Value| {
+        json!({"title": "t", "request": {"url": "https://a.test/"},
+            "result": {"fields": fields}})
+    };
+    let four = json!({"a": "/a", "b": "/b", "c": "/c", "d": "/d"});
+    // 50 elements of 50 elements of 4 values: 10000 where 8192 is the most.
+    let e = format!(
+        "{:#}",
+        Sites::parse(&entry(&tool(
+            json!({"l": {"each": "/l", "fields": {"m": {"each": "/m", "fields": four}}}})
+        )))
+        .unwrap_err()
+    );
+    assert!(e.contains("10000 values"), "{e}");
+    // Google Home's own mapping, the largest shipped, loads (5051).
+    home();
+}
+
+#[test]
+fn an_item_over_the_whole_cap_is_a_failure_and_not_an_empty_list() {
+    let fields: serde_json::Map<String, Value> = (0..8)
+        .map(|i| {
+            (
+                format!("l{i}"),
+                json!({"each": format!("/l{i}"), "fields": {"v": "/v"}}),
+            )
+        })
+        .collect();
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"fields": fields}
+    }))
+    .unwrap();
+    let long = "x".repeat(200);
+    let list = (0..50).map(|_| json!({"v": long})).collect::<Vec<_>>();
+    let answer: Value = (0..8)
+        .map(|i| (format!("l{i}"), json!(list)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let e = format!("{:#}", map::result(&tool, &answer).unwrap_err());
+    assert!(e.contains("comes to over the 64 KiB"), "{e}");
+}
+
+#[test]
+fn the_cap_is_on_the_array_as_written_to_the_byte() {
+    let tool: ssoxy_webtools::api::Tool = serde_json::from_value(json!({
+        "title": "t", "request": {"url": "https://a.test/"},
+        "result": {"each": "/items", "max": 200,
+            "fields": {"a": "/a", "b": "/b", "c": "/c", "d": "/d"}}
+    }))
+    .unwrap();
+    let item = |d: usize| {
+        let x = "x".repeat(200);
+        json!({"a": x, "b": x, "c": x, "d": "x".repeat(d)})
+    };
+    let len = |d: usize| serde_json::to_string(&item(d)).unwrap().len();
+    // n - 1 full items and one that brings the written array to exactly the cap.
+    let (n, last) = (2..200)
+        .find_map(|n| {
+            let used = 2 + (n - 1) * (len(200) + 1);
+            let need = map::RESULT_BYTES.checked_sub(used)?;
+            let d = need.checked_sub(len(0))?;
+            (1..200).contains(&d).then_some((n, d))
+        })
+        .expect("a size that lands on the cap");
+    let make = |d: usize| {
+        let mut items: Vec<Value> = (0..n - 1).map(|_| item(200)).collect();
+        items.push(item(d));
+        json!({"items": items})
+    };
+    let got = map::result(&tool, &make(last)).unwrap();
+    assert_eq!(
+        serde_json::to_string(&got["items"]).unwrap().len(),
+        map::RESULT_BYTES
+    );
+    assert_eq!(got["items"].as_array().unwrap().len(), n);
+    assert_eq!(got["more"], false, "{got}");
+    // One byte more and the last item is the one that is left out.
+    let got = map::result(&tool, &make(last + 1)).unwrap();
+    assert_eq!(got["items"].as_array().unwrap().len(), n - 1);
+    assert_eq!(got["more"], true);
 }

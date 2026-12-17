@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +18,41 @@ const LIST: &str = include_str!("../../webtools/tests/fixtures/api/google-home-l
 
 /// What the server was sent: the request line, the headers (lowercase names) and the body.
 type Seen = Arc<Mutex<Vec<(String, Vec<(String, String)>, String)>>>;
+
+/// One request as the server read it: the request line, the headers and the body.
+type Request = (String, Vec<(String, String)>, String);
+
+/// Reads a request from `reader`.
+fn read_request(reader: &mut BufReader<std::net::TcpStream>) -> Option<Request> {
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return None;
+    }
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h).ok()?;
+        let h = h.trim_end().to_owned();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.push((k.to_ascii_lowercase(), v.trim().to_owned()));
+        }
+    }
+    let length = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some((
+        line.trim_end().to_owned(),
+        headers,
+        String::from_utf8_lossy(&body).into_owned(),
+    ))
+}
 
 /// A local server that answers every request with `answer`, 200, and records it.
 fn upstream(answer: &'static str) -> (u16, Seen) {
@@ -29,34 +65,10 @@ fn upstream(answer: &'static str) -> (u16, Seen) {
             let log = log.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                let Some(request) = read_request(&mut reader) else {
                     return;
-                }
-                let mut headers = Vec::new();
-                loop {
-                    let mut h = String::new();
-                    reader.read_line(&mut h).unwrap();
-                    let h = h.trim_end().to_owned();
-                    if h.is_empty() {
-                        break;
-                    }
-                    if let Some((k, v)) = h.split_once(':') {
-                        headers.push((k.to_ascii_lowercase(), v.trim().to_owned()));
-                    }
-                }
-                let length = headers
-                    .iter()
-                    .find(|(k, _)| k == "content-length")
-                    .and_then(|(_, v)| v.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                log.lock().unwrap().push((
-                    line.trim_end().to_owned(),
-                    headers,
-                    String::from_utf8_lossy(&body).into_owned(),
-                ));
+                };
+                log.lock().unwrap().push(request);
                 let mut out = reader.into_inner();
                 let _ = write!(
                     out,
@@ -67,6 +79,120 @@ fn upstream(answer: &'static str) -> (u16, Seen) {
         }
     });
     (port, seen)
+}
+
+/// What a server that never finishes its answer tells the test: that it got the request, and that
+/// whoever asked has gone (a write failed, or a read ended).
+#[derive(Clone, Default)]
+struct Watch {
+    started: Arc<AtomicBool>,
+    gone: Arc<AtomicBool>,
+}
+
+impl Watch {
+    /// Waits until `flag` is set, for at most `secs`.
+    fn wait(flag: &AtomicBool, secs: u64) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < until {
+            if flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        flag.load(Ordering::SeqCst)
+    }
+}
+
+/// A server whose answer never ends: it promises `promised` bytes, sends `at_once` of them, and then
+/// a byte every 20 ms. It marks `gone` when a write fails, which is when nobody reads it any more:
+/// the command that asked has been stopped.
+fn endless(at_once: usize, promised: usize) -> (u16, Watch) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let watch = Watch::default();
+    let mine = watch.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let watch = mine.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                if read_request(&mut reader).is_none() {
+                    return;
+                }
+                watch.started.store(true, Ordering::SeqCst);
+                let mut out = reader.into_inner();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {promised}\r\n\r\n"
+                );
+                let chunk = vec![b'1'; 64 * 1024];
+                let mut sent = 0;
+                let mut ok = out.write_all(head.as_bytes()).is_ok();
+                while ok && sent < at_once {
+                    let n = chunk.len().min(at_once - sent);
+                    ok = out.write_all(&chunk[..n]).is_ok();
+                    sent += n;
+                }
+                // Then it trickles for minutes, so that a reader that is still there keeps it
+                // going: `gone` is only ever set by a write that fails.
+                while ok && sent < promised && sent < at_once + 15_000 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    ok = out.write_all(b"1").is_ok();
+                    sent += 1;
+                }
+                if !ok {
+                    watch.gone.store(true, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    (port, watch)
+}
+
+/// A server that reads the request and then says nothing, until whoever asked closes the
+/// connection: `gone` is then set.
+fn silent() -> (u16, Watch) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let watch = Watch::default();
+    let mine = watch.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let watch = mine.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                if read_request(&mut reader).is_none() {
+                    return;
+                }
+                watch.started.store(true, Ordering::SeqCst);
+                let stream = reader.into_inner();
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(100)))
+                    .unwrap();
+                let mut one = [0u8; 1];
+                let mut stream = stream;
+                // Five minutes at most; `gone` is only set by the other side closing.
+                for _ in 0..3000 {
+                    match stream.read(&mut one) {
+                        Ok(0) => {
+                            watch.gone.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(_) => {
+                            watch.gone.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (port, watch)
 }
 
 /// `ssoxy web mcp` over a home of its own, with a recipe in its catalog, and its lines.
@@ -138,6 +264,22 @@ impl Mcp {
                 return v["result"].clone();
             }
         }
+    }
+
+    /// Sends a call and does not wait for its answer: its request id.
+    fn begin_call(&mut self, tool: &str, args: Value) -> u64 {
+        self.id += 1;
+        let request = json!({"jsonrpc": "2.0", "id": self.id, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}});
+        writeln!(self.stdin, "{request}").unwrap();
+        self.id
+    }
+
+    /// The host gives up on request `id`.
+    fn cancel(&mut self, id: u64) {
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": id, "reason": "the user stopped it"}});
+        writeln!(self.stdin, "{note}").unwrap();
     }
 
     fn call(&mut self, tool: &str, args: Value) -> Value {
@@ -345,11 +487,10 @@ fn an_allow_taken_away_while_the_server_runs_stops_the_next_call() {
 }
 
 #[test]
-fn an_answer_over_the_cap_ends_the_call_with_that_error_and_does_not_hang() {
-    // 17 MiB of answer, one over the 16 the tool reads: the command is stopped, not waited for.
-    let big: &'static str =
-        Box::leak(format!("[{}]", "1,".repeat(9 * 1024 * 1024)).into_boxed_str());
-    let (port, _) = upstream(big);
+fn an_answer_over_the_cap_ends_the_call_with_that_error_and_stops_the_command() {
+    // 17 MiB at once, one over the 16 the tool reads, and then a byte every 20 ms: a command that
+    // is left running keeps reading it, and the server never sees it go.
+    let (port, watch) = endless(17 * 1024 * 1024, 64 * 1024 * 1024);
     let (dir, _) = ready(port);
     let mut mcp = Mcp::start(dir.path());
     let started = std::time::Instant::now();
@@ -359,10 +500,33 @@ fn an_answer_over_the_cap_ends_the_call_with_that_error_and_does_not_hang() {
         .as_str()
         .unwrap();
     assert!(said.contains("16 MiB"), "{got}");
+    // Far under the 330 s a call may take: it was cut at the cap, not at the end of the answer.
     assert!(
-        started.elapsed() < Duration::from_secs(60),
+        started.elapsed() < Duration::from_secs(120),
         "it took {:?}",
         started.elapsed()
+    );
+    assert!(
+        Watch::wait(&watch.gone, 60),
+        "the command is still reading the answer"
+    );
+}
+
+#[test]
+fn a_call_the_host_cancels_stops_its_command() {
+    let (port, watch) = silent();
+    let (dir, _) = ready(port);
+    let mut mcp = Mcp::start(dir.path());
+    let id = mcp.begin_call("fake_list_things", json!({"ids": ["dev-001"]}));
+    assert!(
+        Watch::wait(&watch.started, 60),
+        "the request never reached the server"
+    );
+    assert!(!watch.gone.load(Ordering::SeqCst));
+    mcp.cancel(id);
+    assert!(
+        Watch::wait(&watch.gone, 60),
+        "the command is still waiting for the answer of a call nobody wants"
     );
 }
 
@@ -392,4 +556,33 @@ fn a_wildcard_allow_serves_the_tools_only_once_their_settings_are_set() {
     ));
     // Or the host named, as the docs say to: served, and a call says where the key goes.
     assert!(served(r#"{"allow": ["127.0.0.1"]}"#));
+}
+
+#[test]
+fn a_half_edited_config_is_said_and_not_taken_for_a_missing_setting() {
+    let (port, seen) = upstream(LIST);
+    let (dir, config) = ready(port);
+    let mut mcp = Mcp::start(dir.path());
+    let ids = json!({"ids": ["dev-001"]});
+    assert_eq!(mcp.call("fake_list_things", ids.clone())["isError"], false);
+    // The user is in the middle of an edit: the file is not valid now.
+    std::fs::write(
+        &config,
+        r#"{"allow": ["127.0.0.1"], "web": {"settings": {"fake": {"key": "AIzaHalf"#,
+    )
+    .unwrap();
+    let got = mcp.call("fake_list_things", ids);
+    assert_eq!(got["isError"], true, "{got}");
+    let e = &got["structuredContent"]["error"];
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not read the config file"),
+        "{got}"
+    );
+    assert!(!got.to_string().contains("is not set"), "{got}");
+    // What the file holds is not quoted.
+    assert!(!got.to_string().contains("AIzaHalf"), "{got}");
+    assert_eq!(seen.lock().unwrap().len(), 1, "no second request was made");
 }

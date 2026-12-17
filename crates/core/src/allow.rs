@@ -226,12 +226,16 @@ pub struct NotAllowed {
     pub file: PathBuf,
 }
 
+/// What [`NotAllowed`] says between the host and the file: a command's caller that has only the
+/// words to go by (`ssoxy request` run as a child) tells this refusal from the extension's by it.
+pub const NOT_IN_ALLOW: &str = "is not in `allow` in";
+
 impl std::fmt::Display for NotAllowed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { host, file } = self;
         write!(
             f,
-            "site_not_allowed: {host} is not in `allow` in {}, so ssoxy won't use your session \
+            "site_not_allowed: {host} {NOT_IN_ALLOW} {}, so ssoxy won't use your session \
              there. If you trust it, allow it once with `ssoxy allow add {host}`",
             file.display()
         )
