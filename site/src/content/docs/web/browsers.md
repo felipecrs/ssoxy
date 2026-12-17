@@ -52,7 +52,7 @@ Two settings decide it, and they are about different things:
   [ADR 0056](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0056-own-browser-lab-and-leaks.md): the checks
   of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Until a live check shows it passes
   their bot checks, the sites marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping,
-  Magazine Luiza, Casas Bahia, Shopee, Booking.com) never load in it: searches leave them out and list each under
+  Magazine Luiza, Casas Bahia, Shopee, Facebook Marketplace, Booking.com) never load in it: searches leave them out and list each under
   `skipped`, and an agent that names one gets a `extension_required` error that says how to
   switch to `extension`.
 

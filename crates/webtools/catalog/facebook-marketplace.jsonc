@@ -1,0 +1,86 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+//
+// Facebook Marketplace is a classifieds site: people ask their own price for used things, some give
+// them away, and the results are the ones near the place the account is set to. So a price here
+// isn't a store's, and it stays out of searches and price comparisons unless named
+// (`--source facebook_marketplace`).
+//
+// Measured 2026-12-17 with ssoxy 0.12.6, the `extension` method, in a browser signed in to
+// Facebook, in Brazilian Portuguese: the results page is read from the browser's own tab, as the
+// account sees it. The entry loads only there (`"browser": "user"`): the session is the one the
+// page loads with, and ssoxy copies it to no other browser. facebook.com has to be allowed in the
+// extension first: until it is, `ssoxy web catalog check facebook_marketplace` answers `allow`.
+//
+// What the page did:
+// - `/marketplace/search/?query=...` redirects to `/marketplace/<city id>/search/?query=...`: the
+//   place comes from the account, never from the address, so the entry's address names none.
+// - It drew 24 result cards at load for "bicicleta" (counted in three reads) and 23 for
+//   "playstation 5" (one read). The entry reads that first screen and has no `paging` or
+//   `scroll`: the page most likely draws more as it is scrolled, which wasn't tried, and ssoxy
+//   doesn't scroll a signed-in Facebook page.
+// - Every card is one link to `/marketplace/item/<id>/` with a few `?ref=search&tracking=...`
+//   parameters, and holds three lines: the price, the title and the city (`Porto Alegre, RS`), in
+//   that order. A listing that was just posted has an "Acabou de chegar" pill over its picture,
+//   which is neither the title nor the price. A lowered price shows the old one after it ("R$750
+//   R$800": in all the cards that showed two, the first was the lower), and a free listing shows
+//   "Gratuito" where a price goes.
+// - The classes are generated (`x1gslohp xkh6y0r`) and change without notice, so the fields read
+//   the position of a line in the card, which is steadier.
+// - A search with no result (one nonsense query) showed no card: the answer is an empty list,
+//   after the wait for `ready` (11 s).
+//
+// Not read, because a `shop` result has no such field: the city a listing is in and whether it was
+// just posted. A free listing has no `price` (0 is no price, and the answer says `no_price:
+// not_read`), so its `availability` says "Gratuito".
+//
+// Not checked: other languages (the words "Gratuito" and "Acabou de chegar", and the prices' `R$`,
+// are Brazilian Portuguese), a sponsored card, a vehicle or real estate card (they may show more
+// lines), the sort and price filters in the address, more than one page of results, what a
+// signed-out visitor sees, and whether Marketplace ever shows other listings under a "no results"
+// notice, as OLX does and its entry marks `related` (this entry has no equivalent).
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "facebook_marketplace",
+      "name": "Facebook Marketplace",
+      "kind": "shop",
+      "test": { "query": "bicicleta", "min": 5, "fields": ["title", "url", "price"] },
+      // Signed in; signed out not checked. The catalog's "needs sign-in" says this entry was read
+      // signed in, not that Facebook refuses a signed-out visitor.
+      "sign_in": true,
+      "currency": "BRL",
+      // Every price seen was in whole reais: the dot in "R$10.000" groups thousands.
+      "decimal": ",",
+      "default": false,
+      // Only the user's browser, signed in to Facebook: its session is what the page loads with.
+      "browser": "user",
+      "url": "https://www.facebook.com/marketplace/search/?query={query}",
+      // The cards are drawn after the page loads.
+      "ready": "a[href*='/marketplace/item/']",
+      "each": "a[href*='/marketplace/item/']",
+      "fields": {
+        // The listing's own number: "/marketplace/item/100000000000001/".
+        "id": { "attr": "href", "matches": "/marketplace/item/(\\d+)" },
+        // Without `ref`, `tracking` and the other parameters Facebook adds.
+        "url": { "attr": "href", "strip_query": true },
+        // The card's link holds a picture and, under it, the price, the title and the city.
+        "title": "a > div > div:nth-child(2) > div:nth-child(2)",
+        // "R$1.500 R$2.000": the price, and the old one when it was lowered. `words`, because the
+        // two sit in elements of their own.
+        "price": { "css": "a > div > div:nth-child(2) > div:nth-child(1)", "words": true },
+        "was_price": {
+          "css": "a > div > div:nth-child(2) > div:nth-child(1)",
+          "words": true,
+          "matches": "R\\$ ?[\\d.,]+ (R\\$ ?[\\d.,]+)"
+        },
+        // Where a price goes, a listing that is given away says so.
+        "availability": {
+          "css": "a > div > div:nth-child(2) > div:nth-child(1)",
+          "words": true,
+          "matches": "^(Gratuito)$"
+        }
+      }
+    }
+  ]
+}

@@ -21,6 +21,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("casasbahia", "casasbahia.html"),
     ("shopee", "shopee.html"),
     ("olx", "olx.html"),
+    ("facebook_marketplace", "facebook-marketplace.html"),
     ("google_shopping", "google-shopping.html"),
     ("comparemania", "comparemania.html"),
     ("booking", "booking.html"),
