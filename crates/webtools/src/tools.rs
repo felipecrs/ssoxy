@@ -2107,11 +2107,11 @@ impl<B: Browse> Web<B> {
 
     /// Tells the user, once per site and run, that `url` needs them: a captcha, a sign-in or a
     /// consent page (`e`) that ssoxy never answers for them. A line on stderr and a desktop
-    /// notification, saying what `error`, the answer, says (`refused` knows the cause: the
-    /// extension may be what keeps the session out) and has them do: not at all when there is
-    /// nothing for them to do, or when their yes already has the page load again. Only the
-    /// `user` text, which names the site: the card an overlay draws cuts a long text, and what
-    /// they have to do must not be what it cuts.
+    /// notification with what `error`, the answer, has them do (`refused` knows the cause: the
+    /// extension may be what keeps the session out): not at all when there is nothing for them
+    /// to do, or when their yes already has the page load again. Only the `user` text, which
+    /// names the site: the card an overlay draws cuts a long text, and what they have to do must
+    /// not be what it cuts.
     fn tell_user(&self, url: &Url, e: &Refusal, error: &anyhow::Error) {
         if e.page().is_none() || error.is::<Granted>() {
             return;

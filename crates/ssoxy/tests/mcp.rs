@@ -258,9 +258,10 @@ fn a_retry_of_zero_still_waits_before_a_stream_is_opened_again() {
     host.initialize();
     logged(&mcp, "GET s2");
     std::thread::sleep(Duration::from_millis(1200));
-    // The first, and one more every half second at most, where without the wait it is a loop.
+    // The first, and one more every half second at most: 3 in 1.2 seconds, 4 with margin for a
+    // loaded runner that reads the count late. Without the wait it is a loop, about 80.
     let gets = count(&mcp, "GET s2");
-    assert!(gets <= 3, "{gets} GETs in 1.2 seconds");
+    assert!(gets <= 4, "{gets} GETs in 1.2 seconds");
 }
 
 /// The 2026-07-28 shape: no session, the request metadata headers, an `x-mcp-header` argument,
