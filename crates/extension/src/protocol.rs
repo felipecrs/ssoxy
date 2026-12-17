@@ -12,7 +12,7 @@ pub const PROTOCOL: u64 = 2;
 /// ssoxy's own version, which the host announces in `ready` and `status`.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The oldest extension that has everything this ssoxy uses (ADR 0078). An extension's version is
+/// The oldest extension that has everything this ssoxy uses (ADR 0079). An extension's version is
 /// that of the release that last changed it (`.github/extension-version.sh`), so this is a
 /// release's version too. A pull request that makes ssoxy rely on something new in the extension
 /// sets it to the release that will carry that change, and no other pull request touches it

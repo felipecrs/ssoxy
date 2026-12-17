@@ -103,7 +103,7 @@ fn refused(code: &str, text: impl Into<String>) -> Value {
 }
 
 /// The host's `ready`: who it serves, and, with `update_extension`, the version the extension
-/// that announced `extension` must update to (ADR 0078). The field is there only when it matters,
+/// that announced `extension` must update to (ADR 0079). The field is there only when it matters,
 /// so an extension that doesn't know it (every one before it) reads `ready` as ever.
 fn ready(served: Option<&str>, extension: Option<&str>) -> Value {
     let mut msg =

@@ -87,7 +87,7 @@ export const NOT_SYNCED = "Removed here, but the sync storage refused the change
 export function connection({ status, code, host, protocol, needs, browser, name }, after) {
   if (status === "ready" && host?.update) {
     // ssoxy works with this extension, but uses what only a newer one has. The binary says so, since only it
-    // knows what it uses (docs/adr/0078-the-binary-tells-the-extension-when-to-update.md).
+    // knows what it uses (docs/adr/0079-the-binary-tells-the-extension-when-to-update.md).
     return {
       state: "warn",
       title: "Update the extension",

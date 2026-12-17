@@ -1265,7 +1265,7 @@ fn an_extension_that_says_nothing_is_the_stores_040_and_is_told_to_update() {
     silent.disconnect();
 }
 
-/// ADR 0078: the host says in `ready` which version an older extension must update to.
+/// ADR 0079: the host says in `ready` which version an older extension must update to.
 #[test]
 fn an_extension_older_than_ssoxy_needs_is_told_so_in_ready() {
     // (the version it says, what `ready` carries)

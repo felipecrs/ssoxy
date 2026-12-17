@@ -1,4 +1,4 @@
-//! The extension's `sites.js` as the popup and the welcome page use it (docs/adr/0078-the-binary-tells-the-extension-when-to-update.md):
+//! The extension's `sites.js` as the popup and the welcome page use it (docs/adr/0079-the-binary-tells-the-extension-when-to-update.md):
 //! the status line names the ssoxy that is connected, and says to update the extension when ssoxy
 //! says so. It runs the real file under `node` (`tests/connection.mjs`) against a fake DOM that keeps
 //! text. Skipped on a machine without node, never in CI.

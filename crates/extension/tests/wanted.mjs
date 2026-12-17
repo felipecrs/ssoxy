@@ -336,7 +336,7 @@ const action = (opens = () => true) => {
     { type: "read", id: 6, page: { html: "x" } },
   ]);
 
-  // What the host says of an update is kept for the popup (ADR 0078): the version ssoxy needs, when
+  // What the host says of an update is kept for the popup (ADR 0079): the version ssoxy needs, when
   // it says one; nothing, or anything that isn't a version, is no update.
   const hostAfter = async (msg) => (await ctx.onMessage({ type: "ready", protocol: 2, version: "0.13.0", ...msg }), plain(vm.runInContext("host", ctx)));
   assert.deepEqual(await hostAfter({ update_extension: "0.13.0" }), { protocol: 2, version: "0.13.0", update: "0.13.0" });

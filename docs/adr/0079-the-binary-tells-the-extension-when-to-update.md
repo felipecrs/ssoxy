@@ -1,4 +1,4 @@
-# ADR 0078: The binary tells the extension when to update
+# ADR 0079: The binary tells the extension when to update
 
 Status: accepted (2026-12-17). Adds to [ADR 0029](0029-cheap-to-maintain.md) ("The binary and the
 extension update apart") and [ADR 0036](0036-extension-protocol-v2.md), whose `protocol` says only

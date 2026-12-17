@@ -1,5 +1,5 @@
 // Runs the extension's sites.js `connection()` and `statusLine()` (what the popup and the welcome page
-// say about ssoxy: connected, which versions, and when to update, ADR 0078) against a fake of the DOM
+// say about ssoxy: connected, which versions, and when to update, ADR 0079) against a fake of the DOM
 // that only keeps text, for tests/connection.rs. Exits non-zero, saying what failed.
 import assert from "node:assert/strict";
 import { join } from "node:path";

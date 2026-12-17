@@ -709,7 +709,7 @@ async fn the_popup_says_which_side_to_update_when_ssoxy_and_the_extension_differ
 }
 
 /// The status line names the ssoxy that answered and the footer the extension's own version; an
-/// ssoxy that says the extension is old (ADR 0078) turns the status into an update notice.
+/// ssoxy that says the extension is old (ADR 0079) turns the status into an update notice.
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn the_popup_names_ssoxy_and_says_when_the_extension_is_old() {

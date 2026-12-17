@@ -66,7 +66,7 @@ says to update the extension in that browser. That is the feature check ADR 0029
 number to raise for each feature. It matters because an extension update waits days in the stores,
 and equality of the number would stop every user in that time if it changed for each feature.
 What a newer ssoxy uses of an extension without a new request type (a field the old one ignores) is
-told by the extension's version instead: [ADR 0078](0078-the-binary-tells-the-extension-when-to-update.md).
+told by the extension's version instead: [ADR 0079](0079-the-binary-tells-the-extension-when-to-update.md).
 
 When they differ, the older one updates:
 

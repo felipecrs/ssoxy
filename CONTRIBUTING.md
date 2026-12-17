@@ -210,7 +210,7 @@ only a newer extension acts on, a new kind of request) sets `MIN_EXTENSION` in
 `crates/extension/src/protocol.rs` to the version of the release that will carry that change: the
 next minor, `0.N.0`. ssoxy then tells the extension, and says in `ssoxy setup` and the dashboard,
 when it is older than that. Only such a pull request touches it: a change that only fixes or hardens
-the extension leaves it alone ([ADR 0078](docs/adr/0078-the-binary-tells-the-extension-when-to-update.md)).
+the extension leaves it alone ([ADR 0079](docs/adr/0079-the-binary-tells-the-extension-when-to-update.md)).
 
 ## Releases
 
