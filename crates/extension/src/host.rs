@@ -355,11 +355,20 @@ async fn ask(
     )
 }
 
-/// The longest message over [`MAX_FRAME`] that is read through: the answer of an extension without
-/// the guard (`MAX_ANSWER` in `background.js`), which sent it whole. Reading it costs no memory but
-/// waits for every byte, so a length past this is taken for a stream out of step and ends the host,
-/// as any over the limit did before.
+/// The longest message over [`MAX_FRAME`] that is read through, so that the answer of an extension
+/// without the guard (`MAX_ANSWER` in `background.js`) fails its own request. Chrome documents 64
+/// MiB for a message to the host, and that is what bounds one: a longer one comes from a browser
+/// that doesn't enforce it.
+///
+/// Reading through waits for every byte, so a length past this ends the host, as any over the limit
+/// did before: it is taken for a stream out of step. Such a stream is read as text, and every byte
+/// of the extension's compact JSON is at least 0x20 (control characters are escaped, and nothing
+/// is spaced out), so four bytes inside a message make a length of at least 0x2020_2020, about
+/// 514 MiB. Any cap below that refuses it; this one is four times [`MAX_FRAME`], 256 MiB. Four
+/// bytes that reach into the next message's binary length prefix can read small, so this is a
+/// guard against a stream read as text, not against every way of being out of step.
 const MAX_SKIP: usize = 4 * MAX_FRAME;
+const _: () = assert!(MAX_SKIP < 0x2020_2020);
 
 /// Reads one message; `None` at the end of the stream. One over the limit is an error, unless
 /// `skip` says to read it through (up to [`MAX_SKIP`]), which leaves the stream in step: it then
@@ -374,7 +383,15 @@ async fn read_frame(r: &mut (impl AsyncRead + Unpin), skip: bool) -> io::Result<
     }
     let announced = u32::from_ne_bytes(prefix);
     let len = match frame_len(prefix) {
-        Err(_) if skip && announced as usize <= MAX_SKIP => {
+        Err(e) if skip => {
+            if announced as usize > MAX_SKIP {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{e}, and over the {MAX_SKIP} that are read through: the stream is taken to be out of step"
+                    ),
+                ));
+            }
             return too_large(r, announced).await.map(Some);
         }
         len => len?,
@@ -874,5 +891,118 @@ mod ask_tests {
         let mut past = std::io::Cursor::new(((MAX_SKIP + 1) as u32).to_ne_bytes());
         let err = read_frame(&mut past, true).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "message of {} bytes is over the {MAX_FRAME}-byte limit, and over the {MAX_SKIP} \
+                 that are read through: the stream is taken to be out of step",
+                MAX_SKIP + 1
+            )
+        );
+    }
+
+    /// What `MAX_SKIP` is for: a stream out of step is read as text, and four bytes inside a
+    /// message of the extension's JSON (multibyte text and escaped control characters included)
+    /// read as a length are over the cap, so the host ends instead of waiting for bytes that never
+    /// come. Four bytes that reach into the next message's length prefix are not: the last three of
+    /// one and the first of a short prefix read small.
+    #[test]
+    fn four_bytes_inside_the_extensions_json_are_a_length_over_the_cap() {
+        let sample = json!({
+            "type": "read", "id": 7, "url": "https://a.test/",
+            "page": { "html": "<p>中文 \u{1F600} \"quoted\"\n\ttab</p>" },
+        })
+        .to_string();
+        for window in sample.as_bytes().windows(4) {
+            let len = u32::from_ne_bytes(window.try_into().unwrap());
+            assert!(len as usize > MAX_SKIP, "{window:?} reads as {len}");
+        }
+        let stream = [sample.as_bytes(), &encode(b"{}")].concat();
+        let across = &stream[sample.len() - 3..=sample.len()];
+        assert!(u32::from_le_bytes(across.try_into().unwrap()) as usize <= MAX_SKIP);
+    }
+
+    /// An oversize message through the host's real stdin, a pipe the browser fills, where the other
+    /// tests read memory: the test runs itself as a child (`CHILD` set) that reads one message from
+    /// its own stdin as `forward` does, while a thread of this process writes it into the pipe. The
+    /// child gets `LIMIT`, then it is killed and the test fails: a hang costs a minute, not the run.
+    // macOS CI hung in a test step that ran this test (2026-12-17, #363) and the cause is unknown, so
+    // it runs only where it has passed; the in-memory tests above cover every platform.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn an_oversize_message_is_read_through_a_real_pipe() {
+        use std::{
+            io::{Read, Write},
+            process::Stdio,
+            time::{Duration, Instant},
+        };
+        const CHILD: &str = "SSOXY_TEST_READS_STDIN";
+        const ME: &str = "host::ask_tests::an_oversize_message_is_read_through_a_real_pipe";
+        // The read takes under a second: the limit is for a hang, not a speed.
+        const LIMIT: Duration = Duration::from_secs(60);
+        if std::env::var_os(CHILD).is_some() {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let body = rt
+                .block_on(read_frame(&mut tokio::io::stdin(), true))
+                .unwrap()
+                .unwrap();
+            println!("{CHILD}={}", String::from_utf8(body).unwrap());
+            return;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", ME, "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Each pipe has a thread of its own, so that neither waits on the other (a child that wrote
+        // much before it read, or a full pipe) and this thread only waits, with a deadline. The
+        // writer closes the child's stdin when it ends.
+        let mut pipe = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            let tail = br#","type":"read","id":5}"#;
+            pipe.write_all(&(MAX_FRAME as u32 + 1).to_ne_bytes())?;
+            let spaces = [b' '; 1 << 16];
+            let mut left = MAX_FRAME + 1 - tail.len();
+            while left > 0 {
+                let n = left.min(spaces.len());
+                pipe.write_all(&spaces[..n])?;
+                left -= n;
+            }
+            pipe.write_all(tail)
+        });
+        let mut stdout = child.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            stdout.read_to_end(&mut said).map(|_| said)
+        });
+        let deadline = Instant::now() + LIMIT;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                // Both threads end with the child: its pipes close.
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the child was still reading after {LIMIT:?}, and was killed");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let wrote = writer.join().unwrap();
+        let said = String::from_utf8_lossy(&reader.join().unwrap().unwrap()).into_owned();
+        // A child that ran no test (this one was renamed) must not pass for one that read the message.
+        assert!(
+            status.success() && said.contains(" 1 passed"),
+            "the child did not run `{ME}` and pass: {said}"
+        );
+        wrote.unwrap();
+        let (_, line) = said.split_once(&format!("{CHILD}=")).expect("the answer");
+        let msg: Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+        assert_eq!(msg["code"], code::TOO_LARGE);
+        assert_eq!(msg["id"], 5);
     }
 }
