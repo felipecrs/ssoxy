@@ -38,7 +38,7 @@ folder, and a test in the `ssoxy` crate checks it. The `agent-plugins` job of
 key that can write to that one repository. The job runs only while the repository variable
 `AGENT_PLUGINS` is `true`.
 
-Setup, not done yet:
+Setup, already done for `felipecrs/agent-plugins`:
 
 1. The public repository `felipecrs/agent-plugins`, created with an initial commit on `master` (a
    README will do: the job checks out `master` and can't push the first commit to an empty
@@ -47,9 +47,6 @@ Setup, not done yet:
    `AGENT_PLUGINS_DEPLOY_KEY` of the environment `agent-plugins` in this repository, which accepts only
    release tags (`ssh-keygen -t ed25519`; rotate it as the tap's).
 3. The repository variable `AGENT_PLUGINS` set to `true`.
-
-Until the repository has its first push, the install commands on
-[the guide](../site/src/content/docs/guides/agent-plugin.md) can't work.
 
 ## winget
 
