@@ -1726,6 +1726,10 @@ fn web(b: &BrowserArgs, pictures: bool) -> Result<(Web<Browser>, Vec<Arc<Browser
     // `extension` start (ADR 0068).
     let method = b.method.unwrap_or_else(|| config.web_method());
     let render = b.render.or_else(|| config.web_render());
+    // Set here, not in `build`: it is one per process, and a test of `build` must not set it.
+    if method == Method::Extension {
+        ssoxy_extension::use_browser(extension_browser(b.browser, &config)?);
+    }
     let (web, browser) = build(b, &paths, &config, method, render, attended, true)?;
     // The user's browser gives no picture, so `screenshot` has a browser of ssoxy's own, which
     // starts only when it is asked for one, and finds no page of any other tool (ADR 0069).
@@ -1754,7 +1758,6 @@ fn build(
     let Browsers { session, loads } = browsers(method, b.browser, render, config, first_installed)?;
     let (via, cookies): (Via, Option<Arc<dyn CookieSource>>) = match method {
         Method::Extension => {
-            ssoxy_extension::use_browser(extension_browser(b.browser, config)?);
             // The user's own browser loads the pages. With `render`, ssoxy starts one of its own
             // and copies the session in, as the extension hands it over for a site the user
             // allowed there.
