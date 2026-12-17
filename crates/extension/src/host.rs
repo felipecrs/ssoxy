@@ -363,8 +363,10 @@ async fn ask(
 /// Reading through waits for every byte, so a length past this ends the host, as any over the limit
 /// did before: it is taken for a stream out of step. Such a stream is read as text, and every byte
 /// of the extension's compact JSON is at least 0x20 (control characters are escaped, and nothing
-/// is spaced out), so four of them make a length of at least 0x2020_2020, about 539 MB. Any cap
-/// below that refuses it; this one is four times [`MAX_FRAME`], 256 MiB.
+/// is spaced out), so four bytes inside a message make a length of at least 0x2020_2020, about
+/// 514 MiB. Any cap below that refuses it; this one is four times [`MAX_FRAME`], 256 MiB. Four
+/// bytes that reach into the next message's binary length prefix can read small, so this is a
+/// guard against a stream read as text, not against every way of being out of step.
 const MAX_SKIP: usize = 4 * MAX_FRAME;
 const _: () = assert!(MAX_SKIP < 0x2020_2020);
 
@@ -899,11 +901,13 @@ mod ask_tests {
         );
     }
 
-    /// What `MAX_SKIP` is for: a stream out of step is read as text, and four bytes of the
-    /// extension's JSON (multibyte text and escaped control characters included) read as a length
-    /// are over the cap, so the host ends instead of waiting for bytes that never come.
+    /// What `MAX_SKIP` is for: a stream out of step is read as text, and four bytes inside a
+    /// message of the extension's JSON (multibyte text and escaped control characters included)
+    /// read as a length are over the cap, so the host ends instead of waiting for bytes that never
+    /// come. Four bytes that reach into the next message's length prefix are not: the last three of
+    /// one and the first of a short prefix read small.
     #[test]
-    fn four_bytes_of_the_extensions_json_are_a_length_over_the_cap() {
+    fn four_bytes_inside_the_extensions_json_are_a_length_over_the_cap() {
         let sample = json!({
             "type": "read", "id": 7, "url": "https://a.test/",
             "page": { "html": "<p>中文 \u{1F600} \"quoted\"\n\ttab</p>" },
@@ -913,6 +917,9 @@ mod ask_tests {
             let len = u32::from_ne_bytes(window.try_into().unwrap());
             assert!(len as usize > MAX_SKIP, "{window:?} reads as {len}");
         }
+        let stream = [sample.as_bytes(), &encode(b"{}")].concat();
+        let across = &stream[sample.len() - 3..=sample.len()];
+        assert!(u32::from_le_bytes(across.try_into().unwrap()) as usize <= MAX_SKIP);
     }
 
     /// An oversize message through the host's real stdin, a pipe the browser fills, where the other
@@ -957,7 +964,11 @@ mod ask_tests {
         drop(pipe);
         let out = child.wait_with_output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "the child failed: {said}");
+        // A child that ran no test (this one was renamed) must not pass for one that read the message.
+        assert!(
+            out.status.success() && said.contains(" 1 passed"),
+            "the child did not run `{ME}` and pass: {said}"
+        );
         wrote.unwrap();
         let (_, line) = said.split_once(&format!("{CHILD}=")).expect("the answer");
         let msg: Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
