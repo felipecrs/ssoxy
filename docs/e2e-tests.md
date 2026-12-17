@@ -144,7 +144,8 @@ before anything else that moves focus.
   Wayland suites install the current Chrome, and the first line of `tests.log` says which version
   the run used. Google publishes no versioned URL or hash for the MSI, and a hash pinned on the
   latest one went wrong at every release and failed every run until a bump merged. A Chrome release
-  that breaks the capture method now fails the next run instead.
+  that breaks the capture method now fails the next run instead
+  ([ADR 0071](adr/0071-the-e2e-vm-floats-chrome.md)).
 - Only one local run can go at a time, since runs share the VM's container and cache.
 - Clipboard history in the VM records nothing, not even a copy made in Notepad, until Suggested
   actions is off too (ADR 0007, "The clipboard"), so `e2e/logon.ps1` turns history on and Suggested

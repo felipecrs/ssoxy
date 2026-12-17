@@ -475,6 +475,8 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         })?;
         fs::remove_file(vm.file("provisioned"))?;
         fs::remove_file(vm.file(consts::CHROME_MSI_NAME))?;
+        // Chrome floats, so the next image build takes the then-current MSI, not this one.
+        fs::remove_file(linux.host_path(&chrome))?;
         linux.cmd("touch").arg(&built).run()?;
     }
 

@@ -2,8 +2,9 @@
 //! (renovate.json). xtask compiles this file too.
 
 /// Runs the VM. Pinned by tag and digest, which Renovate bumps together in a pull request that
-/// merges itself once the VM suite passes on the new image. Its custom manager reads this line's
-/// shape (`const DOCKUR_IMAGE: &str = "<image>:<tag>@sha256:<digest>";`), so keep it.
+/// merges itself once the VM suite passes on the new image. Its custom manager reads this exact
+/// shape on one line (`const DOCKUR_IMAGE: &str = "image:tag@sha256:hex";`): if it changes, Renovate
+/// stops updating it without a word, so run `renovate --platform=local --dry-run=extract` after.
 pub const DOCKUR_IMAGE: &str = "docker.io/dockurr/windows:6.06@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea";
 
 /// Google Chrome's enterprise MSI. The screen method drives whatever Chrome it finds in a standard
