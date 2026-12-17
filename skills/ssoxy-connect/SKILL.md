@@ -44,6 +44,8 @@ change the site.
   [teamcity](references/mcp-servers/teamcity.md), [vault](references/mcp-servers/vault.md).
 - REST APIs: [gmail-calendar-tasks](references/apis/gmail-calendar-tasks.md): Gmail, Calendar and Tasks, with
   Google's own routes first and `--sapisid-origin` for Calendar on a browser session;
+  [google-home](references/apis/google-home.md): Google Home's devices as unofficial, read-only MCP
+  tools of `ssoxy web mcp` (an API tool), for when Google's Home MCP server is not an option;
   [youtrack](references/apis/youtrack.md): a browser session gave a guest in the one
   report so far, and the page says what to use.
 

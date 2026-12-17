@@ -22,6 +22,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. Give the store's id (`mercadolivre`) or its name; one CompareMania has no page for is looked up in its list of its most popular stores, then with its punctuation gone (`Trip.com` is `tripcom`) and without a domain at the end (`Booking.com` is `Booking`). When none is found, the error names the closest stores in that list and the pages tried: CompareMania may still have a page for a store outside it. |
 | `search_promos` | Points promotions that still run, from CompareMania (signed in): a bonus for moving points from a bank to an airline program, points sold with a bonus or a discount, club sign-ups and upgrades. Each gives its `title`, `kind`, `from` and `to` programs, the most it pays as `bonus` (in percent: the program's rules may pay less), its last day `until`, and its page. Those past their last day are left out, give or take a day for the time zone; `program` keeps only those that name it. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for you](/web/actions/). |
+| `<service>_<tool>` | The tools of an [API tool](/web/api-tools/) entry, such as `google-home_list_devices`: a service's own API, read with your session, only for a service whose hosts you allowed. |
 
 ## Prices after cashback
 

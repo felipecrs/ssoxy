@@ -1,0 +1,117 @@
+---
+title: API tools
+description: "Serve a service's own web API as MCP tools when it has no MCP server an agent can use: one catalog file, your session, and only the fields the file maps."
+sidebar:
+  order: 11
+---
+
+Some services have no MCP server an agent can use: it is limited to a paid plan, or needs an OAuth
+client or an admin. Their web apps still work in your browser, and ssoxy holds that session. An
+**API tool** is a catalog entry that declares MCP tools for such a service. Each tool is one request
+to the web app's own API, made with your session, and a mapping from the answer to named fields.
+**Only the mapped fields reach the agent**: a token, an address or an e-mail that the answer holds is
+never read, so it can't be repeated.
+
+Built in: [Google Home](/recipes/apis/google-home/), read-only. Why it works this way is in
+[ADR 0076](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0076-api-tools.md).
+
+These tools are **unofficial**. They call the API the service's own web app calls, which the service
+can change without notice, and every tool's description says so and links the official route when
+there is one. Use the official route where you can.
+
+```mermaid
+flowchart LR
+  A[Agent] -->|"google-home_list_devices"| M[ssoxy web mcp]
+  M -->|"request, with the setting"| R[ssoxy request]
+  R -->|"your session"| S[The service's web API]
+  S -->|"the whole answer"| R
+  R --> M
+  M -->|"only the mapped fields"| A
+```
+
+## Turn one on
+
+1. Allow the host the tools call, as for any site: `ssoxy allow add <host>`. The entry's page says
+   which, and in the browser's extension too, if you use it (see [Browsers](/web/browsers/)).
+2. Set what the entry asks for, once, in the [config file](/reference/configuration/):
+   `{"web": {"settings": {"<entry id>": {"<name>": "…"}}}}`. A tool called without a setting fails as
+   `invalid_input`, says which one is missing and where it is found, and the agent asks you. ssoxy reads the
+   file at each call: nothing restarts. ssoxy never ships such a value (a key of a web app is the
+   service's, and it can rotate).
+3. Restart `ssoxy web mcp` (your MCP host does) once after allowing the host: the list of tools is read
+   when it starts. A tool is served only when you allowed its hosts, so the list your host reads on
+   every turn holds just what you chose.
+
+The tools are named `<entry id>_<tool>`, so two services never clash. Reads need no confirmation.
+`access: write` is not supported yet: a file that asks for it is refused when it loads.
+
+## Write one
+
+It is one `.jsonc` file in the `catalog` folder, installed with `ssoxy web catalog add` like any
+[entry](/web/sites/), with no code. Copy [the Google Home one](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/google-home.jsonc).
+
+```jsonc
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [{
+    "id": "myhome",
+    "name": "My Home",
+    // The official route, when there is one: said in every tool's description.
+    "official": { "url": "https://example.com/mcp", "note": "the vendor's MCP server, a paid plan" },
+    // Set by the user once: web.settings.myhome.key
+    "settings": { "key": { "title": "The web app's API key", "about": "Network tab: the x-api-key of any request." } },
+    "tools": {
+      "get_devices": {
+        "title": "List the user's devices",
+        "params": { "ids": { "title": "Device ids, from list_devices", "type": "list", "max_items": 20 } },
+        "request": {
+          "url": "https://api.example.com/v1/devices",
+          "headers": { "X-Api-Key": "{key}", "Content-Type": "application/json+protobuf" },
+          "json": [[]],
+          "fill": [{ "at": "/0", "param": "ids", "each": ["{item}"] }]
+        },
+        "result": {
+          "list": "devices",
+          "each": "/1/6",
+          "fields": { "id": "/0/0", "name": "/3", "state": ["/9", "/10/1"] }
+        }
+      }
+    }
+  }]
+}
+```
+
+| Key | What it does |
+|-----|--------------|
+| `params` | What the agent gives, by name: `string`, `integer`, `boolean` or `list` of strings. A value is checked as an action's [param](/web/actions/) is: no control or invisible character, within its length. |
+| `request.url` | `https` (`http` only to the machine itself). `{name}` takes a param or a setting, percent-encoded, and can't be in the scheme or the host: a value can't send your session elsewhere. |
+| `request.headers` | Not `Authorization`, `Cookie`, `Host` or `Content-Length`: your session is the credential. |
+| `request.json`, `fill` | The body as a template. `{"at": "/0", "param": "x"}` puts the param at a JSON Pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)), which must hold `null` there. With `each`, a list param adds one element per item to the array at `at`, each a copy of `each` with `"{item}"` replaced. That is how a positional body (`application/json+protobuf`, the array index being the field's number minus one) takes a list. |
+| `request.sapisid_origin` | Sign the request as the Google web app at that origin ([ADR 0060](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0060-sign-requests-as-a-google-web-app.md)). |
+| `result.each` | A pointer to the answer's array: one item per element. Leave it out and the whole answer is one item. |
+| `result.fields` | The name of each field of an item and where its value is, relative to the element: a pointer, a list of pointers (the first that has a value), or `{"each": pointer, "fields": {…}}` for a list inside the item. A value is a string, a number or a boolean: a pointer that lands on an object or a list gives nothing, and the answer says so. |
+| `result.list`, `result.max` | The name of the list in the answer (default `items`) and how many it keeps (100 by default, 200 at most). |
+
+A tool answers `{"devices": [...], "devices_total": 7, "more": false, "warnings": []}`
+([the contract](/reference/for-agents/)). A list the answer lacks gives an empty one with a warning,
+and so do items that have none of the mapped fields: an answer whose layout the service changed
+does not pass for an empty account.
+
+## Check one
+
+`ssoxy web catalog check` loads pages and does not run API tools: a tool reads your account.
+
+- `ssoxy web catalog add file.jsonc` checks the file before it saves it: a placeholder in a host, a
+  `GET` with a body, a `fill` that finds nothing in `json`, a pointer that isn't one and a name over 64
+  characters all fail then, with the reason.
+- To check the mapping offline, as the built-in entries do, record an answer, replace the values in it
+  with invented ones, and test `ssoxy_webtools::api::map::result` against it:
+  `crates/webtools/tests/fixtures/api/<entry id>-<tool>.json`, and the tool's `test.fields` must be in
+  each item.
+- To check it live, allow the host, set the settings, and call the tool from your MCP host.
+
+The failures are the ones of [the error list](/web/errors/): `invalid_input` (a param, or a missing
+setting), `site_not_allowed`, `needs_user` (the session expired; sign in), `http_status` (the service
+said no: the status is in the error, its words never), and `other`. An error never holds the answer, a
+setting's value or a query string. The local log says a tool ran and how it ended; never what it was
+given or answered.

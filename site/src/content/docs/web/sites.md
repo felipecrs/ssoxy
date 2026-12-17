@@ -16,6 +16,9 @@ commands and MCP servers `run` and `mcp` take in place of a URL; both kinds of i
 To start an entry for a site that isn't in the catalog, let ssoxy draft one from a results page:
 [Draft an entry for a new site](/web/new/).
 
+An entry can also declare MCP tools for a service's own API, for a service with no MCP server an agent
+can use: [API tools](/web/api-tools/).
+
 To add an entry someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
 it, shows which hosts will load with your signed-in session, which hosts its actions act on
 when it has any, the marks it adds for
