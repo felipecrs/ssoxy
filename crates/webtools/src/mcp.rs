@@ -2,7 +2,7 @@
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25). A failed call answers `isError` with
 //! `{"error": Failure}` the same way, which the output schemas also describe.
 use crate::act::Acts;
-use crate::browser::Shoot;
+use crate::browser::{Shoot, Theme};
 use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
@@ -125,6 +125,10 @@ pub struct ScreenshotArgs {
     #[serde(default = "shot_height")]
     #[schemars(range(min = 200, max = 3840))]
     pub height: u32,
+    /// The page's colour scheme. A page with no style for it is unchanged. Leave out for the
+    /// browser's own scheme.
+    #[serde(default)]
+    pub theme: Option<Theme>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
@@ -741,6 +745,7 @@ impl<B: Acts + 'static> Server<B> {
             jpeg: matches!(a.format, ShotFormat::Jpeg),
             width: a.width,
             height: a.height,
+            theme: a.theme,
         };
         run_with(
             cx,
@@ -1345,7 +1350,7 @@ mod tests {
     #[tokio::test]
     async fn a_picture_is_image_content_and_its_json_holds_no_bytes() {
         let page = crate::tools::tests::pictured("https://grafana.test/d/ops", 1280, 800);
-        let web = crate::tools::tests::web(vec![("grafana.test", page)]);
+        let (web, shots) = crate::tools::tests::web_shots(vec![("grafana.test", page)]);
         let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
         let host = asking(false, None);
         let info = rmcp::ClientHandler::get_info(&host);
@@ -1370,7 +1375,14 @@ mod tests {
         let call = rmcp::model::CallToolRequestParams::new("screenshot")
             .with_arguments(serde_json::from_value(args).unwrap());
         let got = client.call_tool(call).await.unwrap();
+        // `theme` reaches the browser's request for the picture, and without it none is sent.
+        let args = serde_json::json!({ "url": "https://grafana.test/d/ops", "theme": "dark" });
+        let call = rmcp::model::CallToolRequestParams::new("screenshot")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        client.call_tool(call).await.unwrap();
         s.abort();
+        let themes: Vec<_> = shots.lock().unwrap().iter().map(|s| s.theme).collect();
+        assert_eq!(themes, [None, Some(crate::browser::Theme::Dark)]);
         assert_eq!(got.is_error, Some(false), "{got:?}");
         let image = got
             .content
@@ -1465,6 +1477,12 @@ mod tests {
         // An argument that is called `format` is no annotation, and stays.
         let shot = tools.iter().find(|t| t.name == "screenshot").unwrap();
         assert!(shot.input_schema["properties"]["format"].is_object());
+        // `theme` is a choice of two words.
+        assert!(shot.input_schema["properties"]["theme"].is_object());
+        assert_eq!(
+            shot.input_schema["$defs"]["Theme"]["enum"],
+            serde_json::json!(["light", "dark"])
+        );
         assert!(tools.iter().all(|t| t.output_schema.is_some()));
     }
 

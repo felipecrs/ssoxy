@@ -189,6 +189,28 @@ pub struct Shoot {
     pub jpeg: bool,
     pub width: u32,
     pub height: u32,
+    /// The colour scheme the page is asked for. `None` leaves it as the browser has it.
+    pub theme: Option<Theme>,
+}
+
+// The colour scheme a picture's page is asked for (ADR 0069): what its `prefers-color-scheme`
+// rules and `matchMedia` answer, from before its first script. A page with no style for it looks
+// as it always does. Not a doc comment: those go into the MCP tool's schema, token by token.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    Dark,
 }
 
 impl Default for Shoot {
@@ -200,6 +222,7 @@ impl Default for Shoot {
             jpeg: false,
             width: 1280,
             height: 800,
+            theme: None,
         }
     }
 }
@@ -1572,6 +1595,12 @@ impl Tab {
             return self.load(url, load).await;
         };
         self.size(shoot.width, shoot.height).await?;
+        if let Some(theme) = shoot.theme {
+            // Before the page loads, and kept for every page this tab goes to.
+            let scheme = json!([{ "name": "prefers-color-scheme", "value": theme }]);
+            let params = json!({ "features": scheme });
+            self.call("Emulation.setEmulatedMedia", params).await?;
+        }
         if let Some(selector) = &shoot.selector {
             self.parses(selector).await?;
         }

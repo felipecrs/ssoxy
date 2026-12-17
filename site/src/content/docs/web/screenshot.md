@@ -22,7 +22,12 @@ as an image, with the page's address, title and size in the answer's JSON.
 | `--selector` (`selector`) | Takes the first element a CSS selector matches (a chart, a panel, a form), at its own size. ssoxy waits for it to show, as it waits for a site's results. Without it, the picture is of the page. |
 | `--full-page` (`full_page`) | The whole page from its top, up to 6,000 pixels, in place of the part a window shows. |
 | `--width`, `--height` | The window the page lays out in, in pixels, 200 to 3,840: 1280×800 by default, 375 wide for a phone. |
+| `--theme` (`theme`) | `light` or `dark`: the colour scheme the page is asked for, before it loads, so the page's own `prefers-color-scheme` style, and a script that reads it, answer as for someone whose system is set that way. A page with no style for it looks as it always does: `dark` asks the page for its dark style, it doesn't darken a page that has none. Without it, the browser's own scheme, which usually follows your system's setting. |
 | `--output` | The file to save, which ends in `.png` or `.jpg`: the ending says the format. The MCP tool takes `format` (`png` or `jpeg`, about half the size) instead and saves nothing. |
+
+```sh
+ssoxy web screenshot "https://grafana.example/d/ops" --theme dark --output ops-dark.png
+```
 
 A page or an element larger than 6,000 pixels either way is cut at its top left, and the answer
 says so in `warnings`. A selector that matches nothing, or only an element with no size (a hidden one), fails as
@@ -69,5 +74,8 @@ one), a Grafana dashboard 12, and one panel of it 25.
 - A selector finds elements of the page itself, not those inside a frame or a shadow root.
 - A chart drawn on a canvas stays pixels, and an `<svg>` too: there is no SVG to hand back, which
   would let an agent restyle it ([#335](https://github.com/felipecrs/ssoxy/issues/335)).
+- `--theme` reaches a page's styles and scripts. A site that picks its colours on the server from
+  the `Sec-CH-Prefers-Color-Scheme` header is told your system's scheme on the page's own request,
+  not the one you asked for (Chrome 159); few sites ask for it.
 - The page sees a window of the size you asked for, and a desktop's screen as it always does, but
   with no scrollbar.

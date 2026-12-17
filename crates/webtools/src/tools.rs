@@ -3830,6 +3830,8 @@ pub(crate) mod tests {
         fronted: Mutex<Vec<u64>>,
         released: Mutex<Vec<u64>>,
         loads: Mutex<Vec<(String, Via)>>,
+        /// The picture each load asked for, by what it asked.
+        shots: Arc<Mutex<Vec<Shoot>>>,
         /// The hosts loaded in a private browser context.
         isolated: Mutex<Vec<String>>,
         /// The scope each load got, by host.
@@ -3888,6 +3890,9 @@ pub(crate) mod tests {
             }
             let host = url.host_str().unwrap_or_default();
             lock(&self.loads).push((host.to_owned(), self.via));
+            if let Some(shoot) = &load.shoot {
+                lock(&self.shots).push((**shoot).clone());
+            }
             lock(&self.scopes).push((host.to_owned(), load.scope.patterns().to_vec()));
             let quiet = match *lock(&self.cookies) > 0 {
                 true => self.quiet_seeded.get(host).or(self.quiet.get(host)),
@@ -4151,6 +4156,18 @@ pub(crate) mod tests {
             ..Fake::default()
         };
         web_with(Via::Own, fake)
+    }
+
+    /// [`web`], and the pictures its loads asked for.
+    pub(crate) fn web_shots(
+        pages: Vec<(&'static str, Page)>,
+    ) -> (Web<Fake>, Arc<Mutex<Vec<Shoot>>>) {
+        let fake = Fake {
+            pages: pages.into_iter().collect(),
+            ..Fake::default()
+        };
+        let shots = fake.shots.clone();
+        (web_with(Via::Own, fake), shots)
     }
 
     /// What `got` prints with `--json` (ADR 0038), against the golden file of the command `name`.
