@@ -88,7 +88,7 @@ ssoxy setup
 ```text
 Chrome
   native messaging host: registered, starts /home/me/.local/bin/ssoxy
-  extension: connected, version 0.1.0
+  extension: connected, version 0.12.1
 
 Sites in your config file
   app: allowed in Chrome (6 cookies)
@@ -107,7 +107,7 @@ missing too, with the parser's message. `ssoxy` in a terminal shows the same che
 dashboard's Health tab.
 
 For each browser it says whether the native messaging host is registered and whether the extension
-is added and connected (and new enough to speak ssoxy's protocol), and for each site in your config file that uses the extension whether it
+is added and connected (and new enough: it speaks ssoxy's protocol and has what this ssoxy uses of it, see [an extension that is older than ssoxy needs](#an-extension-older-than-ssoxy-needs)), and for each site in your config file that uses the extension whether it
 may read it (it counts the cookies it can send and prints none). A site with `"method": "cookies"`
 or `"capture"`, its own or the top-level one, never asks the extension, so `setup` leaves it out. When
 `ssoxy web` loads pages through the extension (`web.method`, else the top-level `method`, else the
@@ -175,6 +175,9 @@ when several are, it stops and asks you to pick one with `--browser` or `"browse
 When the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
 
+The popup's status line names the ssoxy that answered ("Connected to ssoxy v0.13.0") and its footer the
+extension's own version, so you see both at a glance. A copy built for development says `v0.0.1`.
+
 The two must speak the same protocol. When they don't, the popup says "Update ssoxy" or "Update
 the extension", and `ssoxy` says the same for a browser it can reach, naming it. Update ssoxy as
 you installed it ([update or remove](/getting-started/install/#update-or-remove)); the extension
@@ -182,6 +185,20 @@ reconnects within a minute and needs no browser restart. A copy from a store upd
 stores take a few days to approve a new version); one loaded unpacked is replaced by running `ssoxy setup --browser <browser> --unpacked`
 again and reloading it on the browser's extensions page
 ([ADR 0036](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0036-extension-protocol-v2.md)).
+
+### An extension older than ssoxy needs
+
+A newer ssoxy may use something that only a newer extension has, with the protocol unchanged, and
+the older one then works without it: a popup that doesn't open by itself, for example. ssoxy knows
+the oldest extension it works fully with, and when yours is older, the popup says "Update the
+extension" with both versions, `ssoxy setup` lists it under Missing, and the dashboard's Extension
+tab says so. Everything still works as far as the old extension can. A copy from a store updates by
+itself, and the stores take a few days to approve a new version, so this can show for a while after an ssoxy
+release; click Update on the browser's extensions page to get it sooner. One loaded unpacked is
+replaced by running `ssoxy setup --browser <browser> --unpacked` and reloading it there. An
+extension built for development (`0.0.1`), or one whose version ssoxy can't read as numbers, is never
+told to update
+([ADR 0078](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0078-the-binary-tells-the-extension-when-to-update.md)).
 
 ## A site you haven't allowed yet
 

@@ -102,4 +102,6 @@ ADR 0038 sets it; [For agents](site/src/content/docs/reference/for-agents.md) sa
 - When you change behavior, update the page that describes it in the same pull request. The CLI
   reference updates from the code's doc comments.
 - Leave `version` in `crates/extension/extension/manifest.json` at `0.0.1`: a release gives the
-  extension its version from the tag (`docs/web-store.md`).
+  extension its version from the tag (`docs/web-store.md`). A change that makes the binary rely on
+  something new in the extension sets `MIN_EXTENSION` (`crates/extension/src/protocol.rs`) to the
+  next minor, and nothing else does (CONTRIBUTING.md; ADR 0078).

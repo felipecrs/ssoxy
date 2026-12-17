@@ -205,6 +205,13 @@ pull request changes what they test (the `changes` job in `.github/workflows/ci.
 Leave the extension's `version` in `manifest.json` at `0.0.1`. A release gives it the version of
 the tag that last changed `crates/extension/extension`.
 
+A pull request that makes ssoxy rely on something new in the extension (a field of a request that
+only a newer extension acts on, a new kind of request) sets `MIN_EXTENSION` in
+`crates/extension/src/protocol.rs` to the version of the release that will carry that change: the
+next minor, `0.N.0`. ssoxy then tells the extension, and says in `ssoxy setup` and the dashboard,
+when it is older than that. Only such a pull request touches it: a change that only fixes or hardens
+the extension leaves it alone ([ADR 0078](docs/adr/0078-the-binary-tells-the-extension-when-to-update.md)).
+
 ## Releases
 
 A maintainer pushes a `vX.Y.Z` tag on a master commit, right after its merge: there is no need to
@@ -217,3 +224,30 @@ attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store a
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how
 publishing works. It also updates the Homebrew tap, [felipecrs/tap](https://github.com/felipecrs/tap)
 ([packaging/README.md](packaging/README.md)).
+
+### Version numbers
+
+Before 1.0, a release with a new feature or a breaking change is a minor bump (`0.N.0`). A patch
+release (`0.N.P`) is only for fixes.
+
+### The extension goes with a release, and each upload is a review
+
+The `extension` job gives the extension the version of the first tag that contains its latest
+change (`.github/extension-version.sh`). It sends it to the Chrome Web Store and Edge Add-ons
+(`chrome-web-store` and `edge-add-ons`) only when no release of that version exists yet, which is
+the release that changed it. A release that changes nothing in `crates/extension/extension` skips the
+stores and says so in the job's notice. Every upload is a store review of days, so batch extension
+changes into few releases:
+
+1. List what this release would send:
+   `git log --oneline "$(git describe --tags --abbrev=0 origin/master)"..origin/master -- crates/extension/extension`.
+   Empty means the extension stays as it is.
+2. When it isn't empty, hold the tag until the extension changes that are ready have merged, and
+   look at what is open:
+   `gh pr list --json number,title,files --jq '.[] | select(any(.files[]; .path | startswith("crates/extension/extension"))) | "\(.number) \(.title)"'`.
+   A change that waits for a review can ride in the next release, and one that makes ssoxy rely on
+   the extension (`MIN_EXTENSION`) goes out in the release it names.
+3. Tag a version that is at least `MIN_EXTENSION`
+   (`grep MIN_EXTENSION crates/extension/src/protocol.rs`). The extension is stamped with the tag,
+   so a lower one would have users told to update to a version that no release carries, and no
+   later release without an extension change fixes it.
