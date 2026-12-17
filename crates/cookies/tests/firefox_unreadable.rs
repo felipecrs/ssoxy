@@ -174,10 +174,15 @@ fn first_lines_have_no_path() {
     let message = failure(Some("nope"));
     let first = message.lines().next().unwrap();
     assert!(
-        first.starts_with("no Firefox profile matches \"nope\"") && !first.contains(&home_dir),
+        first.starts_with("no Firefox profile matches the one you named")
+            && !first.contains("nope")
+            && !first.contains(&home_dir),
         "{message}"
     );
-    assert!(message.contains("\nAvailable:\n  "), "{message}");
+    assert!(
+        message.contains("\nNamed: \"nope\"\nAvailable:\n  "),
+        "{message}"
+    );
     assert!(message.contains(&home_dir), "{message}");
 
     // The profile Firefox opens has no cookie store yet, and another has the cookies.
@@ -285,6 +290,20 @@ fn refused() {
         "{message}"
     );
 
+    // --profile names the profile folder the OS refuses, by its path: that, not the name, is what to
+    // fix.
+    let dir = tempfile::tempdir().unwrap();
+    let root = home(dir.path());
+    let folders = profiles(&root, &["old", "bad"]);
+    sign_in(&folders[0]);
+    let _unlock = Unlock(folders[1].clone());
+    std::fs::set_permissions(&folders[1], none.clone()).unwrap();
+    let message = failure(Some(folders[1].to_str().unwrap()));
+    assert!(
+        refusal(&message) && !message.contains("matches"),
+        "{message}"
+    );
+
     // A profile folder that the OS refuses to list: no profile was found, but not for want of one.
     let dir = tempfile::tempdir().unwrap();
     let root = home(dir.path());
@@ -295,6 +314,12 @@ fn refused() {
     let message = failure(None);
     assert!(
         refusal(&message) && !message.contains("was found"),
+        "{message}"
+    );
+    // The same when a profile is named, since it may be in that folder.
+    let message = failure(Some("bad"));
+    assert!(
+        refusal(&message) && !message.contains("matches"),
         "{message}"
     );
 }

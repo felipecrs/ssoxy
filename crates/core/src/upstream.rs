@@ -663,6 +663,7 @@ mod tests {
     impl CookieSource for Sid {
         fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
             Ok(crate::cookie::Found {
+                warnings: Vec::new(),
                 profile: "test".into(),
                 cookies: vec![sid(target, &self.0.lock().unwrap())],
             })
@@ -694,6 +695,7 @@ mod tests {
             ..sid(&target, "x")
         };
         let found = |cookies| crate::cookie::Found {
+            warnings: Vec::new(),
             profile: "Brave, profile Default".into(),
             cookies,
         };
@@ -759,6 +761,7 @@ mod tests {
             let n = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             std::thread::sleep(self.delay);
             Ok(crate::cookie::Found {
+                warnings: Vec::new(),
                 profile: "test".into(),
                 cookies: vec![sid(target, &n.to_string())],
             })

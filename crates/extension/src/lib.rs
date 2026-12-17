@@ -239,6 +239,7 @@ pub fn load_for(target: &Url) -> Result<Found> {
         return Err(NoCookies(no_cookies(host, target, &also)).into());
     }
     Ok(Found {
+        warnings: Vec::new(),
         profile: "the ssoxy browser extension".to_owned(),
         cookies: selected,
     })

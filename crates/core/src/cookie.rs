@@ -37,6 +37,9 @@ pub struct Found {
     /// `<browser> <profile path>`). Never contains cookie values.
     pub profile: String,
     pub cookies: Vec<Cookie>,
+    /// What the user should know about this read, one sentence each, with no path and no cookie
+    /// value: ssoxy prints them after the profile line and puts them in `--json`'s `warnings`.
+    pub warnings: Vec<String>,
 }
 
 /// What `ssoxy cookies` answers (`data`): the names, never the values.
@@ -73,7 +76,8 @@ impl Found {
         let text = crate::output::printable(&names.names.join("\n"));
         let origin = target.origin().ascii_serialization();
         let note = anonymous_note(&origin, &self.cookies, flags);
-        (data, text, note.into_iter().collect())
+        let warnings = self.warnings.iter().cloned().chain(note);
+        (data, text, warnings.collect())
     }
 }
 
@@ -483,6 +487,7 @@ mod tests {
     fn cookies_says_it_as_a_warning_and_leaves_the_data_alone() {
         let target = Url::parse("https://youtrack.test/api").unwrap();
         let found = |cookies| Found {
+            warnings: Vec::new(),
             profile: "Chrome, profile Default".into(),
             cookies,
         };
@@ -509,6 +514,10 @@ mod tests {
         assert!(guest.report(&target, false).2.is_empty());
         let signed_in = found(vec![cookie("_ga", false), cookie("grafana_session", true)]);
         assert!(signed_in.report(&target, true).2.is_empty());
+        // What the read itself warned of is there whatever the cookies look like.
+        let mut warned = found(vec![cookie("grafana_session", true)]);
+        warned.warnings.push("could not list a folder".into());
+        assert_eq!(warned.report(&target, true).2, ["could not list a folder"]);
     }
 
     #[test]

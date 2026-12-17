@@ -47,6 +47,7 @@ impl crate::cookie::CookieSource for Login {
             partition_key: None,
         };
         Ok(crate::cookie::Found {
+            warnings: Vec::new(),
             profile: "test".into(),
             cookies: vec![sid],
         })

@@ -50,17 +50,21 @@ without starting anything.
 Without `--profile`, ssoxy reads every profile of the browser and needs exactly one with cookies for
 the site. It also stops when another profile that has none could not be read, such as one whose
 cookie database is locked or denied, or whose rows won't decrypt, since the session you are signed
-in with may be in that one. So does a browser folder it could not list beside one it read (Chrome
-Beta's beside Chrome's), which may hold profiles too. The error lists the profile that has cookies
-and each one it could not read. It does not take the profile that reads fine, which could be an old
-session or another account.
+in with may be in that one. The error lists the profile that has cookies and each one it could not
+read. It does not take the profile that reads fine, which could be an old session or another
+account.
 
 The first line of the error says what to do, and has no path, since a notification and an answer to
 a tool show only that line. For a Chromium browser on Windows with a database the running browser
 holds locked, it is to quit the browser. Otherwise it is to pick the profile with `--profile`, which
-reads only that one, to use `--method extension`, or to run
-`ssoxy cookies <url> --method cookies --browser <browser>`, which lists what stopped each read.
-Firefox keeps no lock, so it always says the second.
+reads only that one, or to use `--method extension`. Firefox keeps no lock, so it always says the
+second. The lines under the first have each profile and what went wrong with it.
+
+A browser folder ssoxy could not list, beside one it read (Chrome Beta's beside Chrome's), does not
+stop a read that worked, for it may be a stale folder, or one that belongs to another user. ssoxy
+says so in a note, since the session you meant could be in it, and `--profile` or
+`--method extension` is the way out. If nothing was found anywhere else, the error lists the
+folder under its first line.
 
 ### When the OS blocks the read
 

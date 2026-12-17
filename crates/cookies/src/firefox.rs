@@ -43,7 +43,11 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         .collect();
     if chosen.is_empty() {
         if let Some(want) = want {
-            bail!("{}", crate::no_match("Firefox", want, &all));
+            // A profile named by its path may be the folder the OS refuses.
+            if let Some(why) = refused(Some(Path::new(want))) {
+                bail!("could not read the Firefox cookies for {host}: {why}");
+            }
+            bail!("{}", crate::no_match("Firefox", want, &all, false));
         }
         // rookie lists only the profiles with a cookie store, which Firefox writes once it has a
         // cookie to keep.
@@ -102,6 +106,7 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
             checked.extend(snapshot.warnings().iter().map(|w| format!("    {w}")));
         } else {
             found.push(Found {
+                warnings: Vec::new(),
                 profile: label,
                 cookies,
             });
@@ -114,7 +119,7 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         }
         bail!(
             "{}",
-            crate::unsure(&found.profile, "Firefox", target, None, &checked)
+            crate::unsure(&found.profile, "Firefox", host, None, &checked)
         );
     }
     if blocked {

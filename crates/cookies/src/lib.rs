@@ -34,9 +34,10 @@ pub struct SourceArgs {
     pub browser: Browser,
     /// Profile to read, by directory name ("Default", "Profile 2"), profile name or full path.
     /// Without it, ssoxy reads every profile and needs exactly one with cookies for the target, and
-    /// stops if another could not be read (its database locked, say), since the session may be in
-    /// that one. Firefox is the exception when its profiles.ini names the profile of exactly one
-    /// installation (a removed one counts): then it reads that profile.
+    /// stops if another profile could not be read (its database locked or denied, or its rows won't
+    /// decrypt), since the session may be in that one. Firefox is the exception when its
+    /// profiles.ini names the profile of exactly one installation (a removed one counts): then it
+    /// reads that profile.
     #[arg(long)]
     pub profile: Option<String>,
 }
@@ -140,24 +141,40 @@ fn from_report(
     host: &str,
 ) -> Result<Found> {
     let browser = src.browser.id();
-    let selected = select(report, target, src.profile.as_deref());
-    let blocked = blocked_by_os(report);
-    // A folder the OS won't let ssoxy list may hold the profile `--profile` names: that, not the
-    // name, is what to fix (below).
+    let Selection {
+        chosen,
+        found,
+        unreadable,
+    } = select(report, target, src.profile.as_deref());
+    let blocked = blocked_by_os(report, &chosen);
+    let unlisted = unlisted(report).next().is_some();
+    // Nothing the OS refused is a wrong name: with no profile listed at all, the one `--profile`
+    // names may be in the folder it hid (below).
     if let Some(want) = &src.profile
-        && selected.matched == 0
+        && chosen.is_empty()
         && !blocked
     {
         let available: Vec<_> = report.profiles.iter().map(|p| path(&p.profile)).collect();
-        bail!("{}", no_match(browser, want, &available));
+        bail!("{}", no_match(browser, want, &available, unlisted));
     }
-    if let Some(found) = choose(selected, browser, src.browser.name(), target)? {
+    let name = src.browser.name();
+    if let Some(mut found) = choose(found, &unreadable, browser, name, target)? {
+        // A folder that could not be listed may hold the session, but it is no reason to fail a read
+        // that worked: it is said, and `--profile` or the extension are the way out.
+        if unlisted && src.profile.is_none() {
+            found.warnings.push(format!(
+                "Another {name} folder could not be listed, so ssoxy did not look in it. If the \
+                 session you meant is there, use --method extension; --profile picks a listed \
+                 profile and stops this note."
+            ));
+        }
         return Ok(found);
     }
     // Never carry on without a session: requests would go out anonymously, and a site that
     // answers anonymous API calls with 200 (ci.jenkins.io returns `{}`) gives no sign of it.
     let checked = diagnose(report, browser, blocked);
-    if issues(report).any(share_locked) {
+    let scope = || scope(report, &chosen);
+    if scope().any(share_locked) {
         // Chrome and Edge on Windows open the cookie database for exclusive use while they run.
         bail!(
             "could not read the cookies for {host}: {browser} is running and keeps its cookie \
@@ -165,17 +182,16 @@ fn from_report(
              then try again.\n{checked}"
         );
     }
-    if issues(report).any(|i| i.code.as_str() == "decrypt_failed" || i.stage.as_str() == "decrypt")
-    {
-        bail!("{}\n{checked}", cannot_decrypt(src.browser.name(), host));
+    if scope().any(|i| i.code.as_str() == "decrypt_failed" || i.stage.as_str() == "decrypt") {
+        bail!("{}\n{checked}", cannot_decrypt(name, host));
     }
     if blocked {
         bail!(
             "could not read the {browser} cookies for {host}: {}\n{checked}",
-            refused(src.browser.name(), cfg!(target_os = "macos"))
+            refused(name, cfg!(target_os = "macos"))
         );
     }
-    if issues(report).any(|i| i.severity.as_str() == "error") {
+    if scope().any(|i| i.severity.as_str() == "error") {
         bail!("could not read the {browser} cookies for {host}.\n{checked}");
     }
     // On Windows the browser holds its cookie database locked while it runs (see above).
@@ -273,6 +289,9 @@ fn failed(p: &ProfileExtraction) -> bool {
 }
 
 /// Whether Windows says the browser keeps this database open for itself while it runs.
+///
+/// shortcut: a substring of rookie's own words for it (`WindowsDatabaseLocked`'s message), so a
+/// rookie that rewords it hides the advice to quit the browser; match its issue code once it has one.
 fn share_locked(i: &ExtractionIssue) -> bool {
     i.message.contains("share-locked")
 }
@@ -284,18 +303,13 @@ fn share_locked(i: &ExtractionIssue) -> bool {
 /// The first line says what happened and what to do, with no path: it is what a notification and a
 /// `401` show ([`ssoxy_core::notify::first_line`]). The profiles come on the lines after. `quit` is
 /// the browser to quit first, where a running one keeps the database locked.
-fn unsure(found: &str, browser: &str, target: &Url, quit: Option<&str>, checked: &str) -> String {
-    let host = target.host_str().unwrap_or_default();
+fn unsure(found: &str, browser: &str, host: &str, quit: Option<&str>, checked: &str) -> String {
     let fix = match quit {
         Some(name) => format!(
             "Quit {name} completely (check the system tray too) and try again, or pick a profile \
              with --profile"
         ),
-        None => format!(
-            "Pick a profile with --profile, use --method extension, or run `ssoxy cookies \
-             {target} --method cookies --browser {}` to see why",
-            browser.to_lowercase()
-        ),
+        None => "Pick a profile with --profile, or use --method extension".to_owned(),
     };
     format!(
         "could not read every {browser} profile for {host}: one has cookies for it, but ssoxy \
@@ -305,22 +319,32 @@ fn unsure(found: &str, browser: &str, target: &Url, quit: Option<&str>, checked:
     )
 }
 
-/// What to say when `--profile` names none of the `available` profiles. The first line has no path:
-/// it is what a notification and a `401` show.
-fn no_match(browser: &str, want: &str, available: &[&str]) -> String {
+/// What to say when `--profile` names none of the `available` profiles. The first line has no
+/// path, and does not repeat what was typed, which may be one: it is what a notification and a
+/// `401` show. `unlisted` says that a folder could not be listed, which may hold the profile.
+fn no_match(browser: &str, want: &str, available: &[&str], unlisted: bool) -> String {
+    let mut lines = vec![format!(
+        "no {browser} profile matches the one you named with --profile.\nNamed: {want:?}"
+    )];
     if available.is_empty() {
-        return format!("no {browser} profile matches {want:?}: ssoxy found none");
+        lines.push("ssoxy found no profile.".to_owned());
+    } else {
+        lines.push("Available:".to_owned());
+        lines.extend(available.iter().map(|p| format!("  {p}")));
     }
-    let list: Vec<_> = available.iter().map(|p| format!("  {p}")).collect();
-    format!(
-        "no {browser} profile matches {want:?}. Pick one of the profiles below with \
-         --profile.\nAvailable:\n{}",
-        list.join("\n")
-    )
+    if unlisted {
+        lines.push(
+            "Another folder could not be listed and may hold it: try --method extension."
+                .to_owned(),
+        );
+    }
+    lines.join("\n")
 }
 
-/// Whether the OS refused ssoxy a read: a cookie database that can't be opened (tried again, for
-/// its path is in the report), or a folder rookie found and could not list.
+/// Whether the OS refused ssoxy a read of what `chosen` (the profiles asked for) holds: a cookie
+/// database that can't be opened (tried again, for its path is in the report), or, when no profile
+/// could be listed at all, a folder rookie found and could not list ([`unlisted`]). With a profile
+/// listed, such a folder is a note on a read that worked, not the reason for one that did not.
 ///
 /// For the folder, rookie 0.6 keeps neither the path (it writes `<path>`) nor the OS's error (a
 /// message shows only "read directory <path>"), so there is nothing to try again. Its code
@@ -330,15 +354,21 @@ fn no_match(browser: &str, want: &str, available: &[&str]) -> String {
 /// blamed on permissions too; read the error's kind once rookie keeps it.
 // TODO: remove this shortcut once https://github.com/teng-lin/rookie-cookies/issues/104 is fixed and released:
 // rookie-cookies has to keep the path and the error kind of a discovery issue.
-fn blocked_by_os(report: &ExtractionReport) -> bool {
-    let listing = issues(report).any(|i| i.code.as_str() == "installation_enumeration_failed");
-    let databases = report
-        .profiles
+fn blocked_by_os(report: &ExtractionReport, chosen: &[&ProfileExtraction]) -> bool {
+    let databases = chosen
         .iter()
         .flat_map(|p| &p.sources)
         .filter(|s| !s.issues.is_empty())
         .map(|s| &s.source.path);
-    listing || denied(databases.map(|p| replay(Path::new(p))))
+    let folders = report.profiles.is_empty() && unlisted(report).next().is_some();
+    folders || denied(databases.map(|p| replay(Path::new(p))))
+}
+
+/// The folders rookie found and could not list, such as Chrome Beta's beside Chrome's: they may
+/// hold profiles ssoxy never saw.
+fn unlisted(report: &ExtractionReport) -> impl Iterator<Item = &ExtractionIssue> {
+    let listing = |i: &&ExtractionIssue| i.code.as_str() == "installation_enumeration_failed";
+    report.issues.iter().filter(listing).filter(|i| relevant(i))
 }
 
 /// Tries a read that failed again: opens a file, or lists a directory. rookie's report has the
@@ -389,27 +419,20 @@ fn refused(browser: &str, macos: bool) -> String {
 
 /// What the profiles the user asked for gave.
 struct Selection<'a> {
-    /// How many profiles were asked for: all, or those `--profile` names.
-    matched: usize,
+    /// The profiles asked for: all, or those `--profile` names.
+    chosen: Vec<&'a ProfileExtraction>,
     /// The ones with cookies ssoxy sends to the target.
     found: Vec<Found>,
     /// The ones with none, because they could not be read: the session may be in them.
     unreadable: Vec<&'a ProfileExtraction>,
-    /// The folders rookie found and could not list, such as Chrome Beta's beside Chrome's, which may
-    /// hold profiles. Only where no profile was named: `--profile` can't say which folder it means.
-    unlisted: Vec<&'a ExtractionIssue>,
 }
 
 /// Goes through the profiles `want` names, or all of them, and sorts out what each gave.
 fn select<'a>(report: &'a ExtractionReport, target: &Url, want: Option<&str>) -> Selection<'a> {
-    let unlisted = report.issues.iter().filter(|i| {
-        relevant(i) && i.code.as_str() == "installation_enumeration_failed" && want.is_none()
-    });
     let mut selection = Selection {
-        matched: 0,
+        chosen: Vec::new(),
         found: Vec::new(),
         unreadable: Vec::new(),
-        unlisted: unlisted.collect(),
     };
     for profile in &report.profiles {
         if let Some(want) = want
@@ -417,7 +440,7 @@ fn select<'a>(report: &'a ExtractionReport, target: &Url, want: Option<&str>) ->
         {
             continue;
         }
-        selection.matched += 1;
+        selection.chosen.push(profile);
         let mapped = profile
             .sources
             .iter()
@@ -426,6 +449,7 @@ fn select<'a>(report: &'a ExtractionReport, target: &Url, want: Option<&str>) ->
         let cookies = select_cookies(target, mapped);
         if !cookies.is_empty() {
             selection.found.push(Found {
+                warnings: Vec::new(),
                 profile: label(&profile.profile),
                 cookies,
             });
@@ -436,33 +460,42 @@ fn select<'a>(report: &'a ExtractionReport, target: &Url, want: Option<&str>) ->
     selection
 }
 
-/// The one profile to read: [`only`], unless a profile or folder that could not be read stands in
-/// the way. `name` is the browser's name, for the advice to quit it where it keeps a database locked.
-fn choose(selected: Selection, browser: &str, name: &str, target: &Url) -> Result<Option<Found>> {
-    let Selection {
-        found,
-        unreadable,
-        unlisted,
-        ..
-    } = selected;
+/// The issues that bear on the profiles asked for: the report's own, but for a folder that could
+/// not be listed (said apart, as a refusal or a note), and those of `chosen` and their databases.
+fn scope<'a>(
+    report: &'a ExtractionReport,
+    chosen: &'a [&ProfileExtraction],
+) -> impl Iterator<Item = &'a ExtractionIssue> {
+    let own = report
+        .issues
+        .iter()
+        .filter(|i| relevant(i) && i.code.as_str() != "installation_enumeration_failed");
+    own.chain(chosen.iter().flat_map(|p| own_issues(p)))
+}
+
+/// The one profile to read: [`only`], unless a profile that could not be read stands in the way.
+/// `name` is the browser's name, for the advice to quit it where it keeps a database locked.
+fn choose(
+    found: Vec<Found>,
+    unreadable: &[&ProfileExtraction],
+    browser: &str,
+    name: &str,
+    target: &Url,
+) -> Result<Option<Found>> {
     let host = target.host_str().unwrap_or_default();
     let Some(found) = only(found, browser, host)? else {
         return Ok(None);
     };
-    if unreadable.is_empty() && unlisted.is_empty() {
+    if unreadable.is_empty() {
         return Ok(Some(found));
     }
-    let profiles = unreadable.iter().flat_map(|p| {
+    let lines = unreadable.iter().flat_map(|p| {
         std::iter::once(format!("  {}:", label(&p.profile))).chain(profile_issues(p))
     });
-    let folders = unlisted.iter().map(|i| format!("  {}", issue_line(i)));
-    let checked = profiles.chain(folders).collect::<Vec<_>>().join("\n");
+    let checked = lines.collect::<Vec<_>>().join("\n");
     let locked = unreadable.iter().any(|p| own_issues(p).any(share_locked));
     let quit = locked.then_some(name);
-    bail!(
-        "{}",
-        unsure(&found.profile, browser, target, quit, &checked)
-    )
+    bail!("{}", unsure(&found.profile, browser, host, quit, &checked))
 }
 
 /// The one profile that has cookies for `host`, if any. ssoxy never guesses which you meant.
@@ -522,21 +555,6 @@ fn profile_matches(p: &ProfileIdentity, want: &str) -> bool {
         || dir.eq_ignore_ascii_case(want)
         || p.display_name.eq_ignore_ascii_case(want)
         || p.profile_id.as_str() == want
-}
-
-/// Every relevant issue: report-wide, and per profile and cookie source.
-fn issues(
-    report: &rookie_cookies::report::ExtractionReport,
-) -> impl Iterator<Item = &rookie_cookies::report::ExtractionIssue> {
-    report
-        .issues
-        .iter()
-        .chain(report.profiles.iter().flat_map(|p| {
-            p.issues
-                .iter()
-                .chain(p.sources.iter().flat_map(|s| s.issues.iter()))
-        }))
-        .filter(|i| relevant(i))
 }
 
 /// Domain hints passed to rookie to narrow the DB scan. We give every suffix of `host` down to two
@@ -679,11 +697,17 @@ mod tests {
     }
 
     use super::{
-        ExtractionReport, Found, blocked_by_os, denied, diagnose, failed, from_report, refused,
-        replay, unsure,
+        ExtractionReport, Found, NoCookies, blocked_by_os, denied, diagnose, failed, from_report,
+        refused, replay, unsure,
     };
     use report::{issue, profile, report, said, source, target};
     use std::io::{self, ErrorKind};
+
+    /// Whether the OS refused a read of any profile of `report`.
+    fn blocked(report: &ExtractionReport) -> bool {
+        let all: Vec<_> = report.profiles.iter().collect();
+        blocked_by_os(report, &all)
+    }
 
     fn refusal(kind: ErrorKind) -> io::Result<()> {
         Err(io::Error::from(kind))
@@ -739,21 +763,25 @@ mod tests {
         std::fs::write(chrome.join("Cookies"), "").unwrap();
         std::fs::set_permissions(&chrome, Permissions::from_mode(0o000)).unwrap();
         let database = chrome.join("Cookies");
-        let (blocked, root) = (
-            blocked_by_os(&unopened(database.to_str().unwrap())),
+        let report = unopened(database.to_str().unwrap());
+        let (denied, root) = (
+            blocked(&report),
             // The superuser reads anything.
             std::fs::read_dir(&chrome).is_ok(),
         );
+        // A name that matches none of the profiles asks the OS nothing about their databases.
+        let unasked = blocked_by_os(&report, &[]);
         // So that the folder can be removed.
         std::fs::set_permissions(&chrome, Permissions::from_mode(0o700)).unwrap();
-        assert!(blocked || root);
+        assert!(denied || root);
+        assert!(!unasked);
     }
 
     #[test]
     fn a_folder_rookie_could_not_list_is_a_refusal() {
         let listing = |code, severity| {
             let issues = vec![issue(code, "discovery", severity, &["<path>"])];
-            blocked_by_os(&report(vec![], issues))
+            blocked(&report(vec![], issues))
         };
         assert!(listing("installation_enumeration_failed", "error"));
         // A Local State that can't be read does not stop ssoxy listing the profiles.
@@ -785,9 +813,9 @@ mod tests {
         // Readable, though no SQLite: rookie fails on it, the OS didn't refuse it.
         let garbage = dir.path().join("Cookies");
         std::fs::write(&garbage, "not sqlite").unwrap();
-        assert!(!blocked_by_os(&unopened(garbage.to_str().unwrap())));
+        assert!(!blocked(&unopened(garbage.to_str().unwrap())));
         let missing = dir.path().join("Missing");
-        assert!(!blocked_by_os(&unopened(missing.to_str().unwrap())));
+        assert!(!blocked(&unopened(missing.to_str().unwrap())));
         // A source that reported nothing is not tried again.
         let fine = report(
             vec![profile(
@@ -797,7 +825,7 @@ mod tests {
             )],
             vec![],
         );
-        assert!(!blocked_by_os(&fine));
+        assert!(!blocked(&fine));
     }
 
     #[test]
@@ -932,18 +960,13 @@ mod tests {
             "{error}"
         );
         // What a notification and a 401 show is the first line: no path (the home folder has the
-        // user's name), and what to do, which is to pick a profile, to use the extension, or to
-        // run the command that lists what went wrong.
+        // user's name), and what to do, which is to pick a profile or to use the extension.
         let first = error.lines().next().unwrap();
         assert!(
             !first.contains("/b/") && !first.contains("Profile") && !first.contains("see below"),
             "{first}"
         );
-        for step in [
-            "--profile",
-            "--method extension",
-            "`ssoxy cookies https://app.example.org/ --method cookies --browser chrome`",
-        ] {
+        for step in ["--profile", "--method extension"] {
             assert!(first.contains(step), "{step}: {first}");
         }
         // The profiles come after it.
@@ -988,13 +1011,19 @@ mod tests {
         assert!(first.contains("--method extension"), "{first}");
     }
 
+    /// A folder rookie could not list, as it reports it.
+    fn unlisted_folder() -> serde_json::Value {
+        let issue = issue("installation_enumeration_failed", "discovery", "error", &[]);
+        said(issue, "<path>: read directory <path>")
+    }
+
     #[test]
-    fn a_profile_that_matches_nothing_is_a_wrong_name_unless_the_os_hid_the_folder() {
-        // The OS refuses the browser's folder: there is no profile to match, whatever --profile says.
-        let denied = issue("installation_enumeration_failed", "discovery", "error", &[]);
-        let report_denied = report(vec![], vec![denied.clone()]);
+    fn a_profile_that_matches_nothing_is_a_wrong_name_unless_the_os_hid_every_folder() {
+        // The OS refuses the browser's folder: no profile could be listed to match, whatever
+        // --profile says.
+        let nothing = report(vec![], vec![unlisted_folder()]);
         for name in [None, Some("Default")] {
-            let message = failure(&report_denied, name);
+            let message = failure(&nothing, name);
             assert!(
                 refusal_text(&message) && !message.contains("matches"),
                 "{name:?}: {message}"
@@ -1005,56 +1034,96 @@ mod tests {
             );
         }
 
-        // The same beside a profile that reads, when the name matches none of them: the profile
-        // may be in the folder the OS hid.
-        let beside = report(vec![signed_in()], vec![denied]);
-        let message = failure(&beside, Some("Work"));
+        // A profile that listed, and a folder that did not (Chrome Beta's beside Chrome's): a name
+        // that matches none of the listed is a wrong name, which may be the folder's. The first
+        // line has no path and does not repeat what was typed.
+        let beside = report(vec![signed_in()], vec![unlisted_folder()]);
+        let message = failure(&beside, Some("/home/me/Work"));
+        let first = message.lines().next().unwrap();
         assert!(
-            refusal_text(&message) && !message.contains("matches"),
+            first.starts_with("no chrome profile matches")
+                && !first.contains("/b/")
+                && !first.contains("/home/me"),
+            "{first}"
+        );
+        assert!(
+            message.contains("\nNamed: \"/home/me/Work\"\nAvailable:\n  /b/Default\n"),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("may hold it: try --method extension."),
+            "{message}"
+        );
+        assert!(!refusal_text(&message), "{message}");
+
+        // With nothing refused or unlisted, it is a wrong name.
+        let message = failure(&report(vec![signed_in()], vec![]), Some("Work"));
+        assert!(message.ends_with("\n  /b/Default"), "{message}");
+        let message = failure(&report(vec![], vec![]), Some("Work"));
+        assert!(message.contains("ssoxy found no profile."), "{message}");
+    }
+
+    #[test]
+    fn a_profile_named_beside_a_folder_the_os_hid_is_read_or_has_no_cookies() {
+        let denied = unlisted_folder();
+        let signed_out = profile(
+            "Default",
+            vec![source("/b/Default/Cookies", false, vec![])],
+            vec![],
+        );
+        let report = report(vec![signed_out], vec![denied]);
+
+        // The profile that --profile names was read and has no session: the user is to log in,
+        // which only a NoCookies says. The folder it never asked about is not the cause.
+        let error = read(&report, Some("Default")).err().unwrap();
+        assert!(error.is::<NoCookies>(), "{error:#}");
+        assert!(!refusal_text(&format!("{error:#}")), "{error:#}");
+
+        // The same without --profile: the profile that listed has none, and the folder that did
+        // not is on the lines under the first.
+        let error = read(&report, None).err().unwrap();
+        assert!(error.is::<NoCookies>(), "{error:#}");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("installation_enumeration_failed at discovery"),
             "{message}"
         );
 
-        // With nothing refused, it is a wrong name, and the paths are not in the first line.
-        let message = failure(&report(vec![signed_in()], vec![]), Some("Work"));
-        let first = message.lines().next().unwrap();
+        // A name that matches none is a wrong name, which the profile that did list shows.
+        let message = failure(&report, Some("Typo"));
         assert!(
-            first.starts_with("no chrome profile matches \"Work\"") && !first.contains("/b/"),
-            "{first}"
-        );
-        assert!(message.ends_with("\nAvailable:\n  /b/Default"), "{message}");
-        let message = failure(&report(vec![], vec![]), Some("Work"));
-        assert!(
-            message.lines().count() == 1 && message.contains("found none"),
+            message.starts_with("no chrome profile matches"),
             "{message}"
         );
     }
 
     #[test]
-    fn a_folder_the_os_hid_beside_one_that_read_is_not_skipped() {
-        let denied = issue("installation_enumeration_failed", "discovery", "error", &[]);
-        let report = report(
-            vec![signed_in()],
-            vec![said(denied, "read directory <path>")],
+    fn a_folder_the_os_hid_beside_one_that_read_is_a_note_not_a_stop() {
+        let report = report(vec![signed_in()], vec![unlisted_folder()]);
+
+        // The read works, and says what it did not look in.
+        let found = read(&report, None).unwrap();
+        assert_eq!(found.profile, "chrome /b/Default");
+        assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+        let note = &found.warnings[0];
+        assert!(
+            note.starts_with("Another Chrome folder could not be listed")
+                && note.contains("--method extension")
+                && !note.contains("/b/"),
+            "{note}"
         );
 
-        // Chrome's folder reads, another's (Chrome Beta's) does not: the session may be there.
-        let error = failure(&report, None);
-        let first = error.lines().next().unwrap();
-        assert!(
-            first.starts_with("could not read every chrome profile") && !first.contains("/b/"),
-            "{first}"
-        );
-        assert!(
-            error.contains("\nHas cookies: chrome /b/Default\n"),
-            "{error}"
-        );
-        assert!(
-            error.contains("installation_enumeration_failed at discovery: read directory"),
-            "{error}"
-        );
+        // --profile picks a profile that listed: there is nothing to say.
+        let found = read(&report, Some("Default")).unwrap();
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
 
-        // --profile names the one that reads: no folder is asked about.
-        assert!(read(&report, Some("Default")).is_ok());
+        // Without such a folder, nothing either.
+        let plain = report_of_one();
+        assert!(read(&plain, None).unwrap().warnings.is_empty());
+    }
+
+    fn report_of_one() -> ExtractionReport {
+        report(vec![signed_in()], vec![])
     }
 
     /// Whether the message says that the OS refused: the macOS text, or the other one.
@@ -1065,17 +1134,19 @@ mod tests {
 
     #[test]
     fn a_firefox_profile_is_listed_after_the_first_line() {
-        let target = target();
         let message = unsure(
             "firefox /f/A",
             "Firefox",
-            &target,
+            "app.example.org",
             None,
             "  firefox /f/B: m",
         );
         let first = message.lines().next().unwrap();
         assert!(!first.contains("/f/"), "{first}");
-        assert!(first.contains("--browser firefox"), "{first}");
+        assert!(
+            first.contains("--profile") && first.contains("--method extension"),
+            "{first}"
+        );
         assert!(
             message.contains("\nHas cookies: firefox /f/A\n"),
             "{message}"

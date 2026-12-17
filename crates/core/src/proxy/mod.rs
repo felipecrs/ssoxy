@@ -2967,6 +2967,7 @@ mod tests {
     impl crate::cookie::CookieSource for Browser {
         fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
             Ok(crate::cookie::Found {
+                warnings: Vec::new(),
                 profile: "test".into(),
                 cookies: vec![crate::cookie::Cookie {
                     name: self.name.into(),
@@ -4125,6 +4126,7 @@ mod tests {
         fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
             self.0.fetch_add(1, SeqCst);
             Ok(crate::cookie::Found {
+                warnings: Vec::new(),
                 profile: "test".into(),
                 cookies: vec![crate::cookie::Cookie {
                     name: "sid".into(),

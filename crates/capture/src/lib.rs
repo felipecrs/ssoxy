@@ -193,6 +193,7 @@ impl CaptureSource {
             .into());
         }
         Ok(Found {
+            warnings: Vec::new(),
             profile: format!(
                 "{name} (copied on screen from DevTools, {})",
                 self.opts.capture_url
@@ -210,6 +211,7 @@ mod tests {
     fn the_done_report_names_cookies_and_never_shows_values() {
         let target = Url::parse("https://app.test/").unwrap();
         let found = Found {
+            warnings: Vec::new(),
             profile: "Chrome".into(),
             cookies: curl::cookies_from_header("sid=s3cr3t; theme=dark-v4lue", &target),
         };
