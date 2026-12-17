@@ -53,20 +53,24 @@ Until the repository has its first push, the install commands on
 
 ## winget
 
-This repository keeps no winget manifest ([ADR 0071](../docs/adr/0071-no-winget-manifests-in-the-repository.md)).
+This repository keeps no winget manifest ([ADR 0072](../docs/adr/0072-no-winget-manifests-in-the-repository.md)).
 The package is `FelipeSantos.Ssoxy` (publisher "Felipe Santos"), a portable package from the Windows
 zips: `InstallerType: zip`, `NestedInstallerType: portable`, `ssoxy.exe` with the alias `ssoxy`. Its
 first version, 0.12.3, is [microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636),
 from the branch `FelipeSantos.Ssoxy-0.12.2` of the maintainer's fork, which holds the manifests. It
-was still open on 2026-12-16, so the install page doesn't list winget yet.
+was still open on 2026-12-16, so the install page doesn't list winget yet. On 2026-12-14,
+`winget install --manifest` of 0.12.3 installed it, and `winget uninstall` removed it again.
 
 winget-pkgs' validation runs `ssoxy.exe` with no argument after the install, and ssoxy prints its usage
 and exits with code 2, so the first pull request got `Validation-Executable-Error`. The
 [validation guide](https://github.com/microsoft/winget-pkgs/blob/master/doc/ValidationFailureGuide.md)
-says to ask an administrator to add the argument as installation metadata, and the merged
-[kjanat.actionlint 1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) shows that this block
-in the installer manifest does it. The pull request's manifest has it; whether the validation passes
-with it was not settled on 2026-12-16:
+says to comment the argument to use, so that an administrator adds it as installation metadata. The
+merged [kjanat.actionlint 1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) went that way:
+its manifest has the block below, the validator ignored `InvocationParameter` and still ran the
+program with no argument, and an administrator validated it by hand. The same happened here: the
+block was added to the pull request on 2026-12-14, and after the next validation the label came
+back. So the block doesn't make the validator pass. It is what an administrator accepts, so keep it
+in every version, and ask in the pull request for a manual validation with `--version`:
 
 ```yaml
 InstallationMetadata:
@@ -87,8 +91,10 @@ previous manifest from winget-pkgs and fills in the new URLs and hashes:
 [`komac update`](https://github.com/russellbanks/Komac#readme), or the
 [`winget-releaser`](https://github.com/vedantmgoyal9/winget-releaser#readme) action in the release
 workflow. All three need a classic token with `public_repo` for the pull request (a deploy key on the
-fork can push a branch but not open one). After a version, check that the manifest it sent still has
-the block above. Then add this to the install page:
+fork can push a branch but not open one). The action's default `installers-regex` matches `.exe`,
+`.msi`, `.msix` and `.appx`, not ssoxy's `.zip` assets, so set it (for example `windows-msvc\.zip$`).
+After a version, check that the manifest it sent still has the block above. Then add this to the
+install page:
 
 ````md
 ## With winget

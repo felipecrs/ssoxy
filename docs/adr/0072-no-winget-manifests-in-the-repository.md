@@ -1,4 +1,4 @@
-# ADR 0071: The repository keeps no copy of the winget manifests
+# ADR 0072: The repository keeps no copy of the winget manifests
 
 Status: accepted (2026-12-16).
 
@@ -13,7 +13,7 @@ idea was a reviewable source for the package's pull request to
 
 - **It cost a pull request a release.** Eight pull requests in five days only moved the copy:
   [#262](https://github.com/felipecrs/ssoxy/pull/262), #267, #280, #288, #295, #306, #322 and the
-  closed #323. Each one rewrote 18 lines of the same three files (the version, the date, two URLs and
+  closed #323. Each one changed nine lines of the same three files (the version, the date, two URLs and
   two hashes).
 - **Nothing read it.** `git grep -i winget -- .github crates xtask e2e` found no hit: no workflow,
   test or task used the copy, except the mise task that rewrote it.
@@ -36,15 +36,16 @@ idea was a reviewable source for the package's pull request to
 
 Delete the manifests, the script and the task. What a later contributor can't get elsewhere stays in
 [the winget section of `packaging/README.md`](../../packaging/README.md#winget): the package id, the
-`InstallationMetadata` block that makes winget-pkgs' validation run `ssoxy.exe --version` (a bare
-`ssoxy.exe` exits with code 2, which is `Validation-Executable-Error`), and which tool to send new
-versions with once the first one is in.
+`InstallationMetadata` block with `--version` that an administrator can accept (a bare `ssoxy.exe`
+exits with code 2, which is `Validation-Executable-Error`, and the validator ignored the block on
+this package and on kjanat.actionlint), and which tool to send new versions with once the first one
+is in.
 
 ## Consequences
 
 - A release no longer needs a pull request for the winget copy, and `mise.toml` has one task fewer.
-- Until the first version is accepted, the only copy of the manifests is the pull request's branch on
-  the maintainer's fork. If that branch is deleted, rebuild the three files from the block in the
-  README and the release's `SHA256SUMS`, or let `wingetcreate new` write them.
+- Until the first version is accepted, the manifests live on the pull request's branch on the
+  maintainer's fork. The copy at 0.12.4 stays in this repository's history, in
+  [#322](https://github.com/felipecrs/ssoxy/pull/322), if that branch is ever deleted.
 - The manifests are no longer validated here with `winget validate`. winget-pkgs' own pipeline does
   that for every pull request.
