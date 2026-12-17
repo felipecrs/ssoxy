@@ -269,12 +269,14 @@ Found in the reviews of the first version, and settled after it:
   and if they hold a control or invisible character (a line or paragraph separator included):
   `Url::parse` drops a tab or a line break and escapes the other controls without a word, so the
   check on the parsed address would not see them. A header's name, which the listing shows beside
-  the param it carries, is at most 64 characters too. These caps bound each line of what is shown,
-  so that one can't be 250 KiB wide. They don't bound the listing: it has a block for every tool of a
-  file of up to 256 KiB (`MAX_FILE`), and all of them are shown, because what the person decides on
-  is everything the file would do. Whatever the disclosure prints from the file is also written with
-  those characters spelt out, so a file that got past loading still can't erase or forge a line of
-  what the person decides on.
+  the param it carries, is at most 64 characters too. These caps bound each name and each value, so
+  that one can't be 250 KiB wide, and not each line: nothing caps how many headers or settings a
+  file has, so a line that lists them (the headers a param goes in, the settings sent) is as long as
+  the file allows, which is 256 KiB (`MAX_FILE`, checked when a file is added). Nor do they bound the
+  listing: it has a block for every tool of a file of that size, and all of them are shown, because
+  what the person decides on is everything the file would do. Whatever the disclosure prints from
+  the file is also written with those characters spelt out, so a file that got past loading still
+  can't erase or forge a line of what the person decides on.
 - **The name limit** is 52 for `<entry id>_<tool>`: hosts refuse a tool name over 64, and the one they
   build is `mcp__<server>__<name>`, 12 characters for a server called `ssoxy`. A server with a longer
   name takes more of the 52.
