@@ -305,18 +305,19 @@ struct UninstallCmd {
 }
 
 fn main() -> std::process::ExitCode {
+    // `args_os`: `args` panics on an argument that is no Unicode, which a release build turns into
+    // an abort, before clap could refuse it.
+    let first = std::env::args_os().nth(1);
+    let first = first.as_deref().and_then(std::ffi::OsStr::to_str);
     // The browser starts a native messaging host as `<path> chrome-extension://<id>/ [...]`.
-    if std::env::args()
-        .nth(1)
-        .is_some_and(|a| a.starts_with("chrome-extension://"))
-    {
+    if first.is_some_and(|a| a.starts_with("chrome-extension://")) {
         ssoxy_extension::host::main();
     }
     // The overlay card's process, which an ssoxy that has something to show starts (ADR 0057). Not a
     // command: it has no flags and no output, takes no cards from the command line, and runs only
     // when started that way, so a tool called `overlay` through a shim still gets its argument.
-    if std::env::args().nth(1).as_deref() == Some("overlay")
-        && std::env::args().count() == 2
+    if first == Some("overlay")
+        && std::env::args_os().count() == 2
         && std::env::var_os(ssoxy_overlay::client::PROCESS_ENV).is_some()
     {
         return match ssoxy_overlay::serve::run() {
@@ -372,15 +373,7 @@ fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::Ex
     if !e.use_stderr() || args.get(1).is_some_and(|a| a == "hook") {
         return std::process::ExitCode::SUCCESS;
     }
-    // After `--` the arguments are a command's own, which may have a `--json` of its own.
-    let own = args.iter().take_while(|a| *a != "--");
-    // `--json=true` too: clap rejects the value, but the caller asked for the envelope.
-    let json = |a: &std::ffi::OsString| {
-        a.to_str()
-            .is_some_and(|a| a == "--json" || a.starts_with("--json="))
-    };
-    let request = args.get(1).is_some_and(|a| a == "request");
-    if !request && own.clone().any(json) {
+    if output::json_asked(args) {
         let text = e.render().to_string();
         let message = text.trim_start_matches("error: ");
         // Its first paragraph: what is wrong. The usage that follows is for stderr.

@@ -36,10 +36,11 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         // rookie lists only the profiles with a cookie store, which Firefox writes once it has a
         // cookie to keep.
         if let [default] = defaults.as_slice() {
+            // The answer quotes the first line: the profile's path is for the lines under it.
             let default = default.display();
             return Err(NoCookies(format!(
-                "Firefox's default profile, {default}, has no cookies yet. Log in to {target} in \
-                 Firefox, then try again."
+                "Firefox's default profile has no cookies yet. Log in to {target} in Firefox, then \
+                 try again.\nProfile: {default}"
             ))
             .into());
         }
