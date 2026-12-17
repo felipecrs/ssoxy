@@ -20,8 +20,8 @@ for this entry and nothing else.
   Not replayed: ssoxy replays with `GET`, and whether this one answers to it wasn't tried.
 - A card is one link, with the price, the title and the city as three blocks in that order. Their
   classes are generated (`x1gslohp`).
-- 24 cards at load in two searches, 23 listings in a third. Nothing was scrolled, so that the page
-  draws more as it scrolls is a likely guess.
+- 24 cards at load for "bicicleta" (counted in three reads) and 23 listings for "playstation 5"
+  (one read). Nothing was scrolled, so that the page draws more as it scrolls is a likely guess.
 
 ## Decision
 
@@ -32,9 +32,10 @@ the five a search shows by default. Whoever measures a `scroll` on their own acc
 
 **The fields read the position of a line, not a class.** The title is the second block of the card
 and the price the first. A class like `x1gslohp` is made from a style and changes with it. The
-position held for every card of the live checks (24 for one search, 23 for another) and of the
-saved page, including the "Acabou de chegar" pill, which sits over the picture, outside the three
-blocks.
+position is checked this far: the price parsed on 22 of the 24 cards of a live check (the other 2
+are free), and the 24 titles of another live run, read by eye, held no price, pill or city. The
+"Acabou de chegar" pill sits over the picture, outside the three blocks, so the saved page's
+titles never held it.
 
 **It loads only in the user's browser** (`"browser": "user"`), and is searched only when named
 (`"default": false`). The session is the one the page loads with, and ssoxy copies it nowhere. Asking
@@ -56,4 +57,6 @@ thing can be had, which is the nearest field.
 - The entry is written for the page in Brazilian Portuguese ("Gratuito", "R$"). Another language
   is another entry, or a better field, when someone has the page.
 - Not measured: a sponsored card, a vehicle or real estate card, the sort and price parameters of
-  the address, a signed-out visitor, how often Facebook lets this run.
+  the address, a signed-out visitor, how often Facebook lets this run, and whether Marketplace
+  shows other listings under a "no results" notice (OLX does, and marks them `related`; this entry
+  has no equivalent, and the one search with no result showed no card).

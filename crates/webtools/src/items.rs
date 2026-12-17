@@ -1087,7 +1087,7 @@ mod tests {
             "bicicleta",
         );
         // The number the card's link has after `/item/`.
-        assert_eq!(items[0]["id"], "1511666597507860");
+        assert_eq!(items[0]["id"], "100000000000001");
         let got = shop(
             "facebook_marketplace",
             "facebook-marketplace.html",
@@ -1096,11 +1096,11 @@ mod tests {
         );
         assert_eq!(got.len(), 9, "{got:#?}");
         let p = &got[0];
-        assert_eq!(p.title, "Bicicleta Venzo Fx3 evo");
+        assert_eq!(p.title, "Bicicleta aro 29 usada");
         // Without the `ref` and `tracking` parameters the card's link has, on the page's host.
         assert_eq!(
             p.url,
-            "https://www.facebook.com/marketplace/item/1511666597507860/"
+            "https://www.facebook.com/marketplace/item/100000000000001/"
         );
         assert_eq!(
             (p.price, p.card_price, p.was_price),
@@ -1110,12 +1110,12 @@ mod tests {
         assert_eq!((p.availability.as_deref(), p.no_price), (None, None));
         assert!(!p.sponsored && !p.related);
         // The "Acabou de chegar" pill over the picture is not the title, and not the price.
-        assert_eq!(got[2].title, "Bicicleta aro 16 em estado de nova");
+        assert_eq!(got[2].title, "Bicicleta aro 20 em bom estado");
         assert_eq!(got[2].price, Some(350.0));
         // A free listing shows "Gratuito" where a price goes: 0 is no price, so it comes without
         // one, and says why.
         let free = &got[3];
-        assert_eq!(free.title, "Bicicleta");
+        assert_eq!(free.title, "Bicicleta para doar");
         assert_eq!(
             (free.price, free.no_price, free.availability.as_deref()),
             (None, Some(NoPrice::NotRead), Some("Gratuito"))
@@ -1125,7 +1125,7 @@ mod tests {
         assert_eq!((sale.price, sale.was_price), (Some(750.0), Some(800.0)));
         // Prices over 999 group their thousands with a dot: "R$1.500 R$2.000" and "R$10.000".
         let sale = &got[7];
-        assert_eq!(sale.title, "Bicicleta Colli");
+        assert_eq!(sale.title, "Bicicleta de estrada");
         assert_eq!((sale.price, sale.was_price), (Some(1500.0), Some(2000.0)));
         assert_eq!(got[8].price, Some(10_000.0));
         // Every other card is the first line of its link and nothing else.
