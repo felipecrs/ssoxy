@@ -220,6 +220,9 @@ fn text_from_the_service_is_one_plain_line() {
         "{n:?}"
     );
     assert_eq!(n.chars().count(), 201);
+    // A line or paragraph separator is a space, like the other breaks, and not a missing one.
+    let got = map::result(tool, &json!({"n": "Living room\u{2028}Lamp\u{2029}1"})).unwrap();
+    assert_eq!(got["items"][0]["n"], "Living room Lamp 1");
 }
 
 #[test]
@@ -292,6 +295,10 @@ fn a_param_is_checked_like_an_actions_param() {
     assert!(refused(json!({"device_ids": "dev-001"})).contains("list of strings"));
     assert!(refused(json!({"device_ids": ["a\nb"]})).contains("control"));
     assert!(refused(json!({"device_ids": ["a\u{202e}"]})).contains("invisible"));
+    for sep in ['\u{2028}', '\u{2029}'] {
+        let said = refused(json!({"device_ids": [format!("a{sep}b")]}));
+        assert!(said.contains("line separator"), "{said}");
+    }
     assert!(refused(json!({"device_ids": [".."]})).contains("`..`"));
     assert!(refused(json!({"device_ids": ["a"], "other": 1})).contains("no param `other`"));
     let many: Vec<String> = (0..21).map(|i| format!("d{i}")).collect();
@@ -1008,6 +1015,64 @@ fn an_address_or_a_header_that_would_scroll_the_prompt_away_is_refused() {
     let mut tool = with_url(&url);
     tool["params"] = Value::Object(params);
     assert!(format!("{:#}", load(tool).unwrap_err()).contains("at most 32 params"));
+}
+
+#[test]
+fn a_name_over_64_characters_is_refused_and_not_printed_back_whole() {
+    let word = |n: usize| format!("a{}", "b".repeat(n - 1));
+    let load = |tool: Value, settings: Value| {
+        let file = json!({"entries": [{"id": "x", "name": "X", "settings": settings,
+            "tools": {"t": tool}}]});
+        Sites::parse(&file.to_string()).map(|_| ())
+    };
+    let tool = |url: &str, params: Value, list: Value, field: &str| {
+        json!({"title": "t", "request": {"url": url, "headers": {"X-K": "{key}"}},
+            "params": params, "result": {"list": list, "fields": {field: "/n"}}})
+    };
+    let key = json!({"key": {"title": "k", "about": "a"}});
+    let plain = |t: Value| load(t, key.clone());
+    plain(tool("https://a.test/", json!({}), Value::Null, &word(64))).unwrap();
+    let e = format!(
+        "{:#}",
+        plain(tool("https://a.test/", json!({}), Value::Null, &word(65))).unwrap_err()
+    );
+    assert!(e.contains("at most 64"), "{e}");
+    // The name that was refused is not printed back whole, and its hidden characters are written out.
+    let huge = format!("a\u{1b}{}", "b".repeat(100 * 1024));
+    let e = format!(
+        "{:#}",
+        plain(tool("https://a.test/", json!({}), Value::Null, &huge)).unwrap_err()
+    );
+    assert!(
+        e.len() < 600 && e.contains("\\u{1b}") && e.contains('…'),
+        "{e}"
+    );
+    // A param, a list and a setting have the same limit.
+    for n in [64, 65] {
+        let name = word(n);
+        let url = format!("https://a.test/{{{name}}}");
+        let param = plain(tool(
+            &url,
+            json!({ (name.clone()): {"title": "t"} }),
+            Value::Null,
+            "n",
+        ));
+        let list = plain(tool("https://a.test/", json!({}), json!(name), "n"));
+        let setting = load(
+            json!({"title": "t", "request": {"url": "https://a.test/",
+                "headers": {"X-K": format!("{{{name}}}")}}, "result": {"fields": {"n": "/n"}}}),
+            json!({ (name.clone()): {"title": "k", "about": "a"} }),
+        );
+        for (what, got) in [("param", param), ("list", list), ("setting", setting)] {
+            match (n, got) {
+                (64, got) => got.unwrap_or_else(|e| panic!("{what}: {e:#}")),
+                (_, got) => {
+                    let e = format!("{:#}", got.unwrap_err());
+                    assert!(e.contains("at most 64"), "{what}: {e}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

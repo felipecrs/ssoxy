@@ -202,13 +202,13 @@ fn skipped(name: &str, pointer: &str) -> String {
     format!("field `{name}` at {pointer} holds an object or a list, which is left out")
 }
 
-/// `text` as one plain line: a control character is a space, an invisible formatting one goes,
-/// and a long one is cut.
+/// `text` as one plain line: a control character or a line or paragraph separator is a space, an
+/// invisible formatting one goes, and a long one is cut.
 fn clean(text: &str) -> String {
     let spaced: String = text
         .chars()
         .filter_map(|c| match c {
-            c if c.is_control() => Some(' '),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => Some(' '),
             c if crate::sites::hidden(c) => None,
             c => Some(c),
         })
