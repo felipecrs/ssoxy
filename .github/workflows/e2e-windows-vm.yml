@@ -72,15 +72,43 @@ jobs:
       # flags the EICAR test file before trusting its "no threat". The VM run below scans it again
       # with real-time protection on. Last in the job, since without the exclusions Defender may scan
       # everything a later step writes.
+      #
+      # On a runner that still has the platform 4.18.26100.4, taking the signatures installs the
+      # newer one (4.18.26110.10), which restarts Defender's service: the update fails with "The
+      # remote procedure call failed", and until the service is back Get-MpComputerStatus fails with
+      # "Provider load failure" (or says it is not running) and MpCmdRun fails with 0x800106ba. That
+      # was 15 of the 15 such runs from 2026-12-15 to 2026-12-17, and none of the 112 that began on
+      # the newer one (docs/adr/0082-wait-for-defender-after-its-update.md). So wait until it
+      # answers, for 2 minutes at most, and fail if it never does: a scan that did not run is not a
+      # clean verdict.
+      # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled
+      # out, so a new runner already has the platform.
       - name: Scan the binary with Microsoft Defender
         shell: pwsh
         run: |
+          function Wait-Defender {
+            for ($attempt = 1; $attempt -le 12; $attempt++) {
+              try {
+                if ((Get-Service WinDefend).Status -ne 'Running') { Start-Service WinDefend }
+                $status = Get-MpComputerStatus
+                if ($status.AMRunningMode -eq 'Normal' -and $status.AntivirusSignatureVersion) { return $status }
+                Write-Warning "Defender is not ready (running mode '$($status.AMRunningMode)'), try $attempt of 12"
+              } catch { Write-Warning "Defender is not ready, try $attempt of 12: $_" }
+              Start-Sleep -Seconds 10
+            }
+            throw 'Defender did not answer within 2 minutes of its update, so there is no scan to trust'
+          }
           $prefs = Get-MpPreference
           if ($prefs.ExclusionPath) { Remove-MpPreference -ExclusionPath $prefs.ExclusionPath }
           Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent NeverSend
           Get-MpComputerStatus | Format-List AMProductVersion, RealTimeProtectionEnabled, AntivirusSignatureVersion
-          try { Update-MpSignature } catch { Write-Warning "signature update failed: $_" }
-          Get-MpComputerStatus | Format-List AMProductVersion, AMRunningMode, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          try { Update-MpSignature } catch {
+            Write-Warning "signature update failed: $_"
+            # Once the service is back, take the signatures again, since the first try did not finish.
+            $null = Wait-Defender
+            try { Update-MpSignature } catch { Write-Warning "signature update failed again: $_" }
+          }
+          Wait-Defender | Format-List AMProductVersion, AMRunningMode, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
           $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
           $eicar = Join-Path $env:RUNNER_TEMP eicar.com
           # In two pieces, so this file is no EICAR file itself.
