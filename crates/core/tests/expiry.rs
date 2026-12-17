@@ -1,5 +1,5 @@
 //! Tests for session-expiry detection and the login dedupe.
-use ssoxy_core::expiry::detect::{Observed, Verdict, judge};
+use ssoxy_core::expiry::detect::{Observed, Verdict, is_login_page, judge};
 use ssoxy_core::expiry::login::open_once;
 use url::Url;
 
@@ -99,6 +99,30 @@ fn a_login_page_sent_on_to_another_is_no_expired_session() {
     };
     assert_eq!(on("/login"), Verdict::Fine);
     assert_eq!(on("/api/data"), Verdict::Expired);
+}
+
+#[test]
+fn a_login_page_is_a_2xx_html_answer_to_a_login_path() {
+    let html = Some("text/html; charset=UTF-8");
+    for (status, content_type, path, is) in [
+        (200, html, "/login", true),
+        (200, html, "/grafana/login/generic_oauth", true),
+        (200, html, "/users/sign_in", true),
+        (200, Some("TEXT/HTML"), "/Login", true),
+        // Not HTML, not a success, or not a login path.
+        (200, Some("application/json"), "/login", false),
+        (200, None, "/login", false),
+        (404, html, "/login", false),
+        (302, html, "/login", false),
+        (200, html, "/dashboard", false),
+        (200, html, "/loginfo", false),
+    ] {
+        assert_eq!(
+            is_login_page(status, content_type, path),
+            is,
+            "{status} {content_type:?} {path}"
+        );
+    }
 }
 
 #[test]

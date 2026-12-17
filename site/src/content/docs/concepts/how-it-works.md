@@ -84,7 +84,16 @@ An expired session is one of these:
 - an HTML page served with `2xx` to a client that asked for JSON.
 
 A redirect to the login page passes through for a client that did not ask for JSON, such as a
-browser's page load.
+browser's page load. So does the login page itself, served with `2xx`, to a client that asked for no
+type in particular (no `Accept`, as Go's HTTP client sends none, or `*/*`, as curl and Node's `fetch`
+send): it may have followed the redirect with an expired session, or fetched the page on purpose.
+ssoxy prints one line to stderr, at most once a minute, that the site answered with its login page
+and where to log in. It reads nothing again and opens nothing.
+
+ssoxy sends a request again after reading the session only when the site refused it with a `401`. A
+write (`POST`, `PUT`, `DELETE` and the like) that the site answered with a redirect or a page may be
+one it handled, such as a redirect on to a payment page, and sending it again would run it twice.
+Such an answer passes through unchanged, with a line on stderr that says where to log in.
 
 A `403` that is not JSON may be a refused permission or a sign-in page. Jenkins and oauth2-proxy
 answer a logged-out browser with a `403` page. So ssoxy reads the session again and retries once.

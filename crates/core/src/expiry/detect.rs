@@ -77,6 +77,16 @@ pub fn judge(o: &Observed) -> Verdict {
     }
 }
 
+/// Whether an answer is the site's login page: HTML served with `2xx` to a request for a login
+/// page's `path` ([`is_login_path`]). [`judge`] takes it for an expiry only when the client asked
+/// for JSON. A client that asked for no type in particular may have fetched it on purpose, so the
+/// proxy only says so ([`Verdict::Fine`] is unchanged).
+pub fn is_login_page(status: u16, content_type: Option<&str>, path: &str) -> bool {
+    (200..300).contains(&status)
+        && content_type.map(media_type).as_deref() == Some("text/html")
+        && is_login_path(path)
+}
+
 /// Whether `path` is a login page's: one of its segments is `login`, `signin`, `sign-in`,
 /// `sign_in`, `log-in`, `logon`, or it ends in `oauth2/start`, which is how an app, or the gateway
 /// in front of it, sends a visitor without a session to sign in.
