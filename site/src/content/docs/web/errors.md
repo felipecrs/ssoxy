@@ -28,7 +28,7 @@ prints it inside the [envelope](/reference/for-agents/) every command shares:
 | `user` | What to ask you, when only you can change the answer. |
 | `via` | How the page was loaded, on a failure of a load: the same object a result carries (see [How a page was loaded](#how-a-page-was-loaded)). A store's or site's failure inside a result has none: the result's `via` covers it. |
 
-A site a call left out is `{"site": "google", "error": {...}}` in the result's `skipped`: it
+A site a call left out is `{"site": "magalu", "error": {...}}` in the result's `skipped`: it
 needs your own browser and ssoxy can't reach it, say. Anything else to know about a run, said
 once, is a string in `warnings`.
 

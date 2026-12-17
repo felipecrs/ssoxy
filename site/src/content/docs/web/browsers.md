@@ -53,12 +53,15 @@ Two settings decide it, and they are about different things:
   of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Google, DuckDuckGo and
   Booking.com load in it
   ([ADR 0081](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0081-own-browser-loads-google-duckduckgo-and-booking.md)).
-  The sites marked `"browser": "user"` never do: Google Shopping, Magazine Luiza, Casas Bahia and
-  Shopee, which answered it with a captcha, a refusal or no results when they were tried, Facebook
-  Marketplace, which loads only with the session in your own browser, and Epic and Méliuz, whose
-  actions need your own tab. Searches leave them out and list each under
-  `skipped`, and an agent that names one gets an `extension_required` error that says how to
-  switch to `extension`.
+  The sites still marked `"browser": "user"` are left out of a search under `cookies` and
+  `capture` and listed under `skipped`, and an agent that names one gets an `extension_required`
+  error that says how to switch to `extension`: Google Shopping, which showed ssoxy's browser a
+  captcha when it was tried; Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away,
+  so its browser was not tried; Shopee and Facebook Marketplace, whose lists only your own browser
+  reads; and Epic and Méliuz, whose actions need your own tab. The mark guards a site's own search
+  and actions, not every page on its host: `fetch` and `screenshot` pick the browser by host, and
+  Google Shopping shares `www.google.com` with Google, so those two load a Google Shopping address
+  in ssoxy's own browser, where it can show a captcha (`needs_user`).
 
 `ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
 in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and

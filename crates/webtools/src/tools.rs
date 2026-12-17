@@ -6882,8 +6882,8 @@ pub(crate) mod tests {
             pages: [(url, fixture("booking.html", url))].into(),
             ..Fake::default()
         };
-        // It loads only in the user's own browser.
-        let w = web_with(Via::User, fake);
+        // ssoxy's own browser loads it (ADR 0081).
+        let w = web_with(Via::Own, fake);
         // As an agent has it from a stay's result: its id, its domain or its address.
         for site in ["booking", "booking.com", "https://www.booking.com/"] {
             let got = w.search_site(site, "Hotel Exemplo", 1).await.unwrap();

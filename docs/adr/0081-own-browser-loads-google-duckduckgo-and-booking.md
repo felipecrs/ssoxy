@@ -1,8 +1,10 @@
 # ADR 0081: ssoxy's own browser loads Google, DuckDuckGo and Booking.com
 
 Status: accepted (2026-12-17, the owner's request: Google search without the extension). Ends the
-`"browser": "user"` mark on three entries that [ADR 0017](0017-web-tools.md) set and
-[ADR 0026](0026-own-browser-looks-regular.md) left for a live check. Builds on
+`"browser": "user"` mark on three entries: [ADR 0017](0017-web-tools.md) set it on Google and
+DuckDuckGo, and [ADR 0026](0026-own-browser-looks-regular.md) left the live check to the owner;
+Booking.com got it on 2026-12-09 (#197), when a headless browser was answered with AWS WAF's script
+page. Builds on
 [ADR 0056](0056-own-browser-lab-and-leaks.md) (the marks of automation hidden),
 [ADR 0058](0058-quiet-fetch.md) (the quiet fetch before the browser) and
 [ADR 0068](0068-the-browser-that-loads-the-pages-is-not-the-one-the-session-is-in.md).
@@ -34,9 +36,11 @@ moment its host was allowed. On 2026-12-17, with the entries as shipped:
 
 ## What was measured
 
-ssoxy built from this branch (master at `35cafb8a`) on Windows 11, `--method cookies --browser brave`,
-an empty `allow` and a throwaway `SSOXY_HOME` and config (so signed out), from one home connection,
-2026-12-17, between 14:15 and 14:30. A search is `ssoxy web search --engine`, Booking.com's is
+ssoxy built from this branch, measured on master at `35cafb8a` (the branch has merged master since,
+and the runs were not repeated), on Windows 11, `--method cookies --browser brave`, an empty `allow`
+and a throwaway `SSOXY_HOME` and config (so signed out), from one home connection, 2026-12-17,
+between 14:15 and 14:30. The Google searches were 30 seconds apart, the other sites' runs 16 to 20
+seconds. A search is `ssoxy web search --engine`, Booking.com's is
 `ssoxy web website booking`, a store's is `ssoxy web products --source`. The entries tried as shipped
 and with the mark removed are the shipped files, put in the throwaway config's `catalog` folder.
 
@@ -66,6 +70,9 @@ Two things the counts hide:
   Fetching one link follows Google's redirect, with no session (the one tried reached a host that
   answered HTTP 403 itself). The entry already lists `/goto` in `"redirects"` for this: a result is
   its title and snippet with a link that `fetch` can follow, not the destination's address.
+- The EU consent page was not tested. From an address that gets it, its host (`consent.google.com`)
+  matches the catalog's `consent.` mark, so under `cookies` the answer would be `needs_user` with
+  the reason `consent`, which ssoxy never answers for the user.
 - The third query gave 9 results and the fourth 6. The count follows what the page carries, and a
   count under 10 here is not a failure.
 
@@ -78,10 +85,26 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
 - Google, DuckDuckGo and Booking.com lose `"browser": "user"`. Google gets `"render": true`, since
   its first response has no text to read and nothing in it that ADR 0058's check could name; the
   others read as they are.
-- Google Shopping, Casas Bahia, Magazine Luiza and Shopee keep the mark: each turned ssoxy away, or,
-  for Shopee, needs a read that only the extension makes. Epic and Méliuz keep it for their actions,
-  and Facebook Marketplace ([ADR 0080](0080-facebook-marketplace-is-read-from-its-first-screen.md))
-  for its signed-in page, which no other browser gets.
+- Google Shopping, Casas Bahia, Magazine Luiza and Shopee keep the mark: Google Shopping showed
+  ssoxy's browser a captcha, Casas Bahia and Magazine Luiza turned the quiet fetch away (so the
+  browser was not tried) and Shopee needs a read that only the extension makes. Epic and Méliuz
+  keep it for their actions, and Facebook Marketplace
+  ([ADR 0080](0080-facebook-marketplace-is-read-from-its-first-screen.md)) for its signed-in page,
+  which no other browser gets.
+- **The mark guards a site's own search and actions, not every page on its host.** `search_products`
+  and the actions use the entry's own `browser`. `fetch`, `screenshot`, `search_website`'s
+  OpenSearch lookup and a redirect's target look the backend up by host (`Sites::backend`,
+  `crates/webtools/src/sites.rs`): the first catalog entry that lists the host, which for
+  `www.google.com` is `google`, first in `BUILT_IN`. Google Shopping, Hotels and Flights share that
+  host, so with Google's mark gone a `fetch` or `screenshot` of a Google Shopping address
+  (`/search?...&udm=28`) under `cookies` or `capture` is no longer refused as `extension_required`.
+  It loads in ssoxy's own browser, where Shopping showed its captcha, and that is reported as
+  `needs_user`, never solved or routed around. The call sites are `tools.rs` (`render`, which
+  `fetch` uses; `visit`'s redirect target; `opensearch`) and `screenshot.rs`. `probe.rs` and
+  `draft.rs` look it up too but run only under `extension`, where the guard does not apply. Before
+  this change the same calls were refused when the host was in `allow` (and loaded when it was
+  not, as in Context), and so were Hotels' and Flights' pages, which carry no mark of their own. A
+  per-host rule that says which entry's mark a page takes is left for another change.
 - ssoxy still never solves a captcha or looks for another way past one: a site that shows one
   answers `needs_user`, as before. Google does show one: the run above met it on Google Shopping,
   within ten minutes of the first Google load from the same address.
@@ -91,17 +114,27 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
 - `search` under `cookies` and `capture` includes Google and DuckDuckGo, and `website booking`
   works, with no extension. With no `engine`, `search` answers with the first default engine, which
   is Google (the catalog's order, as under `extension`), where it answered with Bing before. When
-  Google shows its captcha, that is the answer, and the agent names another engine.
+  Google shows its captcha, that is the answer: `needs_user` with the reason `captcha` and
+  `retry_after_s: 300`, and its `agent` hint lists the other engines (`bing`, `duckduckgo`) for the
+  agent to name; ssoxy tries none by itself. The `user` line of that answer says "answer ... captcha
+  or bot check in its tab of your own browser" (`failure.rs`), though ssoxy's headless browser has
+  no tab to answer it in. That wording is older than this change; it is known and left alone.
 - Allowing one of the three hosts no longer turns it from working to `extension_required`.
-- Under `extension`, a DuckDuckGo or Booking.com page the user hasn't allowed in the extension may
-  now load in the quiet fetch with no session (ADR 0066), where it was left to the user's click. Google
-  still waits for the click: its `"render": true` keeps the quiet fetch from loading it.
+- A `fetch` or `screenshot` of a Google Shopping address under `cookies` or `capture` now loads in
+  ssoxy's own browser and may show the captcha, as `needs_user` (see Decision). `search_products`
+  still leaves Google Shopping out.
+- Under `extension` the marks matter too: `may_load_without_session` is false for a user-only
+  site. With the marks gone, a DuckDuckGo or Booking.com page from a host the user hasn't allowed in
+  the extension may load in the quiet client with no session (ADR 0066), where it waited for the
+  user's click. Google's search still waits for the click, since its `"render": true` keeps the
+  quiet fetch from loading it; a `fetch` of a Google address has no `render`, so it may be answered
+  by the quiet client with Google's page of scripts, as `empty_page` or an empty read. Untested
+  (below).
 - The guard's hole stays for the marks that remain (Google Shopping, Casas Bahia, Magazine Luiza,
   Shopee and Facebook Marketplace): with the host out of `allow` they load, and refuse once it is
-  in. A search page that
-  comes back with no text and no results also still answers `ok` with none, which an agent can't
-  tell from a query with no matches (`fetch` says `empty_page` for the same page). Left for another
-  change.
+  in. A search page that comes back with no text and no results also still answers `ok` with none,
+  which an agent can't tell from a query with no matches (`fetch` says `empty_page` for the same
+  page). Left for another change.
 - A site can stop passing: Google may captcha ssoxy's browser at a lower rate than four searches in
   two minutes, and the sites' bot checks change. The check is `ssoxy web catalog check`, which the
   owner runs, and the fix is putting `"browser": "user"` back.
@@ -112,6 +145,8 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
   of traffic, and Google's `/sorry/` page came on the next kind of query, Google Shopping's.
 - Casas Bahia and Magazine Luiza in ssoxy's own browser: the quiet fetch was turned away first, and
   ssoxy doesn't load a page again in a browser after a check.
-- DuckDuckGo and Booking.com under `extension` with the host out of the extension's list: that path
-  was read in the code, not run, since a default build reaches the user's real extension.
+- DuckDuckGo, Booking.com and a Google `fetch` under `extension` with the host out of the
+  extension's list: that path was read in the code, not run, since a default build reaches the
+  user's real extension.
+- The EU consent page, from an address that gets it.
 - Booking.com with a session (the host in `allow`, signed in), and prices (`search_stays`).
