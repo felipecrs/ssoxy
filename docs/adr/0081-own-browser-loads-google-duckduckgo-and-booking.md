@@ -92,18 +92,27 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
   ([ADR 0080](0080-facebook-marketplace-is-read-from-its-first-screen.md)) for its signed-in page,
   which no other browser gets.
 - **The mark guards a site's own search and actions, not every page on its host.** `search_products`
-  and the actions use the entry's own `browser`. `fetch`, `screenshot`, `search_website`'s
-  OpenSearch lookup and a redirect's target look the backend up by host (`Sites::backend`,
-  `crates/webtools/src/sites.rs`): the first catalog entry that lists the host, which for
-  `www.google.com` is `google`, first in `BUILT_IN`. Google Shopping, Hotels and Flights share that
-  host, so with Google's mark gone a `fetch` or `screenshot` of a Google Shopping address
-  (`/search?...&udm=28`) under `cookies` or `capture` is no longer refused as `extension_required`.
-  It loads in ssoxy's own browser, where Shopping showed its captcha, and that is reported as
-  `needs_user`, never solved or routed around. The call sites are `tools.rs` (`render`, which
-  `fetch` uses; `visit`'s redirect target; `opensearch`) and `screenshot.rs`. `probe.rs` and
-  `draft.rs` look it up too but run only under `extension`, where the guard does not apply. Before
-  this change the same calls were refused when the host was in `allow` (and loaded when it was
-  not, as in Context), and so were Hotels' and Flights' pages, which carry no mark of their own. A
+  and the actions use the entry's own `browser`. The other tools look the backend up by host
+  (`Sites::backend`, `crates/webtools/src/sites.rs`): the first catalog entry that lists the host,
+  which for `www.google.com` is `google`, first in `BUILT_IN` and now unmarked. Google Shopping
+  shares that host, so its addresses (`/search?...&udm=28`) are no longer refused as
+  `extension_required` under `cookies` or `capture` once `www.google.com` is in `allow`; with the
+  host out of `allow` the page is isolated and already loaded, as in Context. What follows depends
+  on the tool:
+  - `fetch` goes to the quiet client first (`quiet_fits` in `browser.rs`), and `tools.rs` sends the
+    page on to the own browser only when the quiet answer asks for scripts, which Google's script
+    page does not. So it most likely ends as `empty_page`, or as `needs_user` if the quiet client is
+    sent to `/sorry/`. Not run.
+  - `screenshot` (`load.shoot`) and `search_website`'s OpenSearch lookup (`linked`) go straight to
+    the browser, where Shopping showed its captcha: reported as `needs_user`, never solved or
+    routed around. `screenshot` changes under `extension` too, whose pictures are taken in ssoxy's
+    own browser (`screenshot.rs`): a Shopping address on an allowed host is no longer
+    `unsupported` there.
+  - `probe.rs` and `draft.rs` look the backend up too, but run only under `extension`, where the
+    guard does not apply.
+
+  Google Hotels and Flights are not affected: their pages sit under `/travel/`, outside Google's
+  `session_paths` (`/search`), so they were isolated already and the guard never ran for them. A
   per-host rule that says which entry's mark a page takes is left for another change.
 - ssoxy still never solves a captcha or looks for another way past one: a site that shows one
   answers `needs_user`, as before. Google does show one: the run above met it on Google Shopping,
@@ -120,9 +129,10 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
   or bot check in its tab of your own browser" (`failure.rs`), though ssoxy's headless browser has
   no tab to answer it in. That wording is older than this change; it is known and left alone.
 - Allowing one of the three hosts no longer turns it from working to `extension_required`.
-- A `fetch` or `screenshot` of a Google Shopping address under `cookies` or `capture` now loads in
-  ssoxy's own browser and may show the captcha, as `needs_user` (see Decision). `search_products`
-  still leaves Google Shopping out.
+- With `www.google.com` in `allow`, a Google Shopping address is no longer refused: a `fetch` of it
+  reaches the quiet client, and a `screenshot` of it (under `extension` too) is taken in ssoxy's own
+  browser and may show the captcha, as `needs_user` (see Decision). `search_products` still leaves
+  Google Shopping out.
 - Under `extension` the marks matter too: `may_load_without_session` is false for a user-only
   site. With the marks gone, a DuckDuckGo or Booking.com page from a host the user hasn't allowed in
   the extension may load in the quiet client with no session (ADR 0066), where it waited for the

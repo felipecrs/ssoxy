@@ -59,9 +59,11 @@ Two settings decide it, and they are about different things:
   captcha when it was tried; Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away,
   so its browser was not tried; Shopee and Facebook Marketplace, whose lists only your own browser
   reads; and Epic and Méliuz, whose actions need your own tab. The mark guards a site's own search
-  and actions, not every page on its host: `fetch` and `screenshot` pick the browser by host, and
-  Google Shopping shares `www.google.com` with Google, so those two load a Google Shopping address
-  in ssoxy's own browser, where it can show a captcha (`needs_user`).
+  and actions, not every page on its host: the other tools pick the browser by host, and Google
+  Shopping shares `www.google.com` with Google, which has no mark. So, with `www.google.com` in
+  `allow`, `fetch` of a Google Shopping address goes to the quiet fetch (most likely `empty_page`,
+  or `needs_user` at a captcha), and `screenshot` takes its picture in ssoxy's own browser, where it
+  can show a captcha (`needs_user`).
 
 `ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
 in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and

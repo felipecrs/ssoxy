@@ -49,7 +49,9 @@ Chromium-based browser installed (Chrome, Edge, Brave, Chromium or Vivaldi).
   page loads with no session. Every other tool still loads its pages in your browser.
 
 A site that turns automated browsers away and loads only in your own browser (a catalog entry marked
-`"browser": "user"`) has no picture: it fails as `unsupported`, and `fetch` reads it.
+`"browser": "user"`) has no picture on a host in `allow`: it fails as `unsupported`, and `fetch` reads
+it. A page is matched to its entry by host, so a Google Shopping address, which shares `www.google.com`
+with Google (no mark), is pictured in ssoxy's own browser, where it can show a captcha.
 
 A captcha, a sign-in page or a consent page is `needs_user`, as for `fetch`: ssoxy never answers one,
 and takes no picture of it. As for `fetch`, a page with a long body of text (over 1,500 characters) is
