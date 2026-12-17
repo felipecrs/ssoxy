@@ -85,3 +85,11 @@ Sites with [actions](/web/actions/) and nothing to search, so `ssoxy web catalog
 | [IndieGala](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/indiegala.jsonc) (`indiegala`) | `spin_wheel` |
 | [Amazon Luna](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/luna.jsonc) (`luna`) | `claim_free_games` |
 | [Méliuz](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/meliuz.jsonc) (`meliuz`) | `activate_cashback` |
+
+## API tools
+
+Services with no MCP server an agent can use, whose web app has an API of its own. Each is [unofficial](/web/api-tools/): it can stop working whenever the service changes, and `ssoxy web catalog check` does not run it. `ssoxy web mcp` serves the tools of a service once you have allowed its hosts.
+
+| Service | Tools | You set | Official route |
+|---------|-------|---------|----------------|
+| [Google Home](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/google-home.jsonc) (`google-home`) | `google-home_get_device_state`, `google-home_list_devices` | `key` | [Google's Home MCP server, which needs a Home Premium Advanced subscription](https://developers.home.google.com/mcp/home) |

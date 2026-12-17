@@ -612,7 +612,7 @@ pub fn catalog(results: &Results) -> Result<String> {
     let rows: Vec<_> = files
         .iter()
         .flat_map(|(file, sites)| sites.iter().map(move |s| (*file, s)))
-        .filter(|(_, s)| s.kind.is_none())
+        .filter(|(_, s)| s.kind.is_none() && !s.actions.is_empty())
         .collect();
     if !rows.is_empty() {
         page += "\n## Actions only\n\nSites with [actions](/web/actions/) and nothing to \
@@ -625,6 +625,38 @@ pub fn catalog(results: &Results) -> Result<String> {
                 s.name,
                 s.id,
                 actions.join(", "),
+            );
+        }
+    }
+    let tools: Vec<_> = files
+        .iter()
+        .flat_map(|(file, sites)| sites.iter().map(move |s| (*file, s)))
+        .filter(|(_, s)| !s.tools.is_empty())
+        .collect();
+    if !tools.is_empty() {
+        page += "\n## API tools\n\nServices with no MCP server an agent can use, whose web app \
+                 has an API of its own. Each is [unofficial](/web/api-tools/): it can stop working \
+                 whenever the service changes, and `ssoxy web catalog check` does not run it. \
+                 `ssoxy web mcp` serves the tools of a service once you have allowed its hosts.\n\n\
+                 | Service | Tools | You set | Official route |\n\
+                 |---------|-------|---------|----------------|\n";
+        for (file, s) in tools {
+            let names: Vec<_> = s.tools.keys().map(|t| format!("`{}_{t}`", s.id)).collect();
+            let settings: Vec<_> = s.settings.keys().map(|n| format!("`{n}`")).collect();
+            let official = match &s.official {
+                Some(o) => format!("[{}]({})", o.note, o.url),
+                None => "none known".to_owned(),
+            };
+            page += &format!(
+                "| [{}](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/{file}.jsonc) (`{}`) | {} | {} | {official} |\n",
+                s.name,
+                s.id,
+                names.join(", "),
+                if settings.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    settings.join(", ")
+                },
             );
         }
     }

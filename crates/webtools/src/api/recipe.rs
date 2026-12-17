@@ -1,0 +1,590 @@
+//! The format of an API tool (ADR 0076), and the checks a file passes when it loads: what would
+//! otherwise only fail on a live call (a bad pointer, a placeholder nothing fills, a host that a
+//! param could change) fails when the catalog loads, or in `ssoxy web catalog add`.
+use crate::actions::recipe::line;
+use anyhow::{Result, bail, ensure};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use url::Url;
+
+/// A site's API tools, by name: the `tools` member of its catalog entry. The MCP tool is called
+/// `<entry id>_<name>`.
+pub type Tools = BTreeMap<String, Tool>;
+
+/// The longest title or one-line text.
+pub const TITLE_MAX: usize = 120;
+/// The longest `about`: what a tool does, or where a setting is found.
+pub const ABOUT_MAX: usize = 300;
+/// The longest value of a string param or a setting.
+pub const VALUE_MAX: usize = 200;
+/// The most items of a list param.
+pub const LIST_MAX: usize = 50;
+/// The most items a tool's list holds when its `max` doesn't say.
+pub const RESULT_DEFAULT: usize = 100;
+/// The most items a tool's list may hold, whatever its `max` says.
+pub const RESULT_MAX: usize = 200;
+/// The most items of a list inside an item, whatever its `max` says.
+pub const NESTED_MAX: usize = 50;
+/// The longest an MCP tool's name is (what hosts accept).
+pub const NAME_MAX: usize = 64;
+/// The most bytes of a request body template.
+const BODY_MAX: usize = 16 * 1024;
+/// Headers a recipe can't set: the session is the credential, and `ssoxy request` refuses them.
+const REFUSED: [&str; 5] = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "host",
+    "content-length",
+];
+
+/// What a tool does to the service. Only `read` is served: a tool that changes the user's
+/// account needs the confirmation of ADR 0019, which API tools don't have yet.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Reads the user's data; needs no confirmation.
+    #[default]
+    Read,
+    /// Changes the user's account. The file is refused.
+    Write,
+}
+
+/// One MCP tool: a request and what to keep of its answer.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Tool {
+    /// What the tool does, said to the agent in its list: one line.
+    pub title: String,
+    /// More the agent should know: what the fields mean, what to do with them. At most 300
+    /// characters, one line.
+    #[serde(default)]
+    pub about: Option<String>,
+    /// `read` (the default) is the only one served.
+    #[serde(default)]
+    pub access: Access,
+    /// What the agent gives, by name. `{name}` in the `url` and the `headers` takes it, and
+    /// `fill` puts it into the body.
+    #[serde(default)]
+    pub params: BTreeMap<String, Param>,
+    /// The request, made with the user's session.
+    pub request: Request,
+    /// What of the answer reaches the agent.
+    pub result: Mapping,
+    /// What a good answer has, for `ssoxy web catalog check`.
+    #[serde(default)]
+    pub test: Option<ToolTest>,
+}
+
+/// What `ssoxy web catalog check` runs a tool with, and what it expects.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ToolTest {
+    /// The params to call it with, by name. The check reads the user's own account, so it uses
+    /// no value of a real person: a param that needs one is left to the user (`ssoxy web catalog
+    /// check` skips such a tool).
+    #[serde(default)]
+    pub params: BTreeMap<String, Value>,
+    /// The fields that an item of a good answer holds. At least one item must come back.
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// The type of a param.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    String,
+    Integer,
+    Boolean,
+    /// A list of strings, at most [`LIST_MAX`].
+    List,
+}
+
+/// A value the agent gives a tool.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Param {
+    /// Said to the agent: what it is and where to find it.
+    pub title: String,
+    /// `string` (the default), `integer`, `boolean` or `list` (of strings).
+    #[serde(default, rename = "type")]
+    pub kind: Kind,
+    /// For a string, or each item of a list: at most this many characters ([`VALUE_MAX`] when
+    /// left out, and never more).
+    #[serde(default)]
+    pub max_length: Option<usize>,
+    /// For a list: at most this many items ([`LIST_MAX`] when left out, and never more).
+    #[serde(default)]
+    pub max_items: Option<usize>,
+    /// For an integer: the least value.
+    #[serde(default)]
+    pub min: Option<i64>,
+    /// For an integer: the most.
+    #[serde(default)]
+    pub max: Option<i64>,
+}
+
+/// A value the user sets once in the config file (`web.settings.<entry id>.<name>`) for every
+/// tool of the entry, such as the web app's API key, which ssoxy ships no copy of (ADR 0060).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Setting {
+    /// What it is: one line.
+    pub title: String,
+    /// Where to find it, said to the agent and the user when it is missing: at most 300
+    /// characters, one line.
+    pub about: String,
+}
+
+/// The official route to the same service, when there is one: said on the catalog page and in
+/// every tool's description.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Official {
+    /// Where it is described: an https address.
+    pub url: String,
+    /// What it is and what it costs or needs: one line.
+    pub note: String,
+}
+
+/// The request of a tool.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Request {
+    /// The address, with `{name}` for a param or a setting. A value is percent-encoded, and none
+    /// can be in the scheme or the host: a param can't send the session elsewhere. https, or http
+    /// to the machine itself.
+    pub url: String,
+    /// `GET`, or `POST` (the default with a `json` body).
+    #[serde(default)]
+    pub method: Option<String>,
+    /// Headers, by name, with `{name}` for a param or a setting. Not `Authorization`, `Cookie`,
+    /// `Host` or `Content-Length`: the session is the credential. A body gets
+    /// `Content-Type: application/json` unless the headers say another (Google's
+    /// `application/json+protobuf`).
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// The body, as JSON: a template that `fill` completes with the agent's values.
+    #[serde(default)]
+    pub json: Option<Value>,
+    /// Where the agent's values go in `json`, in order.
+    #[serde(default)]
+    pub fill: Vec<Fill>,
+    /// Sign the request as the Google web app at this origin, such as `https://home.google.com`
+    /// (`ssoxy request --sapisid-origin`, ADR 0060).
+    #[serde(default)]
+    pub sapisid_origin: Option<String>,
+}
+
+/// One place in the body a param goes.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Fill {
+    /// A JSON Pointer (RFC 6901) to the place in `json`: `/0/2`. It must be there already: the
+    /// template holds `null` where a value goes.
+    pub at: String,
+    /// The param.
+    pub param: String,
+    /// For a `list` param: the pointer is an array, and one element goes onto it for each item,
+    /// a copy of this with each `"{item}"` in it replaced by the item. Without it, the param's
+    /// value takes the place.
+    #[serde(default)]
+    pub each: Option<Value>,
+}
+
+/// What of the answer reaches the agent.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Mapping {
+    /// The name of the list in the tool's answer (`devices`): next to it are `devices_total`,
+    /// `more` and `warnings` (ADR 0038). Default: `items`.
+    #[serde(default)]
+    pub list: Option<String>,
+    /// A JSON Pointer to the array of the answer that holds one item per element: `/1/6`. Without
+    /// it the whole answer is one item.
+    #[serde(default)]
+    pub each: Option<String>,
+    /// What each item has: a name, and where its value is in the element.
+    pub fields: BTreeMap<String, Field>,
+    /// At most this many items ([`RESULT_DEFAULT`] when left out, and never over
+    /// [`RESULT_MAX`]).
+    #[serde(default)]
+    pub max: Option<usize>,
+}
+
+/// Where the value of a field is, relative to its element.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Field {
+    /// A JSON Pointer to a string, a number or a boolean. Anything else (an object, a list, null)
+    /// is left out, and the answer says so in `warnings`.
+    Pointer(String),
+    /// Pointers to try in turn: the first that holds a value.
+    Any(Vec<String>),
+    /// A list inside the item, one object per element.
+    Each(Nested),
+}
+
+/// A list inside an item.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Nested {
+    /// The pointer, relative to the item, to the array.
+    pub each: String,
+    /// What each element has.
+    pub fields: BTreeMap<String, Field>,
+    /// At most this many ([`NESTED_MAX`] when left out, and never more).
+    #[serde(default)]
+    pub max: Option<usize>,
+}
+
+/// Whether `name` is lowercase letters, digits and `_`, starting with a letter: a param, a
+/// setting or a field.
+pub fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The names `{…}` in `text` holds, in order.
+pub fn placeholders(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        out.push(&rest[open + 1..open + close]);
+        rest = &rest[open + close + 1..];
+    }
+    out
+}
+
+/// Whether `pointer` is a JSON Pointer: empty (the whole value) or starting with `/`.
+fn is_pointer(pointer: &str) -> bool {
+    pointer.is_empty() || pointer.starts_with('/')
+}
+
+impl Tool {
+    /// The id of the MCP tool this one is, under the entry `site`.
+    pub fn mcp_name(site: &str, name: &str) -> String {
+        format!("{site}_{name}")
+    }
+
+    /// Checks what serde can't. `settings` are the entry's.
+    pub fn validate(
+        &self,
+        site: &str,
+        name: &str,
+        settings: &BTreeMap<String, Setting>,
+    ) -> Result<()> {
+        ensure!(
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')),
+            "its name is lowercase letters, digits and `_`"
+        );
+        ensure!(
+            Tool::mcp_name(site, name).len() <= NAME_MAX,
+            "`{}` is over {NAME_MAX} characters, which MCP hosts refuse as a tool name",
+            Tool::mcp_name(site, name)
+        );
+        line("`title`", &self.title, TITLE_MAX)?;
+        if let Some(about) = &self.about {
+            line("`about`", about, ABOUT_MAX)?;
+        }
+        ensure!(
+            self.access == Access::Read,
+            "`access: write` is not supported: a tool that changes the account would need the \
+             user's confirmation of ADR 0019, which API tools don't have yet (ADR 0076)"
+        );
+        for (p, param) in &self.params {
+            ensure!(
+                is_name(p) && p != "item",
+                "param `{p}` is lowercase letters, digits and `_`, and not `item`"
+            );
+            ensure!(
+                !settings.contains_key(p),
+                "param `{p}` is also a setting: a name is one or the other"
+            );
+            line(&format!("param `{p}`'s `title`"), &param.title, TITLE_MAX)?;
+            ensure!(
+                param
+                    .max_length
+                    .is_none_or(|m| (1..=VALUE_MAX).contains(&m)),
+                "param `{p}`: `max_length` is 1 to {VALUE_MAX}"
+            );
+            ensure!(
+                param.max_items.is_none_or(|m| (1..=LIST_MAX).contains(&m)),
+                "param `{p}`: `max_items` is 1 to {LIST_MAX}"
+            );
+            if let (Some(a), Some(b)) = (param.min, param.max) {
+                ensure!(a <= b, "param `{p}`: `min` is over `max`");
+            }
+        }
+        self.request.validate(&self.params, settings)?;
+        self.result.validate()?;
+        if let Some(test) = &self.test {
+            for field in &test.fields {
+                ensure!(
+                    self.result.fields.contains_key(field),
+                    "`test` expects the field `{field}`, which `result` doesn't have"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The host the tool calls.
+    pub fn host(&self) -> Option<String> {
+        let probe = self.request.url.replace(['{', '}'], "");
+        Url::parse(&probe).ok()?.host_str().map(str::to_owned)
+    }
+}
+
+impl Request {
+    fn validate(
+        &self,
+        params: &BTreeMap<String, Param>,
+        settings: &BTreeMap<String, Setting>,
+    ) -> Result<()> {
+        // The address, with each placeholder as a plain word, must be a web address.
+        let names = placeholders(&self.url);
+        for n in names
+            .iter()
+            .copied()
+            .chain(self.headers.values().flat_map(|v| placeholders(v)))
+        {
+            let known = settings.contains_key(n)
+                || params.get(n).is_some_and(|p| {
+                    matches!(p.kind, Kind::String | Kind::Integer | Kind::Boolean)
+                });
+            ensure!(
+                known,
+                "`{{{n}}}` in the request is no setting and no string, integer or boolean param"
+            );
+        }
+        let probe = self.url.replace(['{', '}'], "");
+        let url = Url::parse(&probe).map_err(|e| anyhow::anyhow!("`url` is no address: {e}"))?;
+        let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+        ensure!(
+            url.scheme() == "https" || (url.scheme() == "http" && loopback),
+            "`url` must be https (http only for the machine itself)"
+        );
+        ensure!(
+            url.username().is_empty() && url.password().is_none() && url.host().is_some(),
+            "`url` has no user name or password, and has a host"
+        );
+        // A placeholder before the path could change the host the session goes to.
+        let authority_end = self
+            .url
+            .find("://")
+            .map(|i| i + 3)
+            .and_then(|start| self.url[start..].find(['/', '?', '#']).map(|e| start + e))
+            .unwrap_or(self.url.len());
+        ensure!(
+            !self.url[..authority_end].contains(['{', '}']),
+            "a placeholder can't be in the scheme or the host of `url`: a value could send the \
+             session to another host"
+        );
+        let method = self.method();
+        ensure!(
+            matches!(method.as_str(), "GET" | "POST"),
+            "`method` is `GET` or `POST`: a read tool has no other"
+        );
+        ensure!(
+            method == "POST" || (self.json.is_none() && self.fill.is_empty()),
+            "a `GET` has no body"
+        );
+        for (name, value) in &self.headers {
+            // RFC 9110's token: what a header name is made of.
+            ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)),
+                "header {name:?} is not a header name"
+            );
+            ensure!(
+                !REFUSED.contains(&name.to_ascii_lowercase().as_str()),
+                "header `{name}`: ssoxy sets that one, the session is the credential"
+            );
+            ensure!(
+                !value.chars().any(char::is_control),
+                "header `{name}` holds a control character"
+            );
+        }
+        if let Some(origin) = &self.sapisid_origin {
+            let o = Url::parse(origin).ok();
+            ensure!(
+                o.as_ref().is_some_and(|o| o.scheme() == "https"
+                    && o.host().is_some()
+                    && o.as_str().trim_end_matches('/') == o.origin().ascii_serialization()),
+                "`sapisid_origin` is a web app's origin, such as https://app.example.org"
+            );
+        }
+        if let Some(json) = &self.json {
+            ensure!(
+                json.to_string().len() <= BODY_MAX,
+                "`json` is over {} KiB",
+                BODY_MAX / 1024
+            );
+        }
+        let mut template = self.json.clone();
+        for fill in &self.fill {
+            let Some(body) = template.as_mut() else {
+                bail!("`fill` needs a `json` body to fill");
+            };
+            ensure!(
+                is_pointer(&fill.at),
+                "`fill`'s `at` {:?} is no JSON Pointer",
+                fill.at
+            );
+            let Some(param) = params.get(&fill.param) else {
+                bail!(
+                    "`fill` names the param `{}`, which the tool doesn't have",
+                    fill.param
+                );
+            };
+            let at = body.pointer_mut(&fill.at);
+            match (&fill.each, param.kind) {
+                (Some(_), Kind::List) => {
+                    ensure!(
+                        at.is_some_and(|v| v.is_array()),
+                        "`fill` at {:?} with `each` needs an array there in `json`",
+                        fill.at
+                    );
+                }
+                (Some(_), _) => bail!(
+                    "`fill`'s `each` is for a `list` param, `{}` isn't",
+                    fill.param
+                ),
+                (None, _) => {
+                    ensure!(
+                        at.is_some(),
+                        "`fill` at {:?} finds nothing in `json`: put a `null` where the value goes",
+                        fill.at
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `GET` or `POST`.
+    pub fn method(&self) -> String {
+        match &self.method {
+            Some(m) => m.to_ascii_uppercase(),
+            None if self.json.is_some() => "POST".into(),
+            None => "GET".into(),
+        }
+    }
+}
+
+impl Mapping {
+    fn validate(&self) -> Result<()> {
+        if let Some(list) = &self.list {
+            ensure!(
+                is_name(list),
+                "`result.list` is lowercase letters, digits and `_`"
+            );
+            ensure!(
+                !["more", "warnings"].contains(&list.as_str()) && !list.ends_with("_total"),
+                "`result.list` can't be `{list}`: the answer has it already"
+            );
+        }
+        ensure!(
+            self.max.is_none_or(|m| (1..=RESULT_MAX).contains(&m)),
+            "`result.max` is 1 to {RESULT_MAX}"
+        );
+        if let Some(each) = &self.each {
+            ensure!(
+                is_pointer(each),
+                "`result.each` {each:?} is no JSON Pointer"
+            );
+        }
+        check_fields(&self.fields, 0)
+    }
+
+    /// The name of the list in the answer.
+    pub fn list_name(&self) -> &str {
+        self.list.as_deref().unwrap_or("items")
+    }
+}
+
+/// Checks the names and pointers of `fields`, and of the lists in them, three deep at most.
+fn check_fields(fields: &BTreeMap<String, Field>, depth: usize) -> Result<()> {
+    ensure!(
+        !fields.is_empty(),
+        "`fields` is empty: an item with nothing to say"
+    );
+    ensure!(depth < 3, "lists in lists go three deep at most");
+    for (name, field) in fields {
+        ensure!(
+            is_name(name),
+            "field `{name}` is lowercase letters, digits and `_`"
+        );
+        match field {
+            Field::Pointer(p) => {
+                ensure!(is_pointer(p), "field `{name}`: {p:?} is no JSON Pointer");
+            }
+            Field::Any(all) => {
+                ensure!(!all.is_empty(), "field `{name}` lists no pointer");
+                for p in all {
+                    ensure!(is_pointer(p), "field `{name}`: {p:?} is no JSON Pointer");
+                }
+            }
+            Field::Each(n) => {
+                ensure!(
+                    is_pointer(&n.each),
+                    "field `{name}`: {:?} is no JSON Pointer",
+                    n.each
+                );
+                ensure!(
+                    n.max.is_none_or(|m| (1..=NESTED_MAX).contains(&m)),
+                    "field `{name}`: `max` is 1 to {NESTED_MAX}"
+                );
+                check_fields(&n.fields, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Setting {
+    /// Checks the words the agent and the user read.
+    pub fn validate(&self, name: &str) -> Result<()> {
+        ensure!(
+            is_name(name),
+            "setting `{name}` is lowercase letters, digits and `_`"
+        );
+        line(
+            &format!("setting `{name}`'s `title`"),
+            &self.title,
+            TITLE_MAX,
+        )?;
+        line(
+            &format!("setting `{name}`'s `about`"),
+            &self.about,
+            ABOUT_MAX,
+        )
+    }
+}
+
+impl Official {
+    /// Checks the words and the address.
+    pub fn validate(&self) -> Result<()> {
+        line("`official.note`", &self.note, ABOUT_MAX)?;
+        let url = Url::parse(&self.url).ok();
+        ensure!(
+            url.is_some_and(|u| u.scheme() == "https" && u.host().is_some()),
+            "`official.url` is an https address"
+        );
+        Ok(())
+    }
+}

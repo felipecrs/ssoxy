@@ -1,0 +1,99 @@
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  // Unofficial (ADR 0076): the calls of Google Home's own web app (home.google.com), made with the
+  // user's session, signed as the app signs them (ADR 0060). The message layouts are the
+  // community's: https://github.com/KapJI/ghome-foyer-api and https://github.com/mycon/nestgraph2.
+  // Google can change them without notice. Read only: no control call is known.
+  // The tools are served once the user allows googlehomefoyer-pa.clients6.google.com.
+  "entries": [
+    {
+      "id": "google-home",
+      "name": "Google Home",
+      "official": {
+        "url": "https://developers.home.google.com/mcp/home",
+        "note": "Google's Home MCP server, which needs a Home Premium Advanced subscription"
+      },
+      "settings": {
+        "key": {
+          "title": "The Google Home web app's API key",
+          "about": "Open home.google.com signed in, DevTools (F12), Network tab, click a request to googlehomefoyer-pa.clients6.google.com: the key is its X-Goog-Api-Key header."
+        }
+      },
+      "tools": {
+        "list_devices": {
+          "title": "List the devices of the user's Google Home",
+          "about": "Each device has an id, a name, a type and the maker and model. Pass the ids to `google-home_get_device_state`.",
+          "request": {
+            "url": "https://googlehomefoyer-pa.clients6.google.com/$rpc/google.internal.home.foyer.v1.StructuresService/GetHomeGraph",
+            "sapisid_origin": "https://home.google.com",
+            "headers": {
+              "X-User-Agent": "grpc-web-javascript/0.1",
+              "X-Goog-Api-Key": "{key}",
+              "Content-Type": "application/json+protobuf"
+            },
+            "json": [null, null, null, null, null, null, [["user.invite.unrestricted"]], 1]
+          },
+          "result": {
+            "list": "devices",
+            // The home's devices: field 2 (`home`), its field 7 (`devices`).
+            "each": "/1/6",
+            "fields": {
+              "id": "/0/0",
+              "name": "/3",
+              "type": "/5",
+              "maker": "/16/0",
+              "model": "/16/1"
+            }
+          },
+          "test": { "fields": ["id", "name"] }
+        },
+        "get_device_state": {
+          "title": "Get the state of some devices of the user's Google Home",
+          "about": "Each device comes with its traits (such as volume, on and off, media, online), and each trait with its parameters as key and value.",
+          "params": {
+            "device_ids": {
+              "title": "The `id` of each device, from `google-home_list_devices`",
+              "type": "list",
+              "max_items": 20
+            }
+          },
+          "request": {
+            "url": "https://googlehomefoyer-pa.clients6.google.com/$rpc/google.internal.home.foyer.v1.HomeControlService/GetTraits",
+            "sapisid_origin": "https://home.google.com",
+            "headers": {
+              "X-User-Agent": "grpc-web-javascript/0.1",
+              "X-Goog-Api-Key": "{key}",
+              "Content-Type": "application/json+protobuf"
+            },
+            // GetTraitsRequest: field 1 holds one DeviceId (`[uuid]`) for each device.
+            "json": [[]],
+            "fill": [{ "at": "/0", "param": "device_ids", "each": ["{item}"] }]
+          },
+          "result": {
+            "list": "devices",
+            // GetTraitsResponse: field 1, one DeviceTraits for each device.
+            "each": "/0",
+            "fields": {
+              "id": "/0/0",
+              "traits": {
+                "each": "/1",
+                "fields": {
+                  "name": "/0",
+                  "parameters": {
+                    "each": "/1",
+                    "fields": {
+                      "key": "/0",
+                      // A google.protobuf.Value: the plain value, or its message (number, string,
+                      // boolean).
+                      "value": ["/1", "/1/1", "/1/2", "/1/3"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
