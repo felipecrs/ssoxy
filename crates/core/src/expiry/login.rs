@@ -647,14 +647,20 @@ pub(crate) fn cache_base(dir: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// Filesystem-safe encoding of the target origin, so distinct targets get distinct files.
+/// Filesystem-safe encoding of the target origin, so distinct targets get distinct files: letters,
+/// digits, `.` and `-` stay, and any other byte (`_` too, so no two origins meet) becomes `_` and
+/// its hex, as `https_3a_2f_2fapp.test`.
 fn encode_origin(target: &Url) -> String {
-    target
-        .origin()
-        .ascii_serialization()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
+    use std::fmt::Write;
+    let mut out = String::new();
+    for b in target.origin().ascii_serialization().bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-') {
+            out.push(b.into());
+        } else {
+            let _ = write!(out, "_{b:02x}");
+        }
+    }
+    out
 }
 
 fn now_unix() -> i64 {
@@ -824,6 +830,31 @@ mod tests {
         let target = Url::parse("https://app.test/").unwrap();
         assert!(matches!(start(&target, Some(dir.path())), Start::Skip));
         assert_eq!(asked().len(), 1);
+    }
+
+    #[test]
+    fn two_sites_that_differ_by_a_dot_or_a_dash_keep_their_own_state() {
+        answering(&[]);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = Some(dir.path());
+        let url = |s: &str| Url::parse(s).unwrap();
+        let sites = [
+            "https://my-app.example.com",
+            "https://my.app.example.com",
+            "https://my_app.example.com",
+            "http://my-app.example.com",
+            "https://my-app.example.com:8443",
+        ];
+        let files: std::collections::HashSet<_> = sites
+            .iter()
+            .map(|s| path(&url(s), dir, "login").unwrap())
+            .collect();
+        assert_eq!(files.len(), sites.len(), "{files:?}");
+        // One site's cooldown and open dialog leave the other alone.
+        let held = start(&url(sites[0]), dir);
+        assert!(matches!(held, Start::Here(_)));
+        assert!(matches!(start(&url(sites[1]), dir), Start::Here(_)));
+        assert!(matches!(start(&url(sites[0]), dir), Start::Elsewhere));
     }
 
     #[test]
