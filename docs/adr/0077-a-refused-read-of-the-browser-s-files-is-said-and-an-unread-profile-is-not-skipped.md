@@ -1,0 +1,83 @@
+# ADR 0077: A refused read of the browser's files is said, and a profile that couldn't be read is not skipped
+
+Status: accepted (2026-12-17). Refs [issue 325](https://github.com/felipecrs/ssoxy/issues/325), which
+stays open for its other ideas. Measured on Windows and Linux; macOS itself is not.
+
+## Context
+
+**The cookies method blamed Chrome when the OS refused the read.** On macOS 27.2.1, a parent app
+without the grant for Chrome's data got `local_state_invalid`, `installation_enumeration_failed` and
+`no chrome profile was found`, which reads like a broken or missing Chrome. The same reads fail the
+same way anywhere an OS refuses them.
+
+**rookie-cookies 0.6.0 keeps neither the path nor the error of a discovery failure.** Reading its
+source: a discovery issue's message is `anyhow`'s `to_string()`, the outermost context only (`read
+directory <path>`), and the report writes `<path>` for the path, in the message and in the issue's
+`samples`. The report's other APIs say the same (`browser_profiles` and `read` fail with `every
+detected chrome installation failed profile enumeration: <path>: read directory <path>`). So the
+`io::ErrorKind` can't be read from the report, and the folder can't be tried again. A cookie
+database's path, the profile's and the source's, is in the report unredacted.
+
+**A profile that couldn't be read was skipped when another had cookies.** `load_for` kept the
+profiles with cookies and looked at the issues of the others only when nothing was found, so with
+Chrome running on Windows (one profile's database share-locked) it sent the other profile's session,
+whichever account that was. The promise in its doc comment, "never guesses which profile you meant",
+did not hold.
+
+## Evidence
+
+A throwaway Chrome folder under `%LOCALAPPDATA%` with `icacls /deny user:(RD)` on it gave exactly the
+issue's output (`installation_enumeration_failed at discovery: <path>: read directory <path>`, `no
+chrome profile was found`), and `std::fs::read_dir` on it said `PermissionDenied`, `Access is denied.
+(os error 5)`. The same folder before the deny gave `no chrome profile was found` alone, as it should.
+A cookie database denied with `icacls` was found, listed, and failed; trying it again with
+`File::open` gave `PermissionDenied`. A database that Windows holds open with no sharing (how Chrome
+holds it) gave another error, so the check never mistakes the lock for a refusal. On Linux, a folder
+with mode 000 under a temporary `HOME` gave the same issue code.
+
+## Decision
+
+- **A cookie database that failed is tried again, and `PermissionDenied` is a refusal** (`replay`,
+  `denied`). One refusal among the failed reads is enough: it is the failure the user can fix, and
+  every other line stays under `Checked:`.
+- **A folder rookie found and could not list is a refusal too**, by its code,
+  `installation_enumeration_failed`: it is raised only for a folder that `metadata` said is a
+  directory and `read_dir` then refused, so it is the OS saying no in practice. This is a shortcut
+  (a failing disk would be blamed on permissions), marked in the code with a TODO to read the real
+  error once rookie keeps it. The upstream issue is [teng-lin/rookie-cookies#104](https://github.com/teng-lin/rookie-cookies/issues/104).
+- **Firefox**, whose profile folders ssoxy knows itself, tries those again.
+- **The message** says that the OS is blocking the app that runs ssoxy, names System Settings >
+  Privacy & Security > Files and Folders on macOS, and offers `--method extension`. It is no new
+  `Code`: `cookies`, `run` and `request` print an error as a message. It opens no settings pane:
+  nothing of ssoxy opens a window on the user's desktop.
+- **A profile ssoxy was to read that gave nothing and has an error-severity issue** stops the read
+  when another profile has cookies and the user named none with `--profile`. With `--profile` naming
+  the readable one, the others are not asked about, and it still works. The error's first line says
+  what happened and what to do, with no path (a notification and a `401` show only that line), and
+  on Windows to quit the browser; the profiles come on the lines after.
+
+## Alternatives
+
+- **A table of each browser's folder, per OS**, to try the folder again. About twenty paths that
+  rookie's registry already holds, to drift from it; for a code that, in practice, already says it.
+- **Reading the OS error number out of a message** (`(os error 1)`). The discovery messages carry
+  none, as above.
+- **Naming the app that needs the grant** (walking `ppid` to the nearest `.app`). TCC picks the
+  responsible process, not the parent, so a walk would sometimes name the wrong app. Left out.
+- **A privileged helper that holds the grant** (the issue's fourth idea). Not built.
+
+## Cost
+
+A refusal costs a few `open` calls when a read has already failed. A profile with no cookies for the
+site and an error of its own (a database locked or denied, a row that wouldn't decrypt) now stops a
+read that used to take another profile's cookies, so a user with two profiles and one of them broken
+(Firefox too: a profile whose store rookie fails to read) has to pass `--profile`, which the message
+says. The rows of a profile that does have cookies are not
+looked at: a partly decrypted profile is still taken.
+
+## Not measured
+
+macOS itself. The grant, its stale toggle and `tccutil reset` come from the issue's follow-up (macOS
+27.2.1), and the macOS text was never printed by a Mac. A browser that is denied next to one that
+reads (Chrome Beta next to Chrome) still takes the readable one: rookie reports the denied
+installation on the report, not on a profile.

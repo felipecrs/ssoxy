@@ -163,10 +163,10 @@ ssoxy stops before it starts the command, with an error that says what to do, wh
   proxy;
 - no `--env` value has `{token}` or `{proxy}`, so the command could not send the token, or an
   argument has one of them, where other users could read the token;
-- the browser's cookie store can't be read, or more than one of its profiles has cookies for the
-  site (choose one with `--profile`), with the cookies method. The error lists every profile it
-  checked. A [shim](/guides/cli-shims/) reads at its first request instead, which gets the error as
-  a `401`.
+- the browser's cookie store can't be read, more than one of its profiles has cookies for the
+  site, or a profile that has none could not be read while another has some (choose one with
+  `--profile`), with the cookies method. The error lists every profile it checked. A
+  [shim](/guides/cli-shims/) reads at its first request instead, which gets the error as a `401`.
 
 ## When you're signed out
 
