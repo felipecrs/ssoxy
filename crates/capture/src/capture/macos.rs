@@ -122,10 +122,24 @@ fn drive(front: &Front, opts: &CaptureOptions) -> Result<Captured> {
         find_devtools(front.pid, &window, &known)
     })
     .ok_or_else(|| {
+        // What the browser showed, so that a miss says whether the keys went to another app or
+        // window, opened a window, or docked DevTools whose web area never came (no titles: the
+        // error reaches the AI client).
+        let areas = web_areas(&window);
+        let focused = focused_window(front.pid).is_some_and(|f| f == window);
+        let ahead =
+            front_app().map_or_else(|| "unknown".to_owned(), |(n, p)| format!("{n} (pid {p})"));
         anyhow!(
             "DevTools did not open in {name} within {}s. It may be turned off by policy \
-                 (DeveloperToolsAvailability), which this method needs",
-            opts.timeout
+                 (DeveloperToolsAvailability), which this method needs. Before the keys the \
+                 browser listed {} window(s); now {}. The capture window has the focus: \
+                 {focused}; the app in front is {ahead}. The capture window holds {} web \
+                 area(s), {} of them DevTools",
+            opts.timeout,
+            known.len(),
+            windows_seen(front.pid),
+            areas.len(),
+            areas.iter().filter(|a| is_devtools(a)).count()
         )
     })?;
     // Undocked, the keys go to DevTools' window from here on.
