@@ -53,13 +53,21 @@ fn profiles(root: &Path, names: &[&str]) -> Vec<PathBuf> {
 /// A `cookies.sqlite` with one persistent cookie for app.example.org, in the columns rookie reads
 /// (schema 15: expiry in seconds).
 fn sign_in(profile: &Path) {
+    sign_in_at(profile, "app.example.org");
+}
+
+/// The same, for the cookie of another host.
+fn sign_in_at(profile: &Path, host: &str) {
     let db = rusqlite::Connection::open(profile.join("cookies.sqlite")).unwrap();
     db.execute_batch(
-        "PRAGMA user_version = 15;
+        format!(
+            "PRAGMA user_version = 15;
          CREATE TABLE moz_cookies (host TEXT, path TEXT, isSecure INTEGER, expiry INTEGER,
            name TEXT, value TEXT, isHttpOnly INTEGER, sameSite INTEGER);
          INSERT INTO moz_cookies VALUES
-           ('app.example.org', '/', 0, 4102444800, 'sid', 'v', 0, 0);",
+           ('{host}', '/', 0, 4102444800, 'sid', 'v', 0, 0);"
+        )
+        .as_str(),
     )
     .unwrap();
 }
@@ -123,9 +131,9 @@ fn a_firefox_profile_that_cannot_be_read_is_not_a_missing_one_nor_skipped() {
         "{skipped}"
     );
     // What a notification and a 401 show is the first line: no path, and what to do.
-    let home_dir = dir.path().to_str().unwrap();
+    let home_dir = unique(dir.path());
     assert!(
-        !first.contains(home_dir) && first.contains("--profile"),
+        !first.contains(&home_dir) && first.contains("--profile"),
         "{first}"
     );
     assert!(skipped.contains("\nHas cookies: firefox "), "{skipped}");
@@ -142,8 +150,88 @@ fn a_firefox_profile_that_cannot_be_read_is_not_a_missing_one_nor_skipped() {
         "{named}"
     );
 
+    first_lines_have_no_path();
+
     #[cfg(unix)]
     refused();
+}
+
+/// A part of the temporary home's path that no other path has. rookie reports a path as the OS
+/// resolves it, so the whole path may differ from the one the home was made at.
+fn unique(home: &Path) -> String {
+    home.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// What a notification and a 401 show is the first line of an answer: no path in it, since the
+/// home folder has the user's name. The paths come on the lines after.
+fn first_lines_have_no_path() {
+    // --profile names none of the profiles.
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = unique(dir.path());
+    let root = home(dir.path());
+    let folders = profiles(&root, &["good"]);
+    sign_in(&folders[0]);
+    let message = failure(Some("nope"));
+    let first = message.lines().next().unwrap();
+    assert!(
+        first.starts_with("no Firefox profile matches the one you named")
+            && !first.contains("nope")
+            && !first.contains(&home_dir),
+        "{message}"
+    );
+    assert!(
+        message.contains("\nNamed: \"nope\"\nAvailable:\n  "),
+        "{message}"
+    );
+    assert!(message.contains(&home_dir), "{message}");
+
+    // The profile Firefox opens has no cookie store yet, and another has the cookies.
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = unique(dir.path());
+    let root = home(dir.path());
+    let folders = profiles(&root, &["old", "new"]);
+    sign_in(&folders[0]);
+    let ini = "[Install1111111111111111]\nDefault=Profiles/new\nLocked=1\n\n\
+               [Profile0]\nName=old\nIsRelative=1\nPath=Profiles/old\nDefault=1\n\n\
+               [Profile1]\nName=new\nIsRelative=1\nPath=Profiles/new\n\n\
+               [General]\nStartWithLastProfile=1\nVersion=2\n";
+    std::fs::write(root.join("profiles.ini"), ini).unwrap();
+    let message = failure(None);
+    let first = message.lines().next().unwrap();
+    assert!(
+        first.starts_with("Firefox's default profile has no cookies yet. Log in to")
+            && !first.contains(&home_dir),
+        "{message}"
+    );
+    assert!(message.contains("\nProfile: "), "{message}");
+
+    // The profile Firefox opens has a store with none for the site: the others are named under
+    // the first line.
+    sign_in_at(&folders[1], "other.example.net");
+    let message = failure(None);
+    let first = message.lines().next().unwrap();
+    assert!(
+        first.starts_with("no Firefox profile has cookies for app.example.org")
+            && first.contains("--profile")
+            && !first.contains(&home_dir),
+        "{message}"
+    );
+    assert!(message.contains("\nAvailable:\n  "), "{message}");
+    assert!(message.contains(&home_dir), "{message}");
+
+    // No profile at all.
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = unique(dir.path());
+    home(dir.path());
+    let message = failure(None);
+    let first = message.lines().next().unwrap();
+    assert!(!first.contains(&home_dir), "{message}");
+    assert!(
+        first.starts_with("no Firefox profile was found"),
+        "{message}"
+    );
+    assert!(message.contains("\nLooked in:\n  "), "{message}");
+    assert!(message.contains(&home_dir), "{message}");
 }
 
 /// Gives the file or folder its permissions back, so that the temporary folder can be removed even
@@ -183,6 +271,39 @@ fn refused() {
         "{message}"
     );
 
+    // The profile Firefox opens is a folder the OS refuses, beside one that has the cookies: not a
+    // profile with no cookies yet.
+    let dir = tempfile::tempdir().unwrap();
+    let root = home(dir.path());
+    let folders = profiles(&root, &["old", "bad"]);
+    sign_in(&folders[0]);
+    let ini = "[Install1111111111111111]\nDefault=Profiles/bad\nLocked=1\n\n\
+               [Profile0]\nName=old\nIsRelative=1\nPath=Profiles/old\nDefault=1\n\n\
+               [Profile1]\nName=bad\nIsRelative=1\nPath=Profiles/bad\n\n\
+               [General]\nStartWithLastProfile=1\nVersion=2\n";
+    std::fs::write(root.join("profiles.ini"), ini).unwrap();
+    let _unlock = Unlock(folders[1].clone());
+    std::fs::set_permissions(&folders[1], none.clone()).unwrap();
+    let message = failure(None);
+    assert!(
+        refusal(&message) && !message.contains("has no cookies yet"),
+        "{message}"
+    );
+
+    // --profile names the profile folder the OS refuses, by its path: that, not the name, is what to
+    // fix.
+    let dir = tempfile::tempdir().unwrap();
+    let root = home(dir.path());
+    let folders = profiles(&root, &["old", "bad"]);
+    sign_in(&folders[0]);
+    let _unlock = Unlock(folders[1].clone());
+    std::fs::set_permissions(&folders[1], none.clone()).unwrap();
+    let message = failure(Some(folders[1].to_str().unwrap()));
+    assert!(
+        refusal(&message) && !message.contains("matches"),
+        "{message}"
+    );
+
     // A profile folder that the OS refuses to list: no profile was found, but not for want of one.
     let dir = tempfile::tempdir().unwrap();
     let root = home(dir.path());
@@ -193,6 +314,12 @@ fn refused() {
     let message = failure(None);
     assert!(
         refusal(&message) && !message.contains("was found"),
+        "{message}"
+    );
+    // The same when a profile is named, since it may be in that folder.
+    let message = failure(Some("bad"));
+    assert!(
+        refusal(&message) && !message.contains("matches"),
         "{message}"
     );
 }

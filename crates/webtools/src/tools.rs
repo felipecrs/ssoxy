@@ -4048,6 +4048,7 @@ pub(crate) mod tests {
     impl CookieSource for Session {
         fn load(&self, target: &Url) -> Result<ssoxy_core::cookie::Found> {
             Ok(ssoxy_core::cookie::Found {
+                warnings: Vec::new(),
                 profile: "Default".into(),
                 cookies: vec![ssoxy_core::cookie::Cookie {
                     name: "ssid".into(),

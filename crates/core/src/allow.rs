@@ -672,6 +672,7 @@ mod tests {
             let look = 1 + self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             match self.allowed_at {
                 Some(at) if look >= at => Ok(Found {
+                    warnings: Vec::new(),
                     profile: "the extension".into(),
                     cookies: Vec::new(),
                 }),
