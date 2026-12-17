@@ -1,5 +1,5 @@
 //! Tests for session-expiry detection and the login dedupe.
-use ssoxy_core::expiry::detect::{Observed, Verdict, judge};
+use ssoxy_core::expiry::detect::{Observed, Verdict, is_login_page, judge};
 use ssoxy_core::expiry::login::open_once;
 use url::Url;
 
@@ -14,6 +14,8 @@ fn verdict(status: u16, location: Option<&str>, content_type: Option<&str>, json
         own_authorization: false,
         path: "/api/data",
         target: &Url::parse("https://app.example.com/").unwrap(),
+        write: false,
+        login: None,
     })
 }
 
@@ -29,6 +31,8 @@ fn a_401_to_the_command_s_own_credentials_is_not_taken_for_an_expired_session() 
             own_authorization,
             path: "/api/data",
             target: &target,
+            write: false,
+            login: None,
         })
     };
     assert_eq!(judged(true), Verdict::Suspect);
@@ -95,10 +99,108 @@ fn a_login_page_sent_on_to_another_is_no_expired_session() {
             own_authorization: false,
             path,
             target: &target,
+            write: false,
+            login: None,
         })
     };
     assert_eq!(on("/login"), Verdict::Fine);
     assert_eq!(on("/api/data"), Verdict::Expired);
+}
+
+#[test]
+fn a_write_is_only_unsure_of_an_answer_that_says_nothing_about_the_login() {
+    use Verdict::*;
+    let target = Url::parse("https://app.example.com/").unwrap();
+    let login = Url::parse("https://idp.example.org/authorize").unwrap();
+    let html = Some("text/html");
+    // (status, location, content type, write, verdict). The client asks for JSON.
+    for (status, location, content_type, write, want) in [
+        // A gateway's redirect to a login page, on the site's host or another, and a 401.
+        (
+            302,
+            Some("https://team.example.org/cdn-cgi/access/login/app"),
+            None,
+            true,
+            Expired,
+        ),
+        (302, Some("/login?next=%2Fapi"), None, true, Expired),
+        (
+            302,
+            Some("https://idp.example.org/authorize?x=1"),
+            None,
+            true,
+            Expired,
+        ),
+        (401, None, None, true, Expired),
+        // A write the site may have handled: on to a payment page (`login-help` is no login
+        // segment), or a page.
+        (
+            302,
+            Some("https://pay.example.org/done"),
+            None,
+            true,
+            Unsure,
+        ),
+        (
+            303,
+            Some("https://pay.example.org/login-help"),
+            None,
+            true,
+            Unsure,
+        ),
+        (200, None, html, true, Unsure),
+        // The same answers to a read are expired, and a normal redirect or a JSON answer is fine.
+        (
+            302,
+            Some("https://pay.example.org/done"),
+            None,
+            false,
+            Expired,
+        ),
+        (200, None, html, false, Expired),
+        (302, Some("/new"), None, true, Fine),
+        (200, None, Some("application/json"), true, Fine),
+    ] {
+        let got = judge(&Observed {
+            status,
+            location,
+            content_type,
+            client_accepts_json: true,
+            own_authorization: false,
+            path: "/api/data",
+            target: &target,
+            write,
+            login: Some(&login),
+        });
+        assert_eq!(
+            got, want,
+            "{status} {location:?} {content_type:?} write={write}"
+        );
+    }
+}
+
+#[test]
+fn a_login_page_is_a_2xx_html_answer_to_a_login_path() {
+    let html = Some("text/html; charset=UTF-8");
+    for (status, content_type, path, is) in [
+        (200, html, "/login", true),
+        (200, html, "/grafana/login/generic_oauth", true),
+        (200, html, "/users/sign_in", true),
+        (200, Some("TEXT/HTML"), "/Login", true),
+        // Not HTML, not a success, or not a login path.
+        (200, Some("application/json"), "/login", false),
+        (200, None, "/login", false),
+        (404, html, "/login", false),
+        (302, html, "/login", false),
+        (200, html, "/dashboard", false),
+        (200, html, "/loginfo", false),
+    ] {
+        assert_eq!(
+            is_login_page(status, content_type, path),
+            is,
+            "{status} {content_type:?} {path}"
+        );
+    }
 }
 
 #[test]

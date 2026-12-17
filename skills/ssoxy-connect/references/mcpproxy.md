@@ -148,7 +148,8 @@ once.
 An app can lose its own session while the single sign-on in front of it still lets requests
 through. The app then answers a call with a redirect to its login page, and the server would take
 the page for the answer and fail on the HTML. ssoxy counts that redirect as an expired session when
-the server asks for JSON, so the call answers as above (see
+the server asks for JSON, so the call answers as above. A server that asks for no type gets the
+login page, and ssoxy prints a line to stderr that says so (see
 [what counts as an expired session](https://ssoxy.felipecrs.com/concepts/how-it-works/#what-counts-as-an-expired-session)).
 
 With the cookies method, Chrome writes a new cookie to disk about 30 seconds after you log in, and
