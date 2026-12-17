@@ -16,9 +16,8 @@ use crate::failure::{Code, Failure, Reason};
 use crate::page::Page;
 use crate::quiet::MAX_BODY;
 use crate::sites::{Backend, Site};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
-use ssoxy_core::cookie::NoCookies;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -587,14 +586,11 @@ impl<B: Acts> Web<B> {
             match self.seed(o).await {
                 Ok(copied) => seeded |= copied,
                 // The source's words: the extension's name the click, or the parent domain to
-                // allow in its popup.
-                Err(e) => {
-                    let why = match e.is::<NoCookies>() {
-                        true => said(&e),
-                        false => format!("{e:#}"),
-                    };
-                    note(format!("ssoxy did not copy your session for {host}: {why}"));
-                }
+                // allow in its popup. Their first line, which has no address's query.
+                Err(e) => note(format!(
+                    "ssoxy did not copy your session for {host}: {}",
+                    said(&e)
+                )),
             }
         }
         seeded
@@ -831,11 +827,17 @@ async fn get_json(url: &url::Url, total: std::time::Duration) -> Result<serde_js
         .send()
         .await
         .with_context(|| format!("reading {url}"))?;
-    ensure!(
-        r.status().is_success(),
-        "{url} answered HTTP {}",
-        r.status()
-    );
+    if !r.status().is_success() {
+        // A redirect says where to, by host: its address may carry a token in its query.
+        let to = (r.headers().get("location"))
+            .and_then(|l| url.join(l.to_str().ok()?).ok())
+            .and_then(|l| l.host_str().map(|h| format!(", a redirect to {h}")));
+        bail!(
+            "{url} answered HTTP {}{}",
+            r.status(),
+            to.unwrap_or_default()
+        );
+    }
     let too_big = || anyhow::anyhow!("{url} is larger than ssoxy reads");
     if r.content_length().is_some_and(|n| n > MAX_BODY as u64) {
         return Err(too_big());
@@ -1677,9 +1679,13 @@ pub(crate) mod tests {
                 ),
                 "the browser has no cookies for shop.test. Allow `*.test`.",
             ),
+            // Any other failure too: its first line, with no address's query, not the lines below.
             (
-                Fails("the keyring is locked", false),
-                "the keyring is locked",
+                Fails(
+                    "the keyring of https://shop.test/a?q=secret is locked\nChecked: C:\\Users\\x",
+                    false,
+                ),
+                "the keyring of https://shop.test/a?… is locked",
             ),
         ] {
             let w =
@@ -2345,6 +2351,11 @@ pub(crate) mod tests {
                 b"{\"a\": [1]}",
             ),
             "/go" => answer("302 Found", "Location: /ok\r\n", b""),
+            "/away" => answer(
+                "307 Temporary Redirect",
+                "Location: https://elsewhere.test/in?token=secret\r\n",
+                b"",
+            ),
             "/stall" => answer("200 OK", "Content-Length: 10\r\n", b""),
             "/declared" => answer("200 OK", &format!("Content-Length: {}\r\n", big.len()), b""),
             "/endless" => answer("200 OK", "", &big),
@@ -2355,9 +2366,16 @@ pub(crate) mod tests {
         let read = async |p: &str| get_json(&at(p), Duration::from_secs(5)).await;
         assert_eq!(read("/ok").await.unwrap(), serde_json::json!({"a": [1]}));
         let e = format!("{:#}", read("/go").await.unwrap_err());
-        assert!(e.contains("HTTP 302"), "{e}");
+        assert!(
+            e.contains("HTTP 302") && e.contains("a redirect to 127.0.0.1"),
+            "{e}"
+        );
+        // Where it went, by host: never what the address carries after it.
+        let e = format!("{:#}", read("/away").await.unwrap_err());
+        assert!(e.contains(", a redirect to elsewhere.test"), "{e}");
+        assert!(!e.contains("secret"), "{e}");
         let e = format!("{:#}", read("/missing").await.unwrap_err());
-        assert!(e.contains("HTTP 404"), "{e}");
+        assert!(e.contains("HTTP 404") && !e.contains("redirect"), "{e}");
         for p in ["/declared", "/endless"] {
             let e = format!("{:#}", read(p).await.unwrap_err());
             assert!(e.contains("larger than"), "{p}: {e}");

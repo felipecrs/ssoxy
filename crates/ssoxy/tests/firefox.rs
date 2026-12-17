@@ -216,6 +216,10 @@ fn a_default_profile_with_no_cookies_yet_says_to_log_in() {
     seed(&root.join("Profiles/old"), "app.example.org", "old");
     let err = names(home.path(), "https://app.example.org").unwrap_err();
     assert!(err.contains("has no cookies yet. Log in"), "{err}");
+    // An answer quotes the first line only, and the profile's path is not for it.
+    let first = err.lines().next().unwrap();
+    assert!(!first.contains("Profiles"), "{err}");
+    assert!(err.contains("Profiles"), "{err}");
 }
 
 #[test]
