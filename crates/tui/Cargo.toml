@@ -11,7 +11,6 @@ ssoxy-core = { path = "../core" }
 ssoxy-extension = { path = "../extension" }
 ssoxy-webtools = { path = "../webtools" }
 anyhow = "1.0.105"
-serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 jsonc-parser = { version = "0.34.2", features = ["cst"] }
 url = "2.5.9"

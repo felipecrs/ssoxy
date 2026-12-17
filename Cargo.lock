@@ -4818,7 +4818,6 @@ version = "0.0.0-development"
 dependencies = [
  "anyhow",
  "arboard",
- "clap",
  "enigo",
  "objc2-application-services",
  "objc2-core-foundation",
@@ -4971,7 +4970,6 @@ dependencies = [
  "jsonc-parser",
  "libc",
  "ratatui",
- "serde",
  "serde_json",
  "ssoxy-core",
  "ssoxy-extension",

@@ -17,7 +17,6 @@ ssoxy-core = { path = "../core" }
 # Shares the clipboard sentinel and the screen helpers that find, launch and drive the browser.
 ssoxy-ui = { path = "../ui" }
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"
 
 [dev-dependencies]
