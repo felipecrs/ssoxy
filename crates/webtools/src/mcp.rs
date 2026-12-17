@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod actions;
+pub mod api;
 mod prompts;
 #[cfg(test)]
 mod skills_tests;

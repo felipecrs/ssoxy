@@ -193,6 +193,12 @@ pub struct Web {
     /// another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
+    /// The values the API tools of a catalog entry need (ADR 0076), by the entry's id and the
+    /// setting's name: `{"google-home": {"key": "AIza..."}}`. The entry says what each one is and
+    /// where to find it. `ssoxy web mcp` reads them at each call, so a tool that fails for want of
+    /// one works as soon as the file has it. The dashboard never shows them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// The local log's settings: `ssoxy log` shows it.

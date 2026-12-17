@@ -638,11 +638,19 @@ async fn stopped() -> u8 {
 
 async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
     match command {
-        Command::Mcp(_) => {
+        Command::Mcp(args) => {
             Box::pin(async move {
                 // The host keeps stderr as the server's log: say how each page went there.
                 (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
                 let server = Server::new(web, acting()?);
+                let server = match api(&args) {
+                    Ok(Some(api)) => server.with_api(api),
+                    Ok(None) => server,
+                    Err(e) => {
+                        ssoxy_core::eprintln!("ssoxy web: the API tools are not served: {e:#}");
+                        server
+                    }
+                };
                 server
                     .serve(rmcp::transport::stdio())
                     .await
@@ -919,6 +927,12 @@ fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
                 .collect();
             ssoxy_core::bail_usage!("no catalog entry `{id}`: use {}", known.join(", "));
         };
+        if site.test.is_none() && !site.tools.is_empty() {
+            ssoxy_core::bail_usage!(
+                "`{id}` has API tools, which `check` doesn't run: they read your account. Call one \
+                 through `ssoxy web mcp`: https://ssoxy.felipecrs.com/web/api-tools/"
+            );
+        }
         if site.test.is_none() {
             ssoxy_core::bail_usage!(
                 "`{id}` has no `test` in its definition: see https://ssoxy.felipecrs.com/web/sites/"
@@ -1432,6 +1446,52 @@ fn outcomes(ran: &Ran) -> String {
     netted_lines(&out)
 }
 
+/// The API tools of the catalog (ADR 0076): each call is `ssoxy request`, with the session as
+/// this run reads it. `None` where `request` can't be that: the `capture` method takes the screen.
+fn api(b: &BrowserArgs) -> Result<Option<mcp::api::Api>> {
+    let paths = Paths::get()?;
+    let config = Config::load(&paths.config)?;
+    let method = b.method.unwrap_or_else(|| config.web_method());
+    if method == Method::Capture {
+        ssoxy_core::eprintln!(
+            "ssoxy web: the API tools need the `extension` or `cookies` method, not `capture`"
+        );
+        return Ok(None);
+    }
+    fn named<V: ValueEnum>(v: V) -> Option<String> {
+        v.to_possible_value().map(|p| p.get_name().to_owned())
+    }
+    let browser = b.browser.or_else(|| match config.web_browser() {
+        Some(AnyBrowser::Chromium(kind)) => Some(kind),
+        _ => None,
+    });
+    let mut flags: Vec<String> = Vec::new();
+    for (flag, value) in [
+        ("--method", named(method)),
+        ("--browser", browser.map(|b| b.id().to_owned())),
+        ("--ask", named(b.ask)),
+        ("--notify", named(b.notify)),
+    ] {
+        if let Some(value) = value {
+            flags.extend([flag.to_owned(), value]);
+        }
+    }
+    let exe = std::env::current_exe().context("finding ssoxy's own path")?;
+    let allow = ssoxy_core::allow::Allow::of(&config)?;
+    let file = paths.config.clone();
+    // Read at each call: the user can set a value while the host keeps this server.
+    let settings = move || {
+        let config = Config::load(&file).unwrap_or_default();
+        config.web.map(|w| w.settings).unwrap_or_default()
+    };
+    Ok(Some(mcp::api::Api::new(
+        Arc::new(crate::api::send::Spawn::new(exe, flags)),
+        paths.config.display().to_string(),
+        settings,
+        move |host| allow.allows(host),
+    )))
+}
+
 /// The plans, pace and audit log of this process; the log is `log.jsonl` in ssoxy's data folder.
 fn acting() -> Result<Acting> {
     Ok(Acting::new(ssoxy_core::log::path(&Paths::get()?)))
@@ -1564,6 +1624,24 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
                  so nobody reviewed them: one can click any button on these hosts, including \
                  ones that pay with a saved card:\n  {}",
                 acts.join("\n  ")
+            );
+        }
+        let tools: Vec<String> = (sites.iter())
+            .flat_map(|s| {
+                s.tools.iter().map(move |(name, t)| {
+                    let host = t.host().unwrap_or_default();
+                    format!("{}_{name}, calls {host}", s.id)
+                })
+            })
+            .collect();
+        if !tools.is_empty() {
+            eprintln!(
+                "{source} adds API tools (ADR 0076): `ssoxy web mcp` serves them once you allow \
+                 the host they call (`ssoxy allow add <host>`), and each call is a request made \
+                 with your session. They give an agent only the fields their file maps, but \
+                 nobody reviewed them, and they use the service's own web app API, which can \
+                 change without notice:\n  {}",
+                tools.join("\n  ")
             );
         }
         for line in sites.replacing() {
@@ -2192,6 +2270,7 @@ mod tests {
                 browser: Some(Choice(b)),
                 render: None,
                 quiet: None,
+                settings: Default::default(),
             });
             c
         };
