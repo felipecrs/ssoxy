@@ -88,12 +88,19 @@ browser's page load. So does the login page itself, served with `2xx`, to a clie
 type in particular (no `Accept`, as Go's HTTP client sends none, or `*/*`, as curl and Node's `fetch`
 send): it may have followed the redirect with an expired session, or fetched the page on purpose.
 ssoxy prints one line to stderr, at most once a minute, that the site answered with its login page
-and where to log in. It reads nothing again and opens nothing.
+and where to log in. It reads nothing again and opens nothing, and a browser's page load gets no
+line.
 
-ssoxy sends a request again after reading the session only when the site refused it with a `401`. A
-write (`POST`, `PUT`, `DELETE` and the like) that the site answered with a redirect or a page may be
-one it handled, such as a redirect on to a payment page, and sending it again would run it twice.
-Such an answer passes through unchanged, with a line on stderr that says where to log in.
+A write (`POST`, `PUT`, `DELETE` and the like) is the one case where a guess is not enough. The
+site may have handled it and sent the client on to a payment page, or shown a confirmation, and
+sending it again would run it twice. So a redirect to another host that is no login page (no
+`login` segment in its path, and not the host of `--login-url`) and an HTML page served with `2xx`
+to a client that asked for JSON are not taken for an expired session when they answer a write.
+ssoxy passes them on unchanged and prints a line to stderr that says it may be a sign-in page, and
+to check the write before sending it again. A `401`, a redirect to a login page and a `403` that is
+not JSON keep their flow, the second send included. A gateway in front of the site answers
+before the site handles the write, so those are its answers; a logout that redirects to `/login`
+looks the same, and the write is sent again after the session is read again.
 
 A `403` that is not JSON may be a refused permission or a sign-in page. Jenkins and oauth2-proxy
 answer a logged-out browser with a `403` page. So ssoxy reads the session again and retries once.

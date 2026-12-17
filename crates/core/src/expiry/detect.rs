@@ -16,6 +16,11 @@ pub struct Observed<'a> {
     pub path: &'a str,
     /// The target, to resolve `location` against and spot cross-host SSO redirects.
     pub target: &'a Url,
+    /// Is the request a write (a method that is not safe)? The site may have handled one, so an
+    /// answer that only looks like an expiry is [`Verdict::Unsure`].
+    pub write: bool,
+    /// The login page the user is sent to (`--login-url`), whose host a redirect may name.
+    pub login: Option<&'a Url>,
 }
 
 /// What one upstream response says about the session.
@@ -30,6 +35,11 @@ pub enum Verdict {
     /// re-read the session and retry once, then pass the answer through. Never opens the login
     /// page.
     Suspect,
+    /// A write the site may have handled, answered with a redirect to a place that is no login
+    /// page, or with HTML to a client that asked for JSON: a gateway in front of the site says an
+    /// expired session so, but so does a site that took the write and sent the client on to pay, or
+    /// showed a confirmation. Pass the answer on and say so; never send the write again.
+    Unsure,
 }
 
 /// Judges one upstream response.
@@ -39,6 +49,11 @@ pub enum Verdict {
 ///   to XHR, oauth2-proxy sends it to clients that accept `application/json` (and on its API
 ///   routes), others redirect to their login host, and an app that redirects to its own `/login`
 ///   serves that page as 200.
+/// - For a write (`Observed::write`), a redirect to another host and an HTML page are
+///   [`Verdict::Unsure`] unless the redirect goes to a login page ([`is_login_path`], or the host
+///   of `--login-url`): the site may have handled the write and sent the client on to pay. An auth
+///   layer in front of the site answers before the site handles it, and says so with a 401 or a
+///   redirect to its login page, which stay expired.
 /// - A redirect to the site's own login page ([`is_login_path`]) is one too, for a client that asked
 ///   for JSON: an app with a stale session behind a gateway that still lets requests through
 ///   answers an API call that way, and the client follows it by itself to a `200` page it cannot
@@ -62,7 +77,15 @@ pub fn judge(o: &Observed) -> Verdict {
         // Resolved against the target, so a relative `Location` is the same host and a
         // scheme-relative one (`//sso.example.com/login`) is not. Unparsable = same host.
         300..=399 => match o.location.and_then(|l| o.target.join(l).ok()) {
-            Some(to) if to.has_host() && host_of(&to) != host_of(o.target) => Verdict::Expired,
+            Some(to) if to.has_host() && host_of(&to) != host_of(o.target) => {
+                let login = is_login_path(to.path())
+                    || o.login.is_some_and(|login| host_of(login) == host_of(&to));
+                if o.write && !login {
+                    Verdict::Unsure
+                } else {
+                    Verdict::Expired
+                }
+            }
             // The client would follow it by itself and take the login page for the answer.
             Some(to)
                 if o.client_accepts_json && is_login_path(to.path()) && !is_login_path(o.path) =>
@@ -72,6 +95,7 @@ pub fn judge(o: &Observed) -> Verdict {
             _ => Verdict::Fine,
         },
         403 if !json => Verdict::Suspect,
+        200..=299 if o.client_accepts_json && html && o.write => Verdict::Unsure,
         200..=299 if o.client_accepts_json && html => Verdict::Expired,
         _ => Verdict::Fine,
     }

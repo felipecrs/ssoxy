@@ -14,6 +14,8 @@ fn verdict(status: u16, location: Option<&str>, content_type: Option<&str>, json
         own_authorization: false,
         path: "/api/data",
         target: &Url::parse("https://app.example.com/").unwrap(),
+        write: false,
+        login: None,
     })
 }
 
@@ -29,6 +31,8 @@ fn a_401_to_the_command_s_own_credentials_is_not_taken_for_an_expired_session() 
             own_authorization,
             path: "/api/data",
             target: &target,
+            write: false,
+            login: None,
         })
     };
     assert_eq!(judged(true), Verdict::Suspect);
@@ -95,10 +99,84 @@ fn a_login_page_sent_on_to_another_is_no_expired_session() {
             own_authorization: false,
             path,
             target: &target,
+            write: false,
+            login: None,
         })
     };
     assert_eq!(on("/login"), Verdict::Fine);
     assert_eq!(on("/api/data"), Verdict::Expired);
+}
+
+#[test]
+fn a_write_is_only_unsure_of_an_answer_that_says_nothing_about_the_login() {
+    use Verdict::*;
+    let target = Url::parse("https://app.example.com/").unwrap();
+    let login = Url::parse("https://idp.example.org/authorize").unwrap();
+    let html = Some("text/html");
+    // (status, location, content type, write, verdict). The client asks for JSON.
+    for (status, location, content_type, write, want) in [
+        // A gateway's redirect to a login page, on the site's host or another, and a 401.
+        (
+            302,
+            Some("https://team.example.org/cdn-cgi/access/login/app"),
+            None,
+            true,
+            Expired,
+        ),
+        (302, Some("/login?next=%2Fapi"), None, true, Expired),
+        (
+            302,
+            Some("https://idp.example.org/authorize?x=1"),
+            None,
+            true,
+            Expired,
+        ),
+        (401, None, None, true, Expired),
+        // A write the site may have handled: on to a payment page (`login-help` is no login
+        // segment), or a page.
+        (
+            302,
+            Some("https://pay.example.org/done"),
+            None,
+            true,
+            Unsure,
+        ),
+        (
+            303,
+            Some("https://pay.example.org/login-help"),
+            None,
+            true,
+            Unsure,
+        ),
+        (200, None, html, true, Unsure),
+        // The same answers to a read are expired, and a normal redirect or a JSON answer is fine.
+        (
+            302,
+            Some("https://pay.example.org/done"),
+            None,
+            false,
+            Expired,
+        ),
+        (200, None, html, false, Expired),
+        (302, Some("/new"), None, true, Fine),
+        (200, None, Some("application/json"), true, Fine),
+    ] {
+        let got = judge(&Observed {
+            status,
+            location,
+            content_type,
+            client_accepts_json: true,
+            own_authorization: false,
+            path: "/api/data",
+            target: &target,
+            write,
+            login: Some(&login),
+        });
+        assert_eq!(
+            got, want,
+            "{status} {location:?} {content_type:?} write={write}"
+        );
+    }
 }
 
 #[test]

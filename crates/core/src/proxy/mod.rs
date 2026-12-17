@@ -105,6 +105,9 @@ struct State<U> {
     mitm: Option<tunnel::Mitm>,
     /// The `mcp` bridge's sign-in page ([`page`]); `serve` has its own.
     page: Option<page::Page>,
+    /// The lines [`say`] printed, for the tests to read.
+    #[cfg(test)]
+    said: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 pub struct Proxy {
@@ -115,12 +118,21 @@ pub struct Proxy {
     pub ca_pem: Option<String>,
     _task: tokio::task::JoinHandle<()>,
     sign_in: Box<dyn Fn(String) -> bool + Send + Sync>,
+    /// The lines [`say`] printed, for the tests to read.
+    #[cfg(test)]
+    said: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Proxy {
     /// The per-run CA in a file, for `{ca}`; an error for a site on plain HTTP.
     pub fn ca_file(&self) -> Result<CaFile> {
         CaFile::write(self.ca_pem.as_deref())
+    }
+
+    /// The lines the proxy said on stderr ([`say`]).
+    #[cfg(test)]
+    fn said(&self) -> Vec<String> {
+        self.said.lock().unwrap().clone()
     }
 
     /// Guides the user through signing in, as an expired session does: see [`guide`].
@@ -185,9 +197,13 @@ async fn start_as<U: Upstream>(
             .then(page::Page::new)
             .transpose()
             .context("building the HTTP client for the sign-in page")?,
+        #[cfg(test)]
+        said: Default::default(),
     });
 
     let guided = Arc::clone(&state);
+    #[cfg(test)]
+    let said = Arc::clone(&state.said);
     let task = tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {
@@ -217,6 +233,8 @@ async fn start_as<U: Upstream>(
         ca_pem,
         _task: task,
         sign_in: Box::new(move |fallback| guide(&guided, fallback)),
+        #[cfg(test)]
+        said,
     })
 }
 
@@ -284,17 +302,14 @@ fn hold<U>(state: &State<U>) -> bool {
     state.args.terminal && !state.args.bridge && *state.signing.borrow()
 }
 
-/// Says on stderr that the site `what`, and where to log in, at most once a minute across
-/// wrappers per `kind`. Only a note: the answer is passed on and nothing is read again, sent again
-/// or opened, because ssoxy only suspects the session.
-fn note<U>(state: &State<U>, kind: &str, what: &str) {
+/// Says `msg` on stderr, at most once a minute across wrappers per `kind`. Only a note: the answer
+/// is passed on and nothing is read again, sent again or opened, because ssoxy only suspects the
+/// session.
+fn say<U>(state: &State<U>, kind: &str, msg: String) {
     if login::claim(&state.target, state.args.state_dir.as_deref(), kind) {
-        let login_url = state.args.login_url.as_ref().unwrap_or(&state.target);
-        eprintln!(
-            "ssoxy: {} {what}; if that is because you are logged out, log in at {login_url}, \
-             then retry",
-            state.target_origin
-        );
+        eprintln!("ssoxy: {msg}");
+        #[cfg(test)]
+        state.said.lock().unwrap().push(msg);
     }
 }
 
@@ -1017,8 +1032,10 @@ async fn handle<U: Upstream>(
             own_authorization,
             path,
             target: &state.target,
+            write: writes,
+            login: state.args.login_url.as_ref(),
         }) {
-            Verdict::Expired
+            Verdict::Expired | Verdict::Unsure
                 if tunneled
                     && resp.status.is_redirection()
                     && !tunnel::to_login(
@@ -1054,28 +1071,40 @@ async fn handle<U: Upstream>(
             }
             // The login page to a client that asked for no type in particular ([`Accept::Any`]): it
             // may have followed a redirect to it, and would fail on the HTML with nothing to tell
-            // why, or have fetched it on purpose. Not through the tunnel, where a browser loads it
-            // for the person signing in.
-            if !tunneled
+            // why, or have fetched it on purpose. Not for a browser, which loads it for the person
+            // signing in.
+            if !browser
+                && !quiet
                 && accept == Accept::Any
                 && method == Method::GET
                 && detect::is_login_page(resp.status.as_u16(), get(header::CONTENT_TYPE), path)
             {
-                note(&state, "login-page", "answered with its login page");
+                let login_url = state.args.login_url.as_ref().unwrap_or(&state.target);
+                let msg = format!(
+                    "{} answered with its login page; if the command expected data, the session \
+                     may have expired: log in at {login_url}, then retry",
+                    state.target_origin
+                );
+                say(&state, "login-page", msg);
             }
             return Ok(build_response(&state, &base, &method, resp));
         }
-        // A write the site answered with a redirect or a page may be one it handled (it went on to
-        // a payment page, it showed a confirmation, a logout sent it to the login page), and
-        // sending it again runs it twice. Only a 401 or a 403 says the site refused it: pass the
-        // answer on, and say where to log in in case it is the session.
-        if writes && (resp.status.is_success() || resp.status.is_redirection()) {
-            let what = format!(
-                "answered {} to a {method}, which looks like a login; ssoxy did not send it \
-                 again, as the site may have handled it",
+        // A write the site may have handled (it went on to a payment page, it showed a
+        // confirmation) is not sent again on a guess that a gateway sent the client to sign in:
+        // that would run it twice. Pass the answer on, and say that it may be a sign-in.
+        if verdict == Verdict::Unsure {
+            if retried {
+                login::renewed();
+            }
+            let login_url = state.args.login_url.as_ref().unwrap_or(&state.target);
+            let msg = format!(
+                "{} answered {} to a {method}, which may be a sign-in page, or the site handled \
+                 the write: check before sending it again. If you are logged out, log in at \
+                 {login_url}",
+                state.target_origin,
                 resp.status.as_u16()
             );
-            note(&state, "write", &what);
+            say(&state, "write", msg);
             return Ok(build_response(&state, &base, &method, resp));
         }
 
@@ -2006,19 +2035,19 @@ mod tests {
     }
 
     /// `GET /api/x` with `accept` to a [`StaleApp`] redirecting to `login`, with the redirect
-    /// followed or not: the answer's status and body, what the site saw, and the proxy's state
-    /// folder ([`said_login_page`]).
+    /// followed or not: the answer's status and body, what the site saw, and what the proxy said
+    /// on stderr.
     async fn get_stale(
         login: &'static str,
         accept: &str,
         follow: bool,
-    ) -> (u16, String, Arc<Seen>, tempfile::TempDir) {
+    ) -> (u16, String, Arc<Seen>, Vec<String>) {
         let seen = Arc::<Seen>::default();
         let site = StaleApp {
             login,
             seen: seen.clone(),
         };
-        let (proxy, dir) = serve_with("http://app.test", site, &["--no-open"]).await;
+        let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open"]).await;
         let policy = if follow {
             reqwest::redirect::Policy::default()
         } else {
@@ -2038,15 +2067,8 @@ mod tests {
             resp.status().as_u16(),
             resp.text().await.unwrap(),
             seen,
-            dir,
+            proxy.said(),
         )
-    }
-
-    /// Whether the proxy said, on stderr, that the site answered with its login page: it took the
-    /// once-a-minute claim for that ([`note`]).
-    fn said_login_page(dir: &tempfile::TempDir) -> bool {
-        let target = Url::parse("http://app.test").unwrap();
-        login::path(&target, Some(dir.path()), "login-page").is_some_and(|claim| claim.exists())
     }
 
     #[tokio::test]
@@ -2082,11 +2104,11 @@ mod tests {
     async fn a_redirect_to_a_login_page_passes_to_a_client_that_did_not_ask_for_json() {
         // A browser's page load or a scraper is sent to the login page by the site itself.
         for accept in ["text/html", "*/*"] {
-            let (status, _, seen, dir) = get_stale("/login", accept, false).await;
+            let (status, _, seen, said) = get_stale("/login", accept, false).await;
             assert_eq!(status, 302, "{accept}");
             assert_eq!(seen.refreshes.load(SeqCst), 0, "{accept}");
             assert_eq!(seen.logins.load(SeqCst), 0, "{accept}");
-            assert!(!said_login_page(&dir), "{accept}: the 302 is the answer");
+            assert!(said.is_empty(), "{accept}: the 302 is the answer: {said:?}");
         }
     }
 
@@ -2095,7 +2117,7 @@ mod tests {
         // `*/*` is what curl, Node's `fetch` and Python's requests send, and Go's client sends none
         // (the same class). The client may have wanted the page, so it gets it untouched, with a
         // line on stderr for the case that it did not.
-        let (status, body, seen, dir) = get_stale("/login", "*/*", true).await;
+        let (status, body, seen, said) = get_stale("/login", "*/*", true).await;
         assert_eq!((status, body.as_str()), (200, "<html>Sign in</html>"));
         assert_eq!(
             *seen.requests.lock().unwrap(),
@@ -2104,24 +2126,30 @@ mod tests {
         );
         assert_eq!(seen.refreshes.load(SeqCst), 0);
         assert_eq!(seen.logins.load(SeqCst), 0);
-        assert!(said_login_page(&dir));
+        assert_eq!(
+            said,
+            [
+                "http://app.test answered with its login page; if the command expected data, the \
+                 session may have expired: log in at http://app.test/, then retry"
+            ]
+        );
     }
 
     #[tokio::test]
     async fn a_login_page_the_client_asked_for_a_page_with_is_not_noted() {
         // `text/html` asks for pages. (A client that asked for JSON is an expiry, with its own
         // flow.)
-        let (status, _, _, dir) = get_stale("/login", "text/html", true).await;
+        let (status, _, _, said) = get_stale("/login", "text/html", true).await;
         assert_eq!(status, 200);
-        assert!(!said_login_page(&dir));
+        assert!(said.is_empty(), "{said:?}");
     }
 
     #[tokio::test]
-    async fn only_a_get_of_a_login_page_served_as_html_is_noted() {
+    async fn only_a_get_of_a_login_page_served_as_html_is_noted_once_a_minute() {
         let mut page = Fake::new(200);
         page.headers = vec![("content-type", "text/html")];
         page.body = "<html>page</html>";
-        let (proxy, dir) = serve_with("http://app.test", page, &["--no-open"]).await;
+        let (proxy, _dir) = serve_with("http://app.test", page, &["--no-open"]).await;
         // A page that is not a login page, a login form that is posted, and a path that only
         // holds the word.
         for (method, path) in [
@@ -2131,11 +2159,18 @@ mod tests {
         ] {
             let (status, _) = call(&proxy, method.clone(), path).await;
             assert_eq!(status, 200, "{method} {path}");
-            assert!(!said_login_page(&dir), "{method} {path}");
+            assert!(
+                proxy.said().is_empty(),
+                "{method} {path}: {:?}",
+                proxy.said()
+            );
         }
         let (status, _) = call(&proxy, Method::GET, "/login?next=%2Fdocs").await;
         assert_eq!(status, 200);
-        assert!(said_login_page(&dir));
+        assert_eq!(proxy.said().len(), 1);
+        // The cooldown: the next one within the minute says nothing.
+        call(&proxy, Method::GET, "/users/sign_in").await;
+        assert_eq!(proxy.said().len(), 1, "{:?}", proxy.said());
     }
 
     #[tokio::test]
@@ -2143,25 +2178,39 @@ mod tests {
         for (status, content_type) in [(200, "application/json"), (404, "text/html")] {
             let mut page = Fake::new(status);
             page.headers = vec![("content-type", content_type)];
-            let (proxy, dir) = serve_with("http://app.test", page, &["--no-open"]).await;
+            let (proxy, _dir) = serve_with("http://app.test", page, &["--no-open"]).await;
             assert_eq!(call(&proxy, Method::GET, "/login").await.0, status);
-            assert!(!said_login_page(&dir), "{status} {content_type}");
+            assert!(proxy.said().is_empty(), "{status} {content_type}");
         }
     }
 
-    /// What the site sent for a write, as `(status, headers)`, each of which `judge` takes for an
-    /// expired session from a client that asked for JSON, though the site may have handled it.
-    const WRITE_ANSWERS: [(u16, &[(&str, &str)]); 3] = [
-        // On to a payment provider, a logout, a confirmation page.
+    /// What the site sent for a write, as `(status, headers)`, which `judge` takes for an unsure
+    /// expiry from a client that asked for JSON: the site may have handled the write.
+    const WRITE_ANSWERS: [(u16, &[(&str, &str)]); 2] = [
+        // On to a payment provider, a confirmation page.
         (302, &[("location", "https://pay.test/done")]),
-        (302, &[("location", "/login")]),
         (200, &[("content-type", "text/html")]),
     ];
 
+    /// `method /api/x` with `accept` and an empty JSON body to `proxy`, the redirect not followed.
+    async fn send_write(proxy: &Proxy, method: Method, accept: &str) -> reqwest::Response {
+        http_client()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .request(method, format!("http://127.0.0.1:{}/api/x", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT, accept)
+            .body("{}")
+            .send()
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
-    async fn a_write_is_not_sent_again_on_a_guess_that_the_session_expired() {
-        // The site may have handled it: a second send runs it twice. A write is sent again only
-        // when the site refused it with a 401, and the answer is the site's own.
+    async fn a_write_that_may_have_been_handled_is_not_sent_again_and_the_answer_is_the_site_s() {
+        // A second send runs it twice: a payment redirect and a confirmation page say nothing
+        // about the session. (Axios' Accept, which names JSON among others.)
         for (status, headers) in WRITE_ANSWERS {
             for method in [Method::POST, Method::PUT, Method::DELETE] {
                 let mut site = Fake::new(status);
@@ -2169,34 +2218,112 @@ mod tests {
                 // What makes the proxy send a request again.
                 site.refresh = Refresh::Renewed;
                 let seen = site.seen.clone();
-                let (proxy, dir) = serve_with("http://app.test", site, &["--no-open"]).await;
-                let resp = http_client()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .unwrap()
-                    .request(
-                        method.clone(),
-                        format!("http://127.0.0.1:{}/api/x", proxy.port),
-                    )
-                    .bearer_auth("s3cret")
-                    .header(header::ACCEPT, "application/json, text/plain, */*")
-                    .body("{}")
-                    .send()
-                    .await
-                    .unwrap();
+                let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open"]).await;
+                let accept = "application/json, text/plain, */*";
+                let resp = send_write(&proxy, method.clone(), accept).await;
                 let what = format!("{method} {status} {headers:?}");
                 assert_eq!(seen.sent.load(SeqCst), 1, "{what}: sent once");
                 assert_eq!(resp.status().as_u16(), status, "{what}");
                 assert_eq!(seen.refreshes.load(SeqCst), 0, "{what}");
                 assert_eq!(seen.logins.load(SeqCst), 0, "{what}");
-                let said = login::path(
-                    &"http://app.test".parse().unwrap(),
-                    Some(dir.path()),
-                    "write",
+                let said = proxy.said();
+                assert_eq!(said.len(), 1, "{what}: {said:?}");
+                assert!(
+                    said[0].starts_with(&format!(
+                        "http://app.test answered {status} to a {method}, which may be a sign-in \
+                         page, or the site handled the write: check before sending it again."
+                    )),
+                    "{what}: {said:?}"
                 );
-                assert!(said.is_some_and(|claim| claim.exists()), "{what}: said so");
             }
         }
+    }
+
+    /// A gateway that sends everything to `login` until the session is read again, then lets the
+    /// site answer.
+    struct Gateway {
+        login: &'static str,
+        renewed: std::sync::atomic::AtomicBool,
+        /// The requests the site itself answered.
+        handled: Arc<AtomicUsize>,
+        seen: Arc<Seen>,
+    }
+
+    impl Upstream for Gateway {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            let line = format!("{} {}", req.method, req.path_and_query);
+            self.seen.requests.lock().unwrap().push(line);
+            let mut page = Fake::new(302);
+            page.headers = vec![("location", self.login)];
+            if self.renewed.load(SeqCst) {
+                self.handled.fetch_add(1, SeqCst);
+                page = Fake::new(200);
+                page.headers = vec![("content-type", "application/json")];
+                page.body = "{}";
+            }
+            page.send(req).await
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.seen.refreshes.fetch_add(1, SeqCst);
+            self.renewed.store(true, SeqCst);
+            Refresh::Renewed
+        }
+
+        fn open_login(&self, _: &Url) {
+            self.seen.logins.fetch_add(1, SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_a_gateway_sends_to_its_login_page_is_an_expired_session_and_handled_once() {
+        // An auth layer in front of the site answers before the site handles the write, so the
+        // session is read again and the write goes again with it: `ssoxy mcp` and `serve` send
+        // every call as a POST that accepts JSON, and read this flow to start the sign-in.
+        for (login, flags) in [
+            (
+                "https://team.sso.test/cdn-cgi/access/login/app?kid=1",
+                &[][..],
+            ),
+            ("/login?next=%2Fapi%2Fx", &[][..]),
+            (
+                "https://idp.test/authorize?client=1",
+                &["--login-url", "https://idp.test/authorize"][..],
+            ),
+        ] {
+            for method in [Method::POST, Method::DELETE] {
+                let seen = Arc::<Seen>::default();
+                let handled = Arc::<AtomicUsize>::default();
+                let site = Gateway {
+                    login,
+                    renewed: Default::default(),
+                    handled: handled.clone(),
+                    seen: seen.clone(),
+                };
+                let flags = [&["--no-open"][..], flags].concat();
+                let (proxy, _dir) = serve_with("http://app.test", site, &flags).await;
+                let resp = send_write(&proxy, method.clone(), MCP_ACCEPTS).await;
+                let what = format!("{method} {login}");
+                assert_eq!(resp.status(), 200, "{what}");
+                assert_eq!(seen.refreshes.load(SeqCst), 1, "{what}");
+                assert_eq!(handled.load(SeqCst), 1, "{what}: the site handled it once");
+                assert_eq!(seen.requests.lock().unwrap().len(), 2, "{what}");
+                assert!(proxy.said().is_empty(), "{what}: {:?}", proxy.said());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_a_gateway_sends_to_its_login_page_answers_401_for_the_bridge_to_read() {
+        // The session cannot be read again: the answer `ssoxy mcp` and `serve` read to sign in.
+        let mut site = Fake::new(302);
+        site.headers = vec![("location", "https://team.sso.test/cdn-cgi/access/login/app")];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open"]).await;
+        let resp = send_write(&proxy, Method::POST, MCP_ACCEPTS).await;
+        assert_eq!(resp.status(), 401);
+        assert!(resp.text().await.unwrap().contains("session_expired"));
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
     }
 
     #[tokio::test]
@@ -2212,13 +2339,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_write_the_site_refused_with_a_403_page_is_sent_again_with_the_session_read_again() {
+        let mut site = Fake::new(403);
+        site.headers = vec![("content-type", "text/html")];
+        site.refresh = Refresh::Renewed;
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open"]).await;
+        let resp = send_write(&proxy, Method::POST, "text/html").await;
+        assert_eq!(resp.status(), 403);
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
+        let writes = |r: &String| r.starts_with("POST ");
+        assert_eq!(
+            seen.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| writes(r))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
     async fn a_normal_redirect_passes_without_a_note() {
         // A JSON client's redirect to another path of the site is the site's own business.
-        let (status, _, seen, dir) = get_stale("/new", "application/json", false).await;
+        let (status, _, seen, said) = get_stale("/new", "application/json", false).await;
         assert_eq!(status, 302);
         assert_eq!(seen.refreshes.load(SeqCst), 0);
         assert_eq!(seen.logins.load(SeqCst), 0);
-        assert!(!said_login_page(&dir));
+        assert!(said.is_empty(), "{said:?}");
     }
 
     /// A site the user signs in to while ssoxy guides them: 401 until `signed_in`. Its login page
@@ -3620,24 +3769,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn through_a_tunnel_a_browser_loads_the_login_page_without_a_note() {
-        // The person signing in loads it, and is not told to log in.
+    async fn through_a_tunnel_a_browser_loads_the_login_page_without_a_note_and_a_command_gets_one()
+    {
         let mut site = Fake::new(200);
         site.headers = vec![("content-type", "text/html")];
-        let (proxy, dir) = serve_at("https://app.test", site).await;
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        // The person signing in loads it in a browser, which names what it is loading.
         let resp = within(
             tunneled(&proxy)
                 .get("https://app.test/login")
                 .header(header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
+                .header("sec-fetch-site", "none")
+                .header("sec-fetch-mode", "navigate")
+                .header("sec-fetch-dest", "document")
                 .send(),
         )
         .await
         .unwrap();
         assert_eq!(resp.status(), 200);
-        let target = Url::parse("https://app.test").unwrap();
-        let noted =
-            login::path(&target, Some(dir.path()), "login-page").is_some_and(|c| c.exists());
-        assert!(!noted);
+        assert!(proxy.said().is_empty(), "{:?}", proxy.said());
+        // A command that uses ssoxy as its HTTPS proxy (the Go client of issue 309) is told.
+        let resp = within(
+            tunneled(&proxy)
+                .get("https://app.test/login")
+                .header(header::ACCEPT, "*/*")
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(proxy.said().len(), 1, "{:?}", proxy.said());
     }
 
     #[tokio::test(flavor = "multi_thread")]
