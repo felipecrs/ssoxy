@@ -10,6 +10,7 @@ pub mod cli;
 mod dom;
 pub mod draft;
 mod embedded;
+mod extensions;
 pub mod failure;
 pub mod hook;
 pub mod items;

@@ -1778,6 +1778,8 @@ fn build(
         Method::Capture => (Via::Own, Some(Arc::new(Capture(session)))),
     };
     let browser = Browser::new(loads, config.lang.clone(), via);
+    // Only ssoxy's own browser takes them: the user's keeps its own extensions (ADR 0078).
+    browser.use_extensions(config.web_extensions());
     if via == Via::User {
         browser.act_through(Arc::new(crate::act::extension::NativeHost));
     }
@@ -2288,6 +2290,7 @@ mod tests {
                 browser: Some(Choice(b)),
                 render: None,
                 quiet: None,
+                extensions: Vec::new(),
                 settings: Default::default(),
             });
             c

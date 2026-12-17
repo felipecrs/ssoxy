@@ -370,6 +370,99 @@ async fn the_session_stays_on_its_hosts() {
     assert!(lab.sent("localhost", "/echo?via=extension").is_empty());
 }
 
+/// `web.extensions` (ADR 0078): an unpacked extension of the user's runs in ssoxy's own browser, in
+/// the tabs that carry the session and in the private ones, and a folder the browser can't use is a
+/// warning in the answer, once, while the page loads. The fixture is a Manifest V3 extension whose
+/// content script writes a line into the page, which the control browser, with no extension, lacks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listed_extension_runs_in_ssoxys_own_browser_and_a_folder_it_cant_load_only_warns() {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return;
+    }
+    const MARK: &str = "the fixture extension ran";
+    let folders = tempfile::tempdir().unwrap();
+    let make = |name: &str, manifest: &str| {
+        let dir = folders.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(
+            dir.join("fixture.js"),
+            format!(
+                "document.addEventListener('DOMContentLoaded', () => {{ \
+                 const p = document.createElement('p'); p.textContent = '{MARK}'; \
+                 (document.querySelector('main') || document.body).append(p); }});"
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let working = make(
+        "working",
+        r#"{"manifest_version": 3, "name": "ssoxy test fixture", "version": "1.0",
+            "content_scripts": [{"matches": ["http://127.0.0.1/*", "http://localhost/*"],
+                                 "js": ["fixture.js"], "run_at": "document_start"}]}"#,
+    );
+    let broken = make("broken", "this is not a manifest");
+    let missing = folders.path().join("missing");
+    let lab = Lab::start();
+    let site = Sites::parse(r#"{"entries": []}"#).unwrap();
+
+    // The control: with none listed, the page has none of the fixture's line.
+    let plain = Browser::new(BrowserKind::Chrome, None, Via::Own);
+    let page = plain
+        .open(&lab.url("127.0.0.1", "/echo"), load(false, &["127.0.0.1"]))
+        .await
+        .unwrap();
+    assert!(!page.html.contains(MARK), "{}", page.html);
+    plain.shutdown().await;
+
+    let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
+    browser.use_extensions(vec![
+        working.clone(),
+        missing.clone(),
+        broken.clone(),
+        working,
+    ]);
+    // `fetch` loads a host outside `allow` in a private context, and says what the browser
+    // started with in its answer.
+    let web = Web::new(browser.clone(), site, &[]);
+    let url = lab.url("127.0.0.1", "/echo");
+    let got = web
+        .fetch(url.as_str(), Extract::Page, 0, 1000)
+        .await
+        .unwrap();
+    assert!(
+        got.content.contains(MARK),
+        "private context: {}",
+        got.content
+    );
+    let says = got.warnings.join("\n");
+    assert_eq!(got.warnings.len(), 2, "{says}");
+    for folder in [&missing, &broken] {
+        assert!(says.contains(&folder.display().to_string()), "{says}");
+    }
+    assert!(says.contains("no folder at that path"), "{says}");
+    assert!(says.contains("Chrome refused it"), "{says}");
+    // Never what is in the extension, nor what the browser said of it.
+    for inside in ["manifest", "fixture.js", "not a manifest", "Manifest file"] {
+        assert!(!says.contains(inside), "{inside} in {says}");
+    }
+    // Said once: the next page has no warning.
+    let again = web
+        .fetch(url.as_str(), Extract::Page, 0, 1000)
+        .await
+        .unwrap();
+    assert!(again.content.contains(MARK) && again.warnings.is_empty());
+    // A tab in the profile's own context, which carries the session, has it too.
+    let page = browser
+        .open(&url, load(false, &["127.0.0.1"]))
+        .await
+        .unwrap();
+    assert!(page.html.contains(MARK), "profile context: {}", page.html);
+    browser.shutdown().await;
+}
+
 /// ssoxy's own browser refuses to start, with a message naming `policy`.
 async fn assert_policy_refuses(policy: &str) {
     let lab = Lab::start();
