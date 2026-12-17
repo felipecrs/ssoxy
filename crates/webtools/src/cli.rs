@@ -1880,9 +1880,10 @@ fn cookies_browser(flag: Option<BrowserKind>, session: BrowserKind, config: &Con
         .unwrap_or(AnyBrowser::Chromium(session))
 }
 
-/// The browser whose extension loads the pages: `--browser`, else the config file's `web.browser`
-/// or `browser` when the extension runs in it, else none, for the one that is connected. Never the
-/// first installed.
+/// The browser the extension runs in, whose session `ssoxy web` reads (and whose tabs load the
+/// pages, unless `render` has ssoxy's own browser do it): `--browser`, else the config file's
+/// `web.browser` or `browser` when the extension runs in it, else none, for the one that is
+/// connected. Never the first installed.
 pub fn extension_browser(
     flag: Option<BrowserKind>,
     config: &Config,
@@ -2060,6 +2061,31 @@ mod tests {
 
     fn code(e: &anyhow::Error) -> Code {
         Failure::of(e).code
+    }
+
+    /// `render` has ssoxy start the browser that loads the pages under `extension` too, which the
+    /// answers say (`via.started_by`); without it the user's own browser loads them.
+    #[tokio::test]
+    async fn extension_with_render_loads_the_pages_in_ssoxys_own_browser() {
+        use crate::browser::Browse;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config.jsonc"),
+            data: dir.path().to_owned(),
+        };
+        let args = BrowserArgs {
+            method: None,
+            browser: None,
+            render: None,
+            notify: Notify::Never,
+            ask: Ask::Never,
+        };
+        let config = Config::default();
+        for (render, via) in [(Some(BrowserKind::Brave), Via::Own), (None, Via::User)] {
+            let method = Method::Extension;
+            let (_, browser) = build(&args, &paths, &config, method, render, false, false).unwrap();
+            assert_eq!(browser.via(), via, "render: {render:?}");
+        }
     }
 
     #[test]

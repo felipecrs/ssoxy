@@ -206,4 +206,21 @@ mod tests {
         assert_eq!((got.results, got.complete), (Some(7), Some(4)), "{got:?}");
         assert_eq!(got.missing["price"], 3);
     }
+
+    /// A report says whose browser loaded the pages as the browser does, not by a default: under
+    /// `extension` that is the user's, unless `render` has ssoxy's own do it.
+    #[tokio::test]
+    async fn the_report_says_whose_browser_loaded_the_pages() {
+        use super::super::tests::{Fake, web_with};
+        use crate::browser::Via;
+        use crate::tools::StartedBy;
+        for (via, started_by) in [(Via::Own, StartedBy::Ssoxy), (Via::User, StartedBy::User)] {
+            let w = web_with(via, Fake::default()).with_method("extension");
+            let env = w.env().await;
+            assert_eq!(
+                (env.method.as_str(), env.started_by),
+                ("extension", started_by)
+            );
+        }
+    }
 }

@@ -1146,11 +1146,16 @@ const EITHER: [[&str; 2]; 2] = [["attach", "launch"], ["mcp", "no-rewrite"]];
 /// The arguments for the binary `own` to parse: the process's own, the `run` a shim stands for when
 /// started under a shim's name, and in either, a site's settings where a site's name stands in for
 /// the URL. `cli` is the binary's parser, for which flags each subcommand takes. Exits with an
-/// error when the config file or a shim is broken. Call it first in `main`, before any thread
-/// starts.
+/// error when the config file or a shim is broken: 70, with the message on stderr and, when the
+/// command line asks for `--json`, the failure's envelope on stdout (ADR 0038). Call it first in
+/// `main`, before any thread starts.
 pub fn argv(own: &str, cli: fn() -> clap::Command) -> Vec<OsString> {
-    let args = (|| {
-        let (args, config) = crate::shim::argv(own)?;
+    let started = crate::shim::argv(own);
+    // Whether `--json` was typed: a shim that can't start has no such arguments, they are its tool's.
+    let json = started
+        .as_ref()
+        .is_ok_and(|(args, _)| crate::output::json_asked(args));
+    let args = started.and_then(|(args, config)| {
         // Only these and shims read the file: a broken one leaves `--help` and `shim` working.
         let sub = args.get(1).and_then(|a| a.to_str());
         if !sub.is_some_and(|s| BY_SITE.contains(&s)) {
@@ -1167,8 +1172,11 @@ pub fn argv(own: &str, cli: fn() -> clap::Command) -> Vec<OsString> {
             config.warn();
         }
         expanded
-    })();
+    });
     args.unwrap_or_else(|e: anyhow::Error| {
+        let error =
+            serde_json::json!({"code": crate::code::Code::Other, "message": format!("{e:#}")});
+        crate::output::emit_error(crate::output::Json { json }, &error, &[]);
         crate::eprintln!("ssoxy: {e:#}");
         std::process::exit(70);
     })

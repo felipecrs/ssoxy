@@ -129,7 +129,7 @@ spellings of a store's name, stops at a `needs_user` as it does at any refusal.
 | `dropped` | Items a page listed past the 100 per kind that ssoxy keeps. Replaces `cut`. |
 | `warnings` | `Vec<String>` on every answer. Replaces `notice` and the `Note:` text. |
 | `skipped` | `[{ "site": id, "error": {…} }]`: sites a call left out, and why, as any failure is told. Was strings. |
-| `via` | `{ "method", "browser" }`, the browser by its id (`chrome`), as `--browser` takes it. `own` is gone: it said again what `method` says. |
+| `via` | `{ "tiers", "method", "started_by", "browser" }`: what loaded the pages (`quiet`, `browser`), the config's `method`, whose browser loaded them (`user` or `ssoxy`: `method` does not say when `render` is set, ADR 0068), and that browser by its id (`chrome`), as `--browser` takes it. `own` is gone. |
 | `host` | The host an error is about. |
 
 All names are snake_case. A new field follows the table; a test (`ssoxy schema`'s golden) shows
