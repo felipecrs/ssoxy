@@ -161,9 +161,11 @@ impl Tab<'_> {
         r["result"]["value"].clone()
     }
 
-    /// Waits up to 10 s for `js` to be true.
+    /// Waits up to `WAIT` for `js` to be true: a slow runner took over 10 s to draw the popup (a
+    /// Windows run, with "Checking…" on the page), so a fixed 10 s was a coin flip (#213).
     async fn wait(&self, js: &str) {
-        for _ in 0..100 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < WAIT {
             if self.eval(&format!("!!({js})")).await == true {
                 return;
             }

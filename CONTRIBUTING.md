@@ -55,6 +55,13 @@ reads your real session: `mise run test` sets `SSOXY_NO_OPEN`, `SSOXY_HOME`, `SS
 other variables in `mise.toml` so that nothing opens in your browser and nothing reaches your
 extension or your folders.
 
+`mise run test` runs them with [cargo-nextest](https://nexte.st), which mise installs, and passes its
+arguments on: `mise run test -- -p ssoxy-core config`. A test that fails fails the run. CI adds
+`--profile ci` (`.config/nextest.toml`), which runs a failed test again, twice at most, before the job
+fails, and lists the ones that then passed as flaky in the log
+([ADR 0070](docs/adr/0070-retry-failed-tests-in-ci.md)). nextest runs no doctests, and the workspace has
+none. `cargo test` still works for one test or crate, as the commands below use it.
+
 The tests drive the binary with hooks a release doesn't have: `--seed-cookie` (a cookie in place of
 a browser's), the hidden `probe` client and `SSOXY_ENDPOINT`. They are behind the `test-hooks`
 cargo feature, which `cargo test` turns on for you. A build you run as a test client (the capture
@@ -113,7 +120,7 @@ version has time to be caught. Renovate (`renovate.json`) works on Monday mornin
 | npm packages | the npm registry; `site/pnpm-workspace.yaml` makes pnpm refuse younger ones too | yes |
 | crates | crates.io; `.cargo/config.toml` makes cargo refuse younger ones too | yes |
 | GitHub Actions | the tag's date on GitHub | yes |
-| mise tools (node, rust, zig, cargo-zigbuild, mr-boxington) | nodejs.org, static.rust-lang.org, GitHub | yes |
+| mise tools (node, rust, zig, cargo-zigbuild, cargo-nextest, cargo-deny, mr-boxington) | nodejs.org, static.rust-lang.org, GitHub | yes |
 | Docker Hub images and digests | the date a tag was last pushed | yes |
 | Quay images (Argo CD, oauth2-proxy) | none: Renovate reads only tag names from Quay | no |
 | git dependencies | none | no, and none exist: `deny.toml` refuses git crates |
@@ -200,7 +207,11 @@ the tag that last changed `crates/extension/extension`.
 
 ## Releases
 
-A maintainer pushes a `vX.Y.Z` tag on a master commit whose CI run passed. The release workflow
+A maintainer pushes a `vX.Y.Z` tag on a master commit, right after its merge: there is no need to
+wait for master's CI run. The release workflow's `tested` job waits for that run and fails the
+release if the run fails; re-run the run's failed jobs, then the `tested` job. It also fails when
+the run takes longer than the job's 40 minutes (about one master run in ten did in December 2026) or
+does not exist yet when the tag is pushed; re-run the `tested` job. The workflow
 builds every target, signs a [packslip](https://packslip.dev) for mise, attaches build-provenance
 attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store and Edge Add-ons when
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how

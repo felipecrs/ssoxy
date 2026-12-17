@@ -453,7 +453,9 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let login = from("/login");
     let read = json!({ "keep": true, "stop": ["/login"], "ready": "main", "scope": scope });
     let page = ssoxy_extension::read_page(&login, &read).unwrap();
-    let tab = page["tab"].as_i64().expect("kept");
+    let tab = page["tab"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("no kept tab in {page}"));
     open.lock().unwrap().insert("away".to_owned());
     until("the kept tab never got to localhost", || {
         on(&mut browser, "http://localhost:")

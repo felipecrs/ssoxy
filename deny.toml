@@ -1,6 +1,6 @@
 # cargo-deny's checks of the dependency tree: known vulnerabilities and yanked crates (advisories),
 # licences, duplicate crates (bans) and where crates come from (sources). CI runs it in the `deny`
-# job of .github/workflows/ci.yaml; run it locally with `mise x aqua:EmbarkStudios/cargo-deny -- cargo deny check`.
+# job of .github/workflows/ci.yaml; run it locally with `mise exec -- cargo deny check`.
 # Options: https://embarkstudios.github.io/cargo-deny/checks/cfg.html
 
 [advisories]
