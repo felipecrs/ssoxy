@@ -216,7 +216,7 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
     // run (the frame read `Placed` afterwards), but its answer had not come by 10 s, and the logs
     // don't say it ever would: a minute, as long as `until` and the popup tests wait for a page,
     // may only move the failure to 60 s. The defect is a click that landed being reported as
-    // failed. What the tests assert is unchanged.
+    // failed, tracked in #358. What the tests assert is unchanged.
     // TODO: remove once https://github.com/felipecrs/ssoxy/issues/358 is fixed
     let sized = background.replace("const RUN_MS = 10000;", "const RUN_MS = 60000;");
     assert_ne!(
