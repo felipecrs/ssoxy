@@ -54,6 +54,8 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
+          # pwsh stops at the first error; go on, so one failing command leaves the others to run.
+          $ErrorActionPreference = 'Continue'
           Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
           Set-MpPreference -SignatureUpdateCatchupInterval 0
           Stop-Service UsoSvc, wuauserv -Force
@@ -578,8 +580,8 @@ jobs:
   # Also on pull requests and master pushes that change dependencies or build settings (the
   # `changes` job says): the ci job tests one target per OS, so this is where a dependency that
   # breaks another target's build (aws-lc-sys and clang on Windows ARM64, say) shows up before a tag.
-  # A master push that changes none of them skips it, which keeps master's run off the macOS runners
-  # that a tag pushed right after the merge needs: GitHub runs 5 macOS jobs at a time per account
+  # A master push that changes none of them skips it, which takes master's share off the macOS
+  # runners: GitHub runs 5 macOS jobs at a time per account, for pull requests, master and tags alike
   # (https://docs.github.com/en/actions/reference/limits), and v0.12.7's two macOS builds waited 36
   # and 39 minutes for a slot (docs/adr/0073-build-on-master-only-when-the-build-changed.md).
   # A tag can't reuse master's build: the version stamped below is compiled into the binary.

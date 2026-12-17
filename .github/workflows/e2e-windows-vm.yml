@@ -41,6 +41,8 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
+          # pwsh stops at the first error; go on, so one failing command leaves the others to run.
+          $ErrorActionPreference = 'Continue'
           Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
           Set-MpPreference -SignatureUpdateCatchupInterval 0
           Stop-Service UsoSvc, wuauserv -Force

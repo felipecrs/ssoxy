@@ -47,7 +47,7 @@ nextest's `--list` as a single test.
 
 - A test that fails every try costs two more runs of itself. Locally, three tests that failed on a
   missing `node` took 1.4 to 2.1 s each and added 4.7 s to the run; a real break that fails many slow
-  browser tests costs up to three times their wall time, within the job's 45 minutes.
+  browser tests costs up to three times their wall time.
 - nextest runs the tests of different binaries at the same time, where `cargo test` ran the binaries
   one after another. `the_session_stays_on_its_hosts` lists the temp folder's browser profiles before
   and after and failed its first try in two fresh Linux runs, on a profile another test's browser had

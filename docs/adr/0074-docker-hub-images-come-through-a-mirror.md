@@ -7,9 +7,9 @@ Status: accepted (2026-12-17).
 Docker Hub limits an anonymous client to 100 pulls per 6 hours per IPv4 address or IPv6 /64, and a
 free personal account to 200 ([limits](https://docs.docker.com/docker-hub/usage/pulls/)). GitHub's
 hosted runners share addresses, and a full CI run here makes 35 to 40 pulls. On 2026-12-16 both runs
-of one pull request lost all four `e2e-sso` jobs, both `e2e-wayland` jobs and all four `deny` jobs to
-a 429 or 401 from `auth.docker.io` or `registry-1.docker.io` (16 of 16): the `deny` jobs because
-`cargo-deny-action` builds an image `FROM rust:` from Docker Hub on every run.
+of one pull request lost every `e2e-sso` job (4 a run), every `e2e-wayland` job (2) and every `deny`
+job (2) to a 429 or 401 from `auth.docker.io` or `registry-1.docker.io`: 16 jobs in all. The `deny`
+jobs failed because `cargo-deny-action` builds an image `FROM rust:` from Docker Hub on every run.
 
 ## Decision
 
