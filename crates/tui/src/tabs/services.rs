@@ -38,6 +38,13 @@ pub struct Ext {
     pub speaks: bool,
 }
 
+impl Ext {
+    /// The version to update it to, when it is older than this ssoxy needs.
+    pub fn update_to(&self) -> Option<&'static str> {
+        ssoxy_extension::protocol::update_to(self.version.as_deref())
+    }
+}
+
 /// The extensions connected now, asking each browser's host who it serves (never the extension).
 pub fn connected() -> Vec<Ext> {
     ssoxy_extension::connected()
@@ -611,9 +618,10 @@ fn extension_and_methods(f: &mut Frame, middle: Rect, d: &Data, t: &Theme) {
         .map(|e| {
             let name = e.browser.as_deref().unwrap_or("a browser");
             let version = e.version.as_deref().unwrap_or("unknown version");
-            let (style, note) = match e.speaks {
-                true => (t.ok(), ""),
-                false => (t.warn(), " (speaks another protocol: update it)"),
+            let (style, note) = match (e.speaks, e.update_to()) {
+                (false, _) => (t.warn(), " (speaks another protocol: update it)"),
+                (true, Some(_)) => (t.warn(), " (older than this ssoxy needs: update it)"),
+                (true, None) => (t.ok(), ""),
             };
             entry("●", style, &format!("{name}, extension {version}{note}"))
         })
@@ -1277,7 +1285,7 @@ mod tests {
             .iter()
             .map(|&(name, speaks)| Ext {
                 browser: Some(name.into()),
-                version: Some("0.11.0".into()),
+                version: Some(ssoxy_extension::MIN_EXTENSION.into()),
                 speaks,
             })
             .collect();

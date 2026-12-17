@@ -4,7 +4,7 @@
 //! proxies to the fake upstream from core's test harness.
 use serde_json::{Value, json};
 use ssoxy_core::testkit as common;
-use ssoxy_extension::{PROTOCOL, encode, read_frame};
+use ssoxy_extension::{MIN_EXTENSION, PROTOCOL, encode, read_frame};
 use std::io::Write;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -43,7 +43,7 @@ impl FakeExtension {
         Self::start(
             endpoint,
             Some(json!({
-                "type": "hello", "protocol": PROTOCOL, "version": "0.11.0", "browser": browser,
+                "type": "hello", "protocol": PROTOCOL, "version": MIN_EXTENSION, "browser": browser,
             })),
         )
     }
@@ -1263,6 +1263,35 @@ fn an_extension_that_says_nothing_is_the_stores_040_and_is_told_to_update() {
         "{err}"
     );
     silent.disconnect();
+}
+
+/// ADR 0078: the host says in `ready` which version an older extension must update to.
+#[test]
+fn an_extension_older_than_ssoxy_needs_is_told_so_in_ready() {
+    // (the version it says, what `ready` carries)
+    for (version, update) in [
+        (json!("0.0.2"), Some(MIN_EXTENSION)),
+        (json!(MIN_EXTENSION), None),
+        // A development build, and one with no version: no word.
+        (json!("0.0.1"), None),
+        (json!(null), None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ext = FakeExtension::start(
+            &endpoint(&dir),
+            Some(json!({
+                "type": "hello", "protocol": PROTOCOL, "version": version, "browser": "chrome",
+            })),
+        );
+        let said = ext.recv();
+        assert_eq!(said["type"], "ready", "{said}");
+        assert_eq!(
+            said.get("update_extension"),
+            update.map(Value::from).as_ref(),
+            "{version}: {said}"
+        );
+        ext.disconnect();
+    }
 }
 
 #[test]
