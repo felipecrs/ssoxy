@@ -1,29 +1,21 @@
-//! The outside software the end-to-end tests run on, pinned in one place. Renovate reads no file
-//! here, so `DOCKUR_IMAGE` is bumped by hand (renovate.json). xtask compiles this file too.
+//! The outside software the end-to-end tests run on, in one place. Renovate updates `DOCKUR_IMAGE`
+//! (renovate.json). xtask compiles this file too.
 
-/// Runs the VM. Pinned by tag and digest. No Renovate manager reads a Rust constant, so a new tag is
-/// a manual bump: change the tag and the digest together.
+/// Runs the VM. Pinned by tag and digest, which Renovate bumps together in a pull request that
+/// merges itself once the VM suite passes on the new image. Its custom manager reads this line's
+/// shape (`const DOCKUR_IMAGE: &str = "<image>:<tag>@sha256:<digest>";`), so keep it.
 pub const DOCKUR_IMAGE: &str = "docker.io/dockurr/windows:6.06@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea";
 
 /// Google Chrome's enterprise MSI. The screen method drives whatever Chrome it finds in a standard
 /// install location, so the VM image bakes Chrome in at build time. Downloaded once to the cache,
 /// then installed while building the image.
 ///
-/// This URL always serves the latest stable Chrome, so the download is verified against
-/// `CHROME_MSI_SHA256` to pin the image to one version: a silent Chrome update then fails the image
-/// build loudly instead of changing what the read runs against.
-///
-/// TODO: bump `CHROME_MSI_VERSION` and `CHROME_MSI_SHA256` together when Chrome updates. There is no
-/// versioned URL to point Renovate at, so this is a manual bump: download the MSI and re-hash it.
+/// Not pinned: this URL always serves the latest stable Chrome and Google publishes no versioned
+/// one, so a pinned hash is wrong from the day of each release and fails every run until a bump
+/// merges. The project targets the latest browsers, and the macOS and Linux suites install whatever
+/// Chrome is current. `e2e/logon.ps1` logs the version a run used.
 pub const CHROME_MSI_URL: &str =
     "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi";
-
-/// The Chrome version `CHROME_MSI_SHA256` pins (documentary; the hash is the real check).
-pub const CHROME_MSI_VERSION: &str = "160.0.8195.45";
-
-/// SHA-256 of the MSI at `CHROME_MSI_URL`, checked after download.
-pub const CHROME_MSI_SHA256: &str =
-    "d5659ce5fff6c59a2a74a5e7c3c8ae5d0d353a1fb8700240b9a01090ba17e701";
 
 /// The name the MSI is saved and shared under.
 pub const CHROME_MSI_NAME: &str = "chrome.msi";

@@ -38,7 +38,7 @@ $took = Measure-Command {
     Start-Process $chrome -ArgumentList '--headless', '--no-first-run', "--user-data-dir=$env:TEMP\chrome-once", '--dump-dom', 'about:blank' -PassThru -WindowStyle Hidden |
         Wait-Process -Timeout 120 -ErrorAction SilentlyContinue
 }
-"Started Chrome once in $([int]$took.TotalSeconds) s" | Set-Content "$share\tests.log"
+"Chrome $((Get-Item $chrome).VersionInfo.ProductVersion), started once in $([int]$took.TotalSeconds) s" | Set-Content "$share\tests.log"
 # Microsoft Defender's view of the one binary every method ships in (ADR 0025): a scan now, then,
 # after the tests ran it under real-time protection and behaviour monitoring, what Defender found.
 try { Update-MpSignature } catch { "Defender signature update failed: $_" | Add-Content "$share\tests.log" }
