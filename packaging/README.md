@@ -53,44 +53,44 @@ Until the repository has its first push, the install commands on
 
 ## winget
 
-`winget/` holds the manifest of the latest release as a portable package, so winget puts `ssoxy.exe` on
-`PATH`. The package is `FelipeSantos.Ssoxy`, with the publisher "Felipe Santos", like the other packages of
-the same author. `winget validate --manifest packaging/winget` accepts it. The first version was sent to
-[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) in
-[#505636](https://github.com/microsoft/winget-pkgs/pull/505636).
-
-The zip also holds `Inter-LICENSE.txt`, the notice of the overlay's font (SIL Open Font License).
-The Homebrew formula installs it into the keg. Whether winget keeps the files of the zip other than
-`ssoxy.exe` next to it is not verified: check the installed folder after the first release, and if
-it keeps only the executable, the notice is still in the release's zip and in the repository.
-`winget install --manifest` of 0.12.3 (2026-12-14) installed it, and `winget uninstall` removed it again.
+This repository keeps no winget manifest ([ADR 0071](../docs/adr/0071-no-winget-manifests-in-the-repository.md)).
+The package is `FelipeSantos.Ssoxy` (publisher "Felipe Santos"), a portable package from the Windows
+zips: `InstallerType: zip`, `NestedInstallerType: portable`, `ssoxy.exe` with the alias `ssoxy`. Its
+first version, 0.12.3, is [microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636),
+from the branch `FelipeSantos.Ssoxy-0.12.2` of the maintainer's fork, which holds the manifests. It
+was still open on 2026-12-16, so the install page doesn't list winget yet.
 
 winget-pkgs' validation runs `ssoxy.exe` with no argument after the install, and ssoxy prints its usage
 and exits with code 2, so the first pull request got `Validation-Executable-Error`. The
 [validation guide](https://github.com/microsoft/winget-pkgs/blob/master/doc/ValidationFailureGuide.md)
 says to ask an administrator to add the argument as installation metadata, and the merged
-[kjanat.actionlint 1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) shows that `InstallationMetadata`
-in the installer manifest does it. Keep the block in the manifest, and when a tool such as `wingetcreate`
-or `komac` sends a version, check that its manifest still has it.
+[kjanat.actionlint 1.17.0](https://github.com/microsoft/winget-pkgs/pull/450659) shows that this block
+in the installer manifest does it. The pull request's manifest has it; whether the validation passes
+with it was not settled on 2026-12-16:
 
-`mise run winget:refresh -- X.Y.Z` (`packaging/refresh-winget.sh`) points the three files at a release,
-with the SHA-256s of its real assets. The files use manifest schema 1.28.0, the newest in
-[winget-pkgs' schema docs](https://github.com/microsoft/winget-pkgs/tree/master/doc/manifest/schema) on
-2026-12-10, and go in `manifests/f/FelipeSantos/Ssoxy/<version>/` of a fork of winget-pkgs.
+```yaml
+InstallationMetadata:
+  Files:
+    - RelativeFilePath: ssoxy.exe
+      FileType: launch
+      InvocationParameter: --version
+      DisplayName: ssoxy
+```
 
-Once the first version is in, have the release workflow send each new version with a tool made for it,
-such as `wingetcreate` or `komac`. Opening a pull request in another repository needs a token kept for
-that: a deploy key on the fork can push the branch, but not open the pull request. Then add this to the
-install page:
+The zip also holds `Inter-LICENSE.txt`, the notice of the overlay's font (SIL Open Font License). The
+Homebrew formula installs it into the keg; whether winget keeps it next to `ssoxy.exe` was not
+checked.
+
+Once the first version is in, send each new version with a tool made for it, which takes the
+previous manifest from winget-pkgs and fills in the new URLs and hashes:
+[`wingetcreate update`](https://github.com/microsoft/winget-create#readme),
+[`komac update`](https://github.com/russellbanks/Komac#readme), or the
+[`winget-releaser`](https://github.com/vedantmgoyal9/winget-releaser#readme) action in the release
+workflow. All three need a classic token with `public_repo` for the pull request (a deploy key on the
+fork can push a branch but not open one). After a version, check that the manifest it sent still has
+the block above. Then add this to the install page:
 
 ````md
-## With winget
-
-```powershell
-winget install FelipeSantos.Ssoxy
-```
-````
-
 ## With winget
 
 ```powershell
