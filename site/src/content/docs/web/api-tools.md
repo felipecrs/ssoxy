@@ -124,9 +124,9 @@ does not pass for an empty account.
 - `ssoxy web catalog add file.jsonc` checks the file before it saves it: a placeholder in a host, a
   `GET` with a body, a `fill` that finds nothing in `json` or an `each` with no `{item}`, a param that
   no address, header or `fill` uses, a misspelt key in a field, a pointer that isn't one, an item that
-  could hold over 8192 values, a tool with over 32 params, a param, setting, field or list name over
-  64 characters, and a tool name over 52 characters (a host adds `mcp__<server>__` and refuses a name
-  over 64) all fail then, with the reason.
+  could hold over 8192 values, a tool with over 32 params, a param, setting, field, list or header
+  name over 64 characters, and a tool name over 52 characters (a host adds `mcp__<server>__` and
+  refuses a name over 64) all fail then, with the reason.
 - A built-in entry comes with an answer recorded with invented values
   (`crates/webtools/tests/fixtures/api/<entry id>-<tool>.json`), and this repository's tests read it with
   the entry's mapping and fail unless every mapped field is in some item. That is how a change to a

@@ -33,8 +33,8 @@ entry. Each tool is:
 
 - `params`, by name (not `item`, nor `url` or `site`, which `ssoxy web mcp` writes into its log for any
   tool's arguments, ADR 0044), typed `string`, `integer`, `boolean` or `list` (of strings). A value is checked as
-  an action's param is (ADR 0019): no control or invisible formatting character, not `.` or `..`,
-  within its length.
+  an action's param is (ADR 0019): no control character, line separator or invisible character, not
+  `.` or `..`, within its length.
 - `request`: a URL, `GET` or `POST`, headers, a JSON `json` body and `sapisid_origin` when the app
   signs. `{name}` in the URL and the headers takes a param or a setting, percent-encoded in a URL, and
   may not be in the scheme or the host, so a value can't send the session elsewhere. The body is a
@@ -219,10 +219,13 @@ Found in the reviews of the first version, and settled after it:
   whole before it is measured, so a recipe is refused when an item could hold over 8192 values (every
   list at its most): Google Home's largest is 5051, and what is built over the cap is one item. That
   bounds how many values, not how big each is, and a field's name is the key of every value under it,
-  so a name is at most 64 characters (`KEY_MAX`, for a param, a setting, a field and the list; the
-  longest in a recipe is 16). Without it a file under the 256 KiB limit could give one field a name
-  of 200 KiB inside two lists in lists, and 8192 values of it come to over a gigabyte. A refusal
-  quotes a name cut at 64 characters, with its invisible ones spelt out.
+  so a name is at most 64 characters (`KEY_MAX`, for a param, a setting, a field, the list and a
+  header; the longest in a recipe is 10, and a header's 14). Without it a file under the 256 KiB
+  limit could give one field a name of 200 KiB inside two lists in lists, which is 2500 values of it
+  (50 × 50, `NESTED_MAX`), an item of about 0.5 GB. Measured with that file (a debug build,
+  `map::result` on an answer with 2500 values, 2026-12-17), the call peaked at 1.3 GB, because the
+  item is written out once to be measured. A refusal quotes a name cut at 64 characters, with its
+  invisible ones spelt out.
 
   The numbers come from what Google Home needs: 200 devices listed (the most `list_devices` keeps)
   come to about 35 KiB and the state of 20 devices (the most `get_device_state` takes) with every
@@ -265,8 +268,9 @@ Found in the reviews of the first version, and settled after it:
   refused when the file loads if they are over 2048 characters, as are more than 32 params in a tool,
   and if they hold a control or invisible character (a line or paragraph separator included):
   `Url::parse` drops a tab or a line break and escapes the other controls without a word, so the
-  check on the parsed address would not see them. These caps bound each line of what is shown, so
-  that one can't be 250 KiB wide. They don't bound the listing: it has a block for every tool of a
+  check on the parsed address would not see them. A header's name, which the listing shows beside
+  the param it carries, is at most 64 characters too. These caps bound each line of what is shown,
+  so that one can't be 250 KiB wide. They don't bound the listing: it has a block for every tool of a
   file of up to 256 KiB (`MAX_FILE`), and all of them are shown, because what the person decides on
   is everything the file would do. Whatever the disclosure prints from the file is also written with
   those characters spelt out, so a file that got past loading still can't erase or forge a line of

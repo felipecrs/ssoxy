@@ -287,9 +287,10 @@ pub struct Only {
     pub values: Vec<String>,
 }
 
-/// The longest param, setting, field or list name. A field name is a key in every item of an
-/// answer, so one of 100 KiB inside two lists in lists would be written thousands of times; the
-/// longest name a recipe has is 16.
+/// The longest param, setting, field, list or header name. A field name is a key in every item of
+/// an answer, so one of 100 KiB inside two lists in lists would be written thousands of times, and
+/// a header name is shown on a line of the disclosure. The longest a recipe has is 10 (a param,
+/// setting, field or list) and 14 (`X-Goog-Api-Key`).
 pub const KEY_MAX: usize = 64;
 
 /// Whether `name` is lowercase letters, digits and `_`, starting with a letter, and at most
@@ -597,13 +598,15 @@ impl Request {
             "a `GET` has no body"
         );
         for (name, value) in &self.headers {
-            // RFC 9110's token: what a header name is made of.
+            // RFC 9110's token: what a header name is made of. Short, as the disclosure shows it.
             ensure!(
                 !name.is_empty()
+                    && name.len() <= KEY_MAX
                     && name
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)),
-                "header {name:?} is not a header name"
+                "header \"{}\" is not a header name of at most {KEY_MAX} characters",
+                quoted(name)
             );
             ensure!(
                 !REFUSED.contains(&name.to_ascii_lowercase().as_str()),
