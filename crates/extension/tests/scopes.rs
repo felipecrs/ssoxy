@@ -115,6 +115,11 @@ fn the_popup_offers_the_host_and_the_domains_below_its_public_suffix() {
         ("localhost", &["localhost"]),
         ("wiki.corp", &["wiki.corp"]),
         ("a.wiki.corp", &["a.wiki.corp", "*.wiki.corp"]),
+        // A trailing dot names the same host, and no pattern carries one (as `parent_domain` of
+        // ssoxy_core reads it: `a.example.org.` has the parent `example.org`, `example.org.` none).
+        ("example.org.", &["example.org"]),
+        ("a.example.org.", &["a.example.org", "*.example.org"]),
+        ("co.uk.", &["co.uk"]),
         // Addresses have no parent domain.
         ("127.0.0.1", &["127.0.0.1"]),
         ("[::1]", &["[::1]"]),

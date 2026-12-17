@@ -34,6 +34,9 @@ pub mod code {
     pub const NO_ANSWER: &str = "no_answer";
     /// A request that is not one: no `url`, or a `type` the host doesn't know.
     pub const BAD_REQUEST: &str = "bad_request";
+    /// The extension's answer is longer than the host takes. The extension says so itself; the
+    /// host does for one of an older extension, which sends it whole.
+    pub const TOO_LARGE: &str = "too_large";
 }
 
 /// Why ssoxy, which speaks [`PROTOCOL`], can't serve an extension that announced protocol `theirs`

@@ -76,14 +76,18 @@ fn is_suffix(domain: &str) -> bool {
 /// The domain a site may keep its session cookie on above `host`: its registrable domain (the
 /// widest parent the extension's popup offers, ADR 0047), when `host` is a name below it and
 /// `*.domain` passes [`check_pattern`]. `None` for an IP address, a public suffix and a registrable
-/// domain itself. A domain that only an explicit suffix rule makes wide (`salesforce.com`: see
-/// `is_suffix`) is returned too, though the popup offers it as a host alone, so its hint names a
-/// button the popup doesn't have (the limit of docs/adr/0047-no-public-suffix-in-allow.md).
+/// domain itself, with or without a trailing dot. A domain that only an explicit suffix rule makes
+/// wide (`salesforce.com`: see `is_suffix`) is returned too, though the popup offers it as a host
+/// alone, so its hint names a button the popup doesn't have (the limit of
+/// docs/adr/0047-no-public-suffix-in-allow.md).
 pub fn parent_domain(host: &str) -> Option<String> {
     let Ok(url::Host::Domain(host)) = url::Host::parse(host) else {
         return None;
     };
-    let domain = psl::domain_str(&host).filter(|d| *d != host)?;
+    // A trailing dot (`example.org.`) names the same host, as the popup reads it. `psl` leaves it
+    // out of the domain it returns, so `example.org.` would sit below its own domain.
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let domain = psl::domain_str(host).filter(|d| *d != host)?;
     check_pattern(&format!("*.{domain}")).ok()?;
     Some(domain.to_owned())
 }
@@ -626,6 +630,11 @@ mod tests {
             ("a.b.example.co.uk", Some("example.co.uk")),
             ("example.co.uk", None),
             ("co.uk", None),
+            // A trailing dot names the same host: no parent where there is none without it.
+            ("example.org.", None),
+            ("co.uk.", None),
+            ("a.example.org.", Some("example.org")),
+            ("a.b.example.co.uk.", Some("example.co.uk")),
             ("a.alice.github.io", Some("alice.github.io")),
             ("x.github.io", None),
             ("a.b.blogspot.com", Some("b.blogspot.com")),

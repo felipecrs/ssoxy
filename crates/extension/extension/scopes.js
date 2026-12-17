@@ -89,6 +89,8 @@ globalThis.ssoxyScopes = (() => {
    * as `*.amazonaws.com`.
    */
   function scopes(host) {
+    // A trailing dot (`example.org.`) names the same host, and no pattern carries one.
+    host = host.replace(/\.$/, "");
     if (/^[\d.]+$/.test(host) || host.startsWith("[")) return [host];
     const labels = host.split(".");
     const parents = [];

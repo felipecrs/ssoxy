@@ -131,7 +131,8 @@ it lists the sites you allowed, each with a Remove button. At the top it also li
 **Allow**, so one click is enough without opening the site first. A request leaves the list when you allow the site (or goes unlisted once the browser says it is allowed), and after a day. The list is kept in memory
 only (it is gone when the browser restarts), holds site names and never an address, and keeps the
 latest twenty. Anything that can run `ssoxy` can add a name to it, so allow only the sites you
-expect; nothing is allowed until you click. `ssoxy web`, `request` and `run` wait for your click and go on by itself:
+expect; nothing is allowed until you click. A link that a page opens is not listed: ssoxy didn't ask
+for it, and a page can't add a name. `ssoxy web`, `request` and `run` wait for your click and go on by itself:
 see [a site the extension isn't allowed on](/web/errors/#a-site-the-extension-isnt-allowed-on).
 
 When the popup can't connect, it shows the browser's own error text under the command, and says where

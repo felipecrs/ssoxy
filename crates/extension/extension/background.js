@@ -163,9 +163,18 @@ function answerOf(msg) {
 // The badge and, with `prompt`, the popup, for what ssoxy waits on. A failure changes nothing.
 const tell = (prompt) => wanted.nudge(chrome.storage.session, chrome.action, prompt).catch(() => {});
 
+// The most UTF-16 units of an answer the host is sent. It reads 64 MiB at most (MAX_FRAME in
+// crates/extension/src/lib.rs, what Chrome documents towards a host) and a unit is 3 bytes of UTF-8
+// at most, so 20 million never reach it.
+const MAX_ANSWER = 20_000_000;
+
 // Sends the answer to request `id`, typed as the request was; an error as `error`.
 function reply(id, answer, type) {
-  const msg = answer.error === undefined ? { ...answer, type, id } : { type: "error", id, code: answer.code ?? "failed", error: answer.error };
+  let msg = answer.error === undefined ? { ...answer, type, id } : { type: "error", id, code: answer.code ?? "failed", error: answer.error };
+  const size = JSON.stringify(msg).length;
+  if (size > MAX_ANSWER) {
+    msg = { type: "error", id, code: "too_large", error: `the answer is ${Math.round(size / 1e6)} million characters, more than the ${MAX_ANSWER / 1e6} million that ssoxy takes` };
+  }
   port?.postMessage(msg);
 }
 
@@ -180,8 +189,10 @@ function grant(host, scope) {
   return parents.sort((a, b) => a.length - b.length)[0] ?? host;
 }
 
-// The URL, if it is an http(s) URL of a site the user allowed; else {code, error}.
-async function allowed(url, what, scope) {
+// The URL, if it is an http(s) URL of a site the user allowed; else {code, error}. A refusal lists
+// the host for the popup only when ssoxy asked for the URL: with `asked` false it is an address a
+// page chose (a click's link), and a page on an allowed site must not put a host there.
+async function allowed(url, what, scope, asked = true) {
   let u;
   try {
     u = new URL(url);
@@ -191,6 +202,8 @@ async function allowed(url, what, scope) {
   if (u.protocol !== "https:" && u.protocol !== "http:") {
     return fail("invalid_url", `not an http or https URL: ${url}`);
   }
+  // `new URL("https://*/").hostname` is `*`: no host is named so, and a row for it would ask for every site.
+  if (u.hostname.includes("*")) return fail("invalid_url", `not a host name: ${url}`);
   // chrome.cookies would quietly return nothing for a site without access; say why instead. A
   // permission on a public suffix (`*.com.br`, which older popups offered) doesn't count: it names
   // every site under it.
@@ -201,7 +214,7 @@ async function allowed(url, what, scope) {
     const site = grant(u.hostname, scope);
     // The popup lists it under "Requested by ssoxy", so the user needn't open the site first. A
     // storage failure changes nothing about the answer.
-    await wanted.ask(chrome.storage.session, u.hostname, site).catch(() => {});
+    if (asked) await wanted.ask(chrome.storage.session, u.hostname, site).catch(() => {});
     return fail(
       "site_not_allowed",
       `the ssoxy extension is not allowed to read ${what} for ${u.hostname}. Click the ssoxy ` +

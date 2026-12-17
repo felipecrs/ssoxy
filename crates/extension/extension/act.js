@@ -477,10 +477,11 @@ async function actClick(r, a) {
       unguarded = false;
     }
     // The page gave the address, so it is checked as any other: a web page, and unless the click
-    // hands off, on the run's sites and allowed. One that isn't opens nothing.
+    // hands off, on the run's sites and allowed. One that isn't opens nothing, and its host is not
+    // listed in the popup: the page chose it, ssoxy didn't ask for it, and nothing waits for it.
     const url = got.urls[0];
     if (!/^https?:/.test(url)) return fail("not_a_web_page", `the page tried to open ${url}, which is not a web page`);
-    if (!a.leaves && (!inScope(r.scope, url) || (await allowed(url, "pages", r.scope)).error)) {
+    if (!a.leaves && (!inScope(r.scope, url) || (await allowed(url, "pages", r.scope, false)).error)) {
       return { opened: null, blocked: true, url };
     }
     const tab = await makeTab({ url: "about:blank", active: false, openerTabId: a.tab });
