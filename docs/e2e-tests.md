@@ -37,10 +37,13 @@ test never runs again.
 ## How it works
 
 - [dockur/windows](https://github.com/dockur/windows) runs Windows in a container, in a real console
-  session, which is what the capture method needs: a focused window and working keyboard input.
+  session, which is what the capture method needs: a focused window and working keyboard input. Its
+  image is pinned by tag and digest in `e2e/src/consts.rs`. Renovate bumps both in a pull request of
+  its own, at any time of the week, and the pull request merges itself once the VM suite has booted
+  the new image (`renovate.json`).
 - The capture method drives whatever Chrome it finds in a standard install location, so the VM image
-  bakes Chrome in. While building the image, the xtask copies Google Chrome's enterprise MSI into a
-  folder shared with the host; `e2e/logon.ps1` installs it, then powers off, so Chrome is part of the
+  bakes Chrome in. While building the image, the xtask downloads Google Chrome's enterprise MSI into a
+  folder shared with the host; `e2e/logon.ps1` checks that Google signed it (a valid Authenticode signature whose signer is Google LLC), installs it, then powers off, so Chrome is part of the
   image every later run starts from.
 - While building the image, the xtask passes dockur a `COMMAND` that makes Windows run
   `e2e/logon.ps1` from the shared folder at every logon. If the tests are there, the script runs them
@@ -137,8 +140,12 @@ before anything else that moves focus.
 
 ## Limitations
 
-- Chrome is pinned to one MSI by SHA-256 (`CHROME_MSI_SHA256` in `e2e/src/consts.rs`), and the
-  URL always serves the latest, so each Chrome release fails the job until the pin is bumped.
+- Chrome is not version-pinned: the image installs the latest enterprise MSI, as no other suite
+  pins Chrome either, and the first line of `tests.log` says which version the run used. Google publishes no versioned URL or hash for the MSI, and a hash pinned on the
+  latest one went wrong at every release and failed every run until a bump merged. A Chrome release
+  that breaks the capture method now fails the next run instead
+  ([ADR 0071](adr/0071-the-e2e-vm-floats-chrome.md)). The signature check stands in for the hash: it
+  covers the publisher and that the file was not altered, not the version.
 - Only one local run can go at a time, since runs share the VM's container and cache.
 - Clipboard history in the VM records nothing, not even a copy made in Notepad, until Suggested
   actions is off too (ADR 0007, "The clipboard"), so `e2e/logon.ps1` turns history on and Suggested
