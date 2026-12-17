@@ -344,5 +344,13 @@ const action = (opens = () => true) => {
   assert.equal(atLimit.page.html.length, room);
   assert.deepEqual(over, { type: "error", id: 6, code: "too_large", error: `the answer is ${max + 1} characters, more than the ${max} that ssoxy takes` });
   assert.deepEqual(small, { type: "read", id: 7, page: { html: "x" } });
+
+  // The other two callers carry a URL of ssoxy's own request and list its host: the cookies of one
+  // host and the page of another, so that either losing its `true` shows.
+  const listed = async () => plain(await W.list(session)).map((e) => [e.host, e.allow]).sort();
+  assert.equal((await ctx.answer("http://c.a.test/")).code, "site_not_allowed");
+  assert.deepEqual(await listed(), [["c.a.test", "c.a.test"], ["sub.a.test", "*.a.test"]], "cookies list their host");
+  assert.equal((await ctx.readPage("http://r.a.test/", { scope: ["a.test", "*.a.test"] })).code, "site_not_allowed");
+  assert.deepEqual(await listed(), [["c.a.test", "c.a.test"], ["r.a.test", "*.a.test"], ["sub.a.test", "*.a.test"]], "a read lists its host");
 }
 console.log("ok");
