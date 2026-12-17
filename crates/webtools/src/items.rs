@@ -988,7 +988,7 @@ mod tests {
 
     #[test]
     fn olx() {
-        // Trimmed from a page a third party saved from the site, not one ssoxy saved (see the
+        // Trimmed from pages a third party saved from the site, not ones ssoxy saved (see the
         // fixture): it shows that the definition reads the markup of 2026-10-23, not that OLX
         // still uses it.
         let url = "https://www.olx.com.br/brasil?q=iphone";
@@ -996,7 +996,7 @@ mod tests {
         // The number its address ends with.
         assert_eq!(items[0]["id"], "1542267399");
         let got = shop("olx", "olx.html", url, "iphone");
-        assert_eq!(got.len(), 5, "{got:#?}");
+        assert_eq!(got.len(), 6, "{got:#?}");
         let p = &got[0];
         assert_eq!(p.title, "iPhone 15 no preçinho");
         // The ad's own address, on its state's host.
@@ -1019,14 +1019,31 @@ mod tests {
         assert!(sale.sponsored);
         assert_eq!(got[2].was_price, Some(4599.0));
         assert!(!got[2].sponsored);
-        assert!(got[3].sponsored && got[3].was_price.is_none());
         // An ad that takes no OLX Pay has no such pills.
-        let plain = &got[4];
+        let plain = &got[3];
         assert_eq!(plain.price, Some(2100.0));
         assert_eq!(
             (plain.shipping.as_deref(), plain.installments.as_deref()),
             (None, None)
         );
+        assert!(!plain.sponsored);
+        // A car, on a vertical card, whose "Destaque" has no class of its own: found by its label.
+        // Its pill ("Aceita trocas") says nothing of shipping.
+        let car = &got[4];
+        assert!(car.title.starts_with("BMW X1"), "{car:#?}");
+        assert!(car.sponsored, "{car:#?}");
+        assert_eq!(car.price, Some(119_990.0));
+        assert_eq!(
+            (car.shipping.as_deref(), car.installments.as_deref()),
+            (None, None)
+        );
+        // A price in millions groups its thousands with dots twice: "R$ 1.990.000" reads as one
+        // only because the entry says the decimals come after a comma. Its IPTU and condominium
+        // lines are no installments.
+        let flat = &got[5];
+        assert_eq!(flat.price, Some(1_990_000.0));
+        assert_eq!(flat.installments, None);
+        assert!(!flat.sponsored);
     }
 
     #[test]
