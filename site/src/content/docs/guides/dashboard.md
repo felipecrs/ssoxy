@@ -429,7 +429,7 @@ account, its params, the origins it may act on, its daily limit, and its last ru
 ```
 
 Nothing runs from here. An action clicks on a real site and asks you to confirm in a dialog or in
-the terminal ([ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-site-actions.md)),
+the terminal ([ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md)),
 so the detail pane shows the command to copy and run in a shell, with a placeholder for each param.
 
 ## What it does not do
