@@ -131,26 +131,34 @@ that fewer of them reach what the agent reads. It is a list in the config file a
 
 An extension can read everything ssoxy's own browser holds: each page it loads, and the session
 ssoxy copies into it for the hosts in `allow`. List only extensions you trust, and update them
-yourself. ssoxy loads nothing you didn't list, and downloads nothing: you put the folder there.
+yourself. ssoxy loads nothing you didn't list, and downloads nothing: you put the folder there. It
+only checks that a `manifest.json` is in the folder, and never reads it or the permissions the
+extension asks for.
 ([ADR 0078](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0078-extensions-in-ssoxys-own-browser.md).)
 
 - Each entry is the full path of a folder with a `manifest.json` in it, or a path under `~/`, so
   that one file serves every machine. A relative path is not loaded: it would name another folder
   wherever ssoxy runs from.
 - They load in ssoxy's own browser and nowhere else. Under `extension` with no `render`, your own
-  browser loads the pages with the extensions it already has, and ssoxy touches none of them. A
-  page that loads in a private context (a host outside `allow`) has them too, and so does one that
-  loads with your session.
+  browser loads the pages with the extensions it already has, and ssoxy touches none of them. The
+  one exception is `screenshot`: it starts a browser of ssoxy's own there
+  ([Take a screenshot](/web/screenshot/)), and the listed extensions run in it, with the session
+  ssoxy copies in for the sites you allowed. In ssoxy's own browser, a page that loads in a private
+  context (a host outside `allow`) has them too, and so does one that loads with your session.
+- "Before the first page" means the browser has accepted the extension, not that it has finished
+  starting up: one with large rule sets may not have acted on the first page yet.
 - A page the [quiet fetch](#the-quiet-fetch) serves never reaches the browser, so no extension
   acts on it. `"web": {"quiet": false}` sends every page through the browser.
 - A folder that is missing, has no `manifest.json` or that the browser refuses doesn't fail the
-  page. It loads without that extension, and the answer's `warnings` name the folder, once for each
-  time ssoxy starts the browser. They never say what is inside it.
-- ssoxy's tests load an extension this way in Chrome, Edge, Brave and Chromium, not in Vivaldi; a
-  browser that doesn't take it gets a warning. Current Chrome-family browsers
-  no longer load Manifest V2 extensions, so the full uBlock Origin can't be used here. Brave has Shields built in, which
-  block ads and trackers with no extension at all (`"render": "brave"`); how well they hold up in
-  ssoxy's own browser is not measured.
+  page. It loads without that extension, and the answer's `warnings` name the entry as you wrote
+  it, once for each time ssoxy starts the browser. They never say what is inside it. A browser that
+  stops answering ends the loading, and the warning says how many folders were not tried.
+- Current Chrome-family browsers no longer load Manifest V2 extensions, so the full uBlock Origin
+  can't be used here. Brave has Shields built in, which block ads and trackers with no extension
+  at all (`"render": "brave"`); how well they hold up in ssoxy's own browser is not measured.
+- ssoxy's own extension is loaded with the same DevTools command in Chrome, Edge, Brave and
+  Chromium by the weekly browser job. `web.extensions` itself has been run in Chrome only, and not
+  in Vivaldi. A browser that doesn't take an extension this way gets a warning.
 - ssoxy's own browser has no window, so an extension runs with its defaults: there is no popup or
   settings page to open.
 
@@ -159,11 +167,14 @@ yourself. ssoxy loads nothing you didn't list, and downloads nothing: you put th
 uBlock Origin Lite is the Manifest V3 ad blocker of uBlock Origin's author. It blocks ads,
 trackers and malware domains from the lists it ships with.
 
-1. Download the `chromium.zip` of the latest [release](https://github.com/uBlockOrigin/uBOL-home/releases)
+1. Download the `chromium.zip` of the latest
+   [release](https://github.com/uBlockOrigin/uBOL-home/releases)
    (`uBOLite_<version>.chromium.zip`).
 2. Unzip it into a folder you keep, such as `~/ssoxy/extensions/ublock-origin-lite`, so that
    `manifest.json` is directly in it.
-3. List the folder in `web.extensions`. To update it, unzip the next release over the folder.
+3. List the folder in `web.extensions`. To update it, delete the folder while no `ssoxy web` runs
+   (its browser may hold the files open, and Windows then refuses to delete them), and unzip the
+   next release in its place. Unzipping over the old one keeps the files the new release dropped.
 
 ### Cookie banners
 
@@ -174,8 +185,8 @@ Manifest V3 build for Chromium browsers
 ssoxy doesn't answer a consent page itself: without an extension that does, one stays
 `needs_user`.
 
-ssoxy's tests load a small extension of their own into its browser. They have not run these two,
-which are named because they ship as unpacked Manifest V3 folders.
+ssoxy's tests load a small extension of their own through `web.extensions`. Neither of these two
+has been run: they are named because they ship as unpacked Manifest V3 folders.
 
 ## The quiet fetch
 

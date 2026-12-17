@@ -16,15 +16,18 @@ ssoxy's own browser (`cookies`, `capture`, `render`, `screenshot`) get nothing.
 
 **`web.extensions` is a list of unpacked extension folders that ssoxy loads into its own browser
 each time it starts, before the first page.** The user puts the folder there; ssoxy downloads and
-updates nothing, and loads nothing that is not listed. Only the browser ssoxy starts: the `extension`
-method's own browser keeps the extensions it has and gets none from this list.
+updates nothing, and loads nothing that is not listed. Only a browser ssoxy starts: the user's own
+browser under `extension` keeps the extensions it has and gets none from this list. `screenshot`
+under `extension` starts one of ssoxy's own (ADR 0069), though, with the session the extension hands
+over for the sites the user allowed, and the list runs in it.
 
 - **The way in is the pipe, not `--load-extension`.** Branded Chrome 137 and later ignore
   `--load-extension` ([Chrome team's notice](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY)).
   `--enable-unsafe-extension-debugging` with the DevTools pipe ssoxy already uses, then the DevTools
   command `Extensions.loadUnpacked`, is what [Puppeteer's `enableExtensions`](https://pptr.dev/guides/chrome-extensions)
-  does, and what ssoxy's CI already runs against Chrome, Edge, Brave and Chromium
-  (`crates/extension/tests/brands.rs`). The flag is added only when a listed folder passed the
+  does, and how ssoxy's own tests already load its extension: in Chrome on each run, and in Edge,
+  Brave and Chromium in the weekly e2e-store job (`crates/extension/tests/brands.rs`). Neither
+  covers `enableInIncognito` or `web.extensions`, which the tests below do, in Chrome. The flag is added only when a listed folder passed the
   checks, so a browser that loads nothing starts as it did.
 - **`enableInIncognito` is on.** A host outside `allow` loads in a private browser context
   (`Target.createBrowserContext`, ADR 0040), which is where an agent's pages mostly load. An
@@ -35,8 +38,13 @@ method's own browser keeps the extensions it has and gets none from this list.
   Without it the list would act on the pages of the hosts the user allowed and on none of the rest.
 - **A folder that can't be loaded is a warning, never a failure.** A list of several extensions
   must not take every page down because one folder moved, or because the browser refuses a
-  Manifest V2 extension, or a policy blocks extensions. The answer's `warnings` name the folder and
-  say why, once each time the browser starts, and the page loads without it. What they say is
+  Manifest V2 extension, or a policy blocks extensions. The answer's `warnings` name the folder as
+  the user wrote it and say why, once each time the browser starts, and the page loads without it.
+  A browser that stops answering ends the loading at that folder, which says how many were not
+  tried: `own()` holds the browser's lock while it loads, so each further call that waited out its
+  30 seconds would hold every page up as long again. "Before the first page" means the browser
+  accepted the extension, not that it finished starting: a large one may not have acted on the first
+  page. What they say is
   ssoxy's own words: a browser's refusal can name a file inside the extension (`Could not load file
   '…'`), and the contents of an extension, its file names included, are not ssoxy's to print.
 - **The folder is a full path or `~/…`.** A relative path would name another folder wherever ssoxy
@@ -59,7 +67,7 @@ On Windows 11 with Chrome 159.0.8154.107, headless, on a throwaway profile, agai
 | The same without `enableInIncognito` | in the profile's context only |
 | Control browser with nothing listed | no line |
 | A missing folder and a folder whose `manifest.json` is not JSON, listed with the working one | two warnings, naming the folders and nothing of their contents; the page loads with the working one; none on the next page |
-| The browser quits when idle and starts again on the same profile | the extension is there once, enabled; a second `loadUnpacked` of it is accepted, so a restart warns of nothing |
+| The browser quits when idle and starts again on the same profile, with a missing folder listed beside the fixture | the fixture is there once, enabled, and each start says the missing folder and nothing else |
 
 ## Not done
 
