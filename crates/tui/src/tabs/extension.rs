@@ -102,6 +102,11 @@ fn connected<'a>(ext: &'a [Ext], row: &BrowserRow) -> Option<&'a Ext> {
 /// How far `row` is from working, in words.
 fn verdict(ext: &[Ext], row: &BrowserRow) -> &'static str {
     match (connected(ext, row), row.manifests.is_empty(), row.present) {
+        (Some(e), _, _)
+            if e.speaks && ssoxy_extension::protocol::update_to(e.version.as_deref()).is_some() =>
+        {
+            "connected, older than this ssoxy needs: update the extension"
+        }
         (Some(e), _, _) if e.speaks => "ready",
         (Some(_), _, _) => "connected, speaks another protocol: update ssoxy or the extension",
         (None, false, _) => {
@@ -448,10 +453,15 @@ mod tests {
         let b = &a.snap.extension.browsers;
         let ext = [Ext {
             browser: Some(b[0].name.clone()),
-            version: Some("0.12.0".into()),
+            version: Some(ssoxy_extension::MIN_EXTENSION.into()),
             speaks: true,
         }];
         assert_eq!(verdict(&ext, &b[0]), "ready");
+        let old = [Ext {
+            version: Some("0.0.2".into()),
+            ..ext[0].clone()
+        }];
+        assert!(verdict(&old, &b[0]).contains("older than this ssoxy needs"));
         assert!(verdict(&[], &b[0]).contains("not connected"));
         assert!(verdict(&[], &b[1]).contains("not installed"));
         assert!(verdict(&[], &b[3]).contains("`i` sets it up"));

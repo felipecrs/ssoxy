@@ -12,6 +12,7 @@ $("options").onclick = (e) => {
 };
 const { version } = chrome.runtime.getManifest();
 $("version").append(
+  "Extension ",
   version === "0.0.1" ? `v${version}` : h("a", { href: `https://github.com/felipecrs/ssoxy/releases/tag/v${version}`, target: "_blank", rel: "noopener" }, `v${version}`),
 );
 
