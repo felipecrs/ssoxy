@@ -463,7 +463,8 @@ enum Walled {
     /// Their browser has no session for the host, in the words of the source that read it: the
     /// extension's name a parent domain to allow, which "sign in" alone loses.
     NoCookies(String),
-    /// Reading or copying their cookies failed, for this reason.
+    /// Reading or copying their cookies failed, for this reason: [`said`], so the lists a source
+    /// puts under its cause (paths, addresses) stay out of the answer and the notification.
     CouldNot(String),
 }
 
@@ -1561,7 +1562,7 @@ impl<B: Browse> Web<B> {
                     }
                     Ok(false) => {}
                     Err(why) if why.is::<NoCookies>() => walled = Walled::NoCookies(said(&why)),
-                    Err(why) => walled = Walled::CouldNot(format!("{why:#}")),
+                    Err(why) => walled = Walled::CouldNot(said(&why)),
                 }
             }
             // The user hears what the answer says: `refused` knows why the session didn't come.
@@ -3227,8 +3228,9 @@ fn said_once(stores: &mut [StoreAnswer]) {
     }
 }
 
-/// What a session source said of finding no session, as an answer quotes it: its first line (the
-/// lines under it list what it looked through), with an address cut to where it points.
+/// What a session source said of finding no session, or of failing to read one, as an answer
+/// quotes it: its first line (the lines under it list what it looked through), with an address
+/// cut to where it points.
 fn said(e: &anyhow::Error) -> String {
     ssoxy_core::log::redact_urls(&ssoxy_core::notify::first_line(e))
 }
@@ -4826,6 +4828,44 @@ pub(crate) mod tests {
             )
         );
         assert_eq!(loads(&w).len(), 1);
+    }
+
+    /// A session source that can't read the browser, with what the cookies crate puts under its
+    /// cause: an address and a list of the paths it checked.
+    struct Chained;
+
+    impl CookieSource for Chained {
+        fn load(&self, _: &Url) -> Result<ssoxy_core::cookie::Found> {
+            bail!(
+                "could not read the Brave cookies for lista.mercadolivre.com.br: quit Brave, then \
+                 ask again (https://lista.mercadolivre.com.br/ssd?q=secret)\nChecked:\n  brave \
+                 C:\\Users\\me\\AppData\\Local\\BraveSoftware\\Default\\Network\\Cookies: locked"
+            )
+        }
+    }
+
+    /// What the user and the agent read of a session that can't be read is its first line: the
+    /// answer's `message` and `user`, and the notification, carry no list, path or query.
+    #[tokio::test]
+    async fn a_session_that_cant_be_read_is_said_in_one_redacted_line() {
+        let ml = ["mercadolivre".to_owned()];
+        TOLD.with(|t| t.borrow_mut().clear());
+        let w = web_with(Via::Own, walled()).with_cookies(Arc::new(Chained));
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        let told = TOLD.with(|t| t.take());
+        let user = e.user.clone().unwrap();
+        assert!(
+            user.ends_with("quit Brave, then ask again (https://lista.mercadolivre.com.br/ssd?…)"),
+            "{user}"
+        );
+        for text in [&e.message, &user, &told.concat()] {
+            assert!(
+                !text.contains("secret") && !text.contains("Checked") && !text.contains("Users"),
+                "{text}"
+            );
+        }
+        assert_eq!(told, [crate::failure::sentence(&user)]);
     }
 
     /// A session source that finds nothing for the host, in these words, as the extension's
@@ -8577,15 +8617,22 @@ pub(crate) mod tests {
         assert_eq!((s.products_total, s.more), (items::ITEMS_MAX, true));
     }
 
+    /// What [`Web::tell_user`] sends for a sign-in page is the `user` text of its failure, and
+    /// nothing of what is for the agent.
     #[test]
     fn the_user_hears_only_their_part() {
         let e = Refusal::SignIn {
             site: "shop.test".into(),
             url: "https://shop.test/login".into(),
         };
-        let text = crate::failure::sentence(&Failure::from(&e).user.unwrap());
+        TOLD.with(|t| t.borrow_mut().clear());
+        let w = web_with(Via::Own, Fake::default());
+        w.tell_user(&e.page().unwrap(), &e, &Failure::from(&e).into());
+        let told = TOLD.with(|t| t.take());
+        assert_eq!(told.len(), 1, "{told:?}");
+        let text = &told[0];
         assert!(
-            text.contains("Sign in to shop.test in your own browser"),
+            text.starts_with("Sign in to shop.test in your own browser"),
             "{text}"
         );
         assert!(
