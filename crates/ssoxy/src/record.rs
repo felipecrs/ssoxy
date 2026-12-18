@@ -72,8 +72,12 @@ fn host_of(url: &Url) -> Option<String> {
     url.host_str().map(str::to_owned)
 }
 
-/// Notes `cli` before it runs, unless it only reads ssoxy's own state.
+/// Notes `cli` before it runs, unless it only reads ssoxy's own state. A worker of the relay
+/// (ADR 0084) notes nothing: the relay, which the host started, is the command.
 pub fn begin(cli: &Cli) -> Option<Note> {
+    if ssoxy_core::reload::is_worker() {
+        return None;
+    }
     let (command, host) = match &cli.command {
         Command::Run(c) => ("run".to_owned(), host_of(&c.run.target)),
         Command::Mcp(McpCmd {

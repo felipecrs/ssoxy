@@ -386,8 +386,34 @@ fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::Ex
     std::process::ExitCode::from(ssoxy_core::code::EXIT_USAGE)
 }
 
+/// A server the host started over stdio: `ssoxy web mcp`, which also reads the user's catalog
+/// folder, and `ssoxy mcp` without a port. The relay of ADR 0084 stands in front of it. Its
+/// notify mode, and whether it reads the catalog.
+fn relayed(cli: &Cli) -> Option<(ssoxy_core::notify::Notify, bool)> {
+    match &cli.command {
+        Command::Web(w) if w.words() == "web mcp" => Some((w.notify(), true)),
+        Command::Mcp(McpCmd {
+            sub: None,
+            port: None,
+            mcp,
+            ..
+        }) => Some((mcp.notify, false)),
+        _ => None,
+    }
+}
+
 /// Returns the process exit code.
 fn dispatch(cli: Cli) -> Result<u8> {
+    if let Some((notify, catalog)) = relayed(&cli)
+        && ssoxy_core::reload::wanted()
+    {
+        record::running();
+        ssoxy_core::notify::init(notify);
+        let files = ssoxy_core::reload::Files::new(catalog)?;
+        return ssoxy_core::reload::supervise(files, |msg| {
+            ssoxy_core::notify::desktop("did not reload", msg)
+        });
+    }
     match cli.command {
         Command::Run(RunCmd { run, method }) => {
             allowed(&run.target, &run.seed_cookie)?;

@@ -98,6 +98,13 @@ pub struct Config {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
+    /// Whether a running `ssoxy web mcp` or `ssoxy mcp` takes up a change to this file, or a new
+    /// ssoxy on disk, without its MCP host restarting it (ADR 0084). Default: `true`. `false`
+    /// leaves them as they started until the host restarts them. Read when the server starts, so
+    /// `true` only takes effect at the next start; `false` stops the swaps at once. `SSOXY_RELOAD=0`
+    /// turns it off for one host's entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload: Option<bool>,
     /// The hosts whose pages may use your session: the one answer to "may this site use my
     /// session", read by `run`, `mcp`, `request`, `cookies` and `web` for every method. A host is
     /// written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its
@@ -825,6 +832,11 @@ impl Config {
         Ok(config)
     }
 
+    /// Whether a running server takes up a change at once: `reload`, on by default.
+    pub fn reload_on(&self) -> bool {
+        self.reload.unwrap_or(true)
+    }
+
     /// Whether the local log is on: `log.enabled`, on by default.
     pub fn log_enabled(&self) -> bool {
         self.log.as_ref().and_then(|l| l.enabled).unwrap_or(true)
@@ -1203,7 +1215,8 @@ pub fn argv(own: &str, cli: fn() -> clap::Command) -> Vec<OsString> {
             (None, None) => Config::default(),
         };
         let expanded = expand(own, &cli(), args, &config);
-        if expanded.as_ref().map_or(true, |args| !quiet(args)) {
+        // The relay of ADR 0084 started this process with what it had already said.
+        if expanded.as_ref().map_or(true, |args| !quiet(args)) && !crate::reload::said_warnings() {
             config.warn();
         }
         expanded

@@ -43,6 +43,8 @@ pub struct Server<B: Acts + 'static> {
     acting: Arc<Acting>,
     /// The calls that turned into tasks: see [`tasks`].
     tasks: rmcp::task_manager::TaskManager,
+    /// How many tool calls are running, for [`Server::idle`].
+    calls: Arc<std::sync::atomic::AtomicUsize>,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
@@ -52,6 +54,7 @@ impl<B: Acts + 'static> Clone for Server<B> {
             web: self.web.clone(),
             acting: self.acting.clone(),
             tasks: self.tasks.clone(),
+            calls: self.calls.clone(),
             tool_router: self.tool_router.clone(),
         }
     }
@@ -639,8 +642,17 @@ impl<B: Acts + 'static> Server<B> {
             acting: Arc::new(acting),
             web: Arc::new(web),
             tasks: Default::default(),
+            calls: Default::default(),
             tool_router,
         }
+    }
+
+    /// Whether a replacement would lose nothing this server holds: no call is running, no task is
+    /// working, and no plan waits for the user's answer (ADR 0084).
+    fn idle(&self) -> bool {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && self.tasks.running_task_count() == 0
+            && self.acting.plans.is_empty()
     }
 
     #[tool(
@@ -968,6 +980,22 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load \
     the skill `skill://ssoxy-connect/SKILL.md`.";
 
+/// A call that is running, for as long as it lives.
+struct Running(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Running {
+    fn start(calls: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Running(calls.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl<B: Acts + 'static> Server<B> {
     /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
     /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
@@ -980,6 +1008,7 @@ impl<B: Acts + 'static> Server<B> {
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         let at = jiff::Timestamp::now();
         let began = std::time::Instant::now();
+        let _running = Running::start(&self.calls);
         let tool = request.name.to_string();
         let arg = |key: &str| {
             let value = request.arguments.as_ref()?.get(key)?;
@@ -1061,6 +1090,8 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
             .enable_tasks()
             .enable_resources()
             .enable_skills()
+            // The relay of ADR 0084 says so when a swap changed the tools.
+            .enable_tool_list_changed()
             .build();
         let server = rmcp::model::Implementation::new("ssoxy", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
@@ -1081,6 +1112,22 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
             return self.tasked(request, context).await;
         }
         self.routed(request, context).await
+    }
+
+    /// The relay's question whether this server can be replaced now (ADR 0084).
+    async fn on_custom_request(
+        &self,
+        request: rmcp::model::CustomRequest,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CustomResult, ErrorData> {
+        if request.method != ssoxy_core::reload::HANDOVER {
+            let code = rmcp::model::ErrorCode::METHOD_NOT_FOUND;
+            return Err(ErrorData::new(code, request.method, None));
+        }
+        let idle = self.idle();
+        Ok(rmcp::model::CustomResult::new(ssoxy_core::reload::answer(
+            idle,
+        )))
     }
 
     async fn get_task(

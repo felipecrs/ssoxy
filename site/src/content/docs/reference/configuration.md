@@ -85,6 +85,13 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   `"web": {"settings": {"google-home": {"key": "AIza…"}}}`. ssoxy reads it at each call, and the
   dashboard never shows it.
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
+- `reload` is `true` by default: a running `ssoxy web mcp` or `ssoxy mcp <site>` takes up a changed
+  config file, or a new ssoxy on disk, by itself, as
+  [Replacing ssoxy or its config while a server runs](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)
+  says. `false` leaves a server as it started until its host restarts it, and stops the swaps of a
+  running server at once. A server that started with `false` has nothing to switch back on: restart
+  it after you set `true`. `SSOXY_RELOAD=0` does the same from the environment, for the servers
+  that start with it.
 - `hook` sets what the [agent plugin's hook](/guides/agent-plugin/) stops: `"fetch": false` leaves the
   host's own page fetch alone, and `"search": true` sends its web search to ssoxy too.
 - `log` sets what ssoxy keeps in [its local log](/reference/log/#settings): `"enabled": false` stops
@@ -139,8 +146,11 @@ own browser, so a site works the same everywhere or fails the same way:
   entry, built-in or yours, names it. Until you allow it, its pages load without your session. An
   [action](/web/actions/)'s `origins` are the same kind of claim: its list reads your session only
   for a host in `allow`, and the run you confirm copies it for its own sites, for that run.
-- `allow` is read when a command starts: a running `run` or `mcp` keeps the session it began with
-  until it restarts.
+- `allow` is read when a command starts. A running `run` or `mcp --port` keeps the session it began
+  with until it restarts. A running `ssoxy web mcp` or `ssoxy mcp <site>` that your host started on
+  stdio swaps itself for a new one within seconds of the change
+  ([reload](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)); a host
+  that did not start it on stdio, or `"reload": false`, leaves it as it began.
 
 ## Precedence
 
@@ -213,6 +223,7 @@ write before it does, pass it `--dry-run`: `setup`, `uninstall` and `shim sync` 
 | `SSOXY_ASK` | `--ask`: `never` (or `off`, `false`, `0`) turns [dialogs](/reference/dialogs-and-notifications/#dialogs) off. |
 | `SSOXY_NOTIFY` | `--notify`: `never` (or `off`, `false`, `0`) turns [notifications](/reference/dialogs-and-notifications/#notifications) off. |
 | `SSOXY_QUIET` | `0` makes a shim say when it reads your session and how many cookies it sends. |
+| `SSOXY_RELOAD` | `0` (or `off`, `false`, `no`) keeps `ssoxy web mcp` and `ssoxy mcp <site>` from [reloading](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) when the config or ssoxy changes. |
 | `SSOXY_BROWSER_PATH` | The browser's executable, for a browser installed where ssoxy doesn't look. |
 | `SSOXY_SHIM_BYPASS` | `1` runs a shimmed tool without ssoxy. |
 | `SSOXY_WEB_DUMP` | A folder where `ssoxy web` writes each refused page, for debugging ([When a site says no](/web/errors/)). |

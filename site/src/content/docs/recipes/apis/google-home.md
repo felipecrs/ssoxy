@@ -25,8 +25,8 @@ control tool: no call that changes a device is known, and write tools are not su
 
 ## Turn it on
 
-1. `ssoxy allow add googlehomefoyer-pa.clients6.google.com`, then restart your MCP host's `ssoxy web
-   mcp`. Name the host: a wildcard such as `*.google.com` covers it, but serves these tools only once
+1. `ssoxy allow add googlehomefoyer-pa.clients6.google.com`. A running `ssoxy web mcp` takes the new
+   list within seconds ([reload](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)). Name the host: a wildcard such as `*.google.com` covers it, but serves these tools only once
    the key of step 3 is set too. With the `extension` method, also open `https://home.google.com` in the browser, click the
    ssoxy icon and allow the host **and `*.google.com`** (the popup's "Allow \*.google.com instead"):
    Google keeps its login cookies on `google.com`, and the extension reads only the cookies of a

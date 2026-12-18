@@ -486,6 +486,14 @@ impl Command {
         url.ok()?.host_str().map(str::to_owned)
     }
 
+    /// How the command was told to notify: for the relay that stands in front of `web mcp`.
+    pub fn notify(&self) -> Notify {
+        match self {
+            Command::Mcp(b) => b.notify,
+            _ => Notify::Auto,
+        }
+    }
+
     /// Whether the command prints `--json`'s envelope.
     pub fn json(&self) -> Json {
         match self {
@@ -1721,7 +1729,10 @@ fn web(b: &BrowserArgs, pictures: bool) -> Result<(Web<Browser>, Vec<Arc<Browser
     // `CI` turn those off). Else the call stops with `needs_user` at once, as the ADR says.
     let attended = ssoxy_core::ask::attended();
     let config = Config::load(&paths.config)?;
-    config.warn();
+    // The relay of ADR 0084 said what the file's unknown keys are, for the worker it started with.
+    if !ssoxy_core::reload::said_warnings() {
+        config.warn();
+    }
     crate::browser::check_allow(&config.allow)?;
     // The method says who loads every page, and never the other (ADR 0025): the user's own browser
     // under `extension`, else one of ssoxy's own, which `render` names, and which it makes

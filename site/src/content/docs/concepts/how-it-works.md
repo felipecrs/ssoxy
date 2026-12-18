@@ -174,6 +174,71 @@ given `{ca}` or `HTTPS_PROXY={proxy}`: it uses the site's own URLs through the t
 bytes, such as a language server's. See
 [ADR 0016](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0016-show-the-sites-own-urls.md).
 
+## Replacing ssoxy or its config while a server runs
+
+An MCP host starts `ssoxy web mcp` or `ssoxy mcp <site>` once and keeps it for days. Each reads the
+config file when it starts and runs the program file it started from, so a change to either used to
+wait for you to restart the server by hand. Now a running server takes both up by itself, with the
+host's session unbroken.
+
+```mermaid
+flowchart LR
+    Host["MCP host"] <-->|"stdio, for as long as the host runs"| Relay["ssoxy relay<br/>no state of its own"]
+    Relay <-->|"stdio"| Old["ssoxy server<br/>old config, old program"]
+    Relay -.->|"a change: start, replay initialize"| New["ssoxy server<br/>new config, new program"]
+```
+
+The process the host starts is a relay. It owns the host's stdin and stdout, and it runs the server
+as its child. Every two seconds it looks at the config file and at the program file a restart would
+run. When one changed, it starts a second server beside the first, tells it the host's `initialize`
+again, and waits for it to answer. Only then does it ask the first server to step down, and it
+sends the host's next message to the second. The host sees one server throughout: it never sends
+`initialize` twice, and a message it sends while the swap happens waits and goes to the second
+server once.
+
+What a swap waits for:
+
+- The first server has nothing in flight. For `web mcp` that is no call running, no
+  call held open for you to sign in or confirm, and no [action](/web/actions/) plan waiting for
+  your answer. For `mcp` it is
+  no request open and no sign-in being asked. A busy server is asked again every two seconds, so
+  the swap comes when the call ends.
+- The change stays the same for one look. Saving a file twice in a row makes one swap.
+
+What counts as a change:
+
+| Changed | Counts |
+|---------|--------|
+| The config file | A value a server reads when it starts. A comment, the layout and `web.settings` do not count: `web.settings` is read at every call anyway |
+| Files in `catalog/` next to the config file | For `web mcp`, which reads your own [sites](/web/sites/) at its start |
+| ssoxy | The file a restart would run: the version mise's `global` link points to, else the file itself (an install over it, or Homebrew's link), else the same name on the `PATH` |
+
+A config file that no longer parses does not take the server down. The running server keeps what it
+had, ssoxy says why on stderr, which your host usually keeps in its log, and shows a notification
+unless `--notify never` or `SSOXY_NOTIFY=never` is set. It tries again when the file changes.
+A new ssoxy that does not start, or does not answer `initialize` in 30 seconds, is handled the same
+way. The relay does not put the warning inside the next tool answer, so a host that shows neither
+stderr nor notifications shows nothing.
+
+Where it does not apply:
+
+- `ssoxy mcp --port` and `ssoxy run`, including `run --mcp` and shims, run another program's
+  server or an HTTP port. They read the config when they start and keep it until restarted.
+- The relay itself stays the program the host started. It does nothing but pass lines, so a
+  restart of the host is what updates it.
+- A host that never sends `notifications/initialized` is left alone: the server cannot be replaced
+  in the middle of a handshake.
+- What a host set after `initialize`, such as a log level or a subscription, is not sent to the new
+  server. `mcp` starts a new session with the remote server, and ends the old one.
+- When the new server announces that its tools can change, the relay sends the host
+  `notifications/tools/list_changed`, so a host that listens reads the list again.
+
+`"reload": false` in the [config file](/reference/configuration/) or `SSOXY_RELOAD=0` turns the
+relay off, and the server runs as before. The relay runs only when your host starts ssoxy over
+pipes: from a terminal there is nothing to keep, and no relay starts.
+[ADR 0084](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0084-reload-a-running-mcp-server.md)
+has the design and its evidence.
+
 ## Behind a corporate proxy
 
 ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.

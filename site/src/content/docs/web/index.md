@@ -85,6 +85,10 @@ Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add `"--render", "b
 `--browser` says where the session is, as in `"--browser", "chrome"`
 ([Which browser loads the pages](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)).
 
+A running server takes up a change to the config file, or an upgrade of ssoxy, within seconds and
+keeps the host's session, so you don't restart it by hand: see
+[Replacing ssoxy or its config while a server runs](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs).
+
 The server tells the host which tool to use when in its `instructions`, and again in each tool's
 description, for hosts and proxies that don't pass the instructions on (mcpproxy's
 `retrieve_tools` mode). It lists its tools in a fixed order, by name, so a host's prompt cache

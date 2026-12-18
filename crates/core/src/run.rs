@@ -775,7 +775,7 @@ fn with_loopback(list: &str) -> String {
     out
 }
 
-fn exit_code(status: std::process::ExitStatus) -> u8 {
+pub(crate) fn exit_code(status: std::process::ExitStatus) -> u8 {
     if let Some(code) = status.code() {
         // Only Windows codes can be wider; truncating them would make 256 a success.
         return u8::try_from(code).unwrap_or_else(|_| {
@@ -803,7 +803,7 @@ type Signal = ();
 /// wait for its first poll) and kept until ssoxy exits. Without one, a console's Ctrl-C would run
 /// Windows' default handler, which ends ssoxy and, through the job, the command mid-cleanup; and
 /// a SIGTERM would be lost to tokio's handler, which stays installed.
-struct Shutdown {
+pub(crate) struct Shutdown {
     #[cfg(unix)]
     int: tokio::signal::unix::Signal,
     #[cfg(unix)]
@@ -813,7 +813,7 @@ struct Shutdown {
 }
 
 impl Shutdown {
-    fn listen() -> Result<Self> {
+    pub(crate) fn listen() -> Result<Self> {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{SignalKind, signal};
@@ -830,7 +830,7 @@ impl Shutdown {
     }
 
     /// The next signal.
-    async fn recv(&mut self) -> Signal {
+    pub(crate) async fn recv(&mut self) -> Signal {
         #[cfg(unix)]
         {
             tokio::select! {
