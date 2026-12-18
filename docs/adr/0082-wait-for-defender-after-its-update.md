@@ -48,17 +48,26 @@ The step waits for Defender to answer, and still fails when it never does.
 - `Wait-Defender` tries up to 12 times, 10 s apart. A try starts the `WinDefend` service if it is not
   running, reads `Get-MpComputerStatus`, and succeeds when `AMRunningMode` is `Normal` and there is a
   signature version, which all 144 passing jobs had. An error or any other state is a warning and a
-  new try. After the 12th the step throws, so a scan that did not run is never a clean verdict.
-- The wait follows an `Update-MpSignature` that failed, and the update then runs once more, since the
-  first did not finish. It also replaces the step's second status, so a healthy job makes the same calls as
-  before, plus one `Get-Service`, and waits 0 s.
+  new try. After the 12th the step throws, so a scan that did not run is never a clean verdict. The
+  `Start-Service` is a guess: no log shows the service stopped, and Defender may refuse it (an error
+  is a warning and the try goes on).
+- The wait follows an `Update-MpSignature` that failed, and the update then runs once more: the
+  restart cut the first one off, or it ended with errors. The second case is not rare. In 6 of the
+  144 passing jobs (4%) the first update failed in about 0.2 s with "completed with errors" while
+  Defender was healthy. They now take this path: no wait, and a second update, which took 0.5 to 58 s
+  (median 1.4 s) in the passing jobs where it ran. In any other job the wait replaces the step's
+  second status, so it makes the same calls as before, plus one `Get-Service`, and waits 0 s.
 - The scan, the EICAR check and the exclusions stay as they were.
 
-The numbers: in the runner-images report Defender's service was up 26 s after the VM booted, boot
-included, and a restart is no slower, so 2 minutes is more than 4 times that. 10 s is long enough for a service to move
-between tries and short enough to leave little slack. The wait, and the update after it (up to 1 min),
-ride on a job that took 18.6 min at the median, 21.5 at the 90th percentile and 27.7 at most, of 30. The
-tail can still time out on this path, as it could before.
+The numbers: 2 minutes is a guess. In the runner-images report Defender's service was up 26 s after
+the VM booted, boot included. That is how long a start took, not a restart, and 2 minutes is a little
+over 4 times it. The wait writes a warning for each try, and the log timestamps every line, so the
+first warning to the last measures the restart: read it from the first jobs that take this path and
+change the number. 10 s is long enough for a service to move between tries and short enough to leave
+little slack. No sleep follows the 12th try, so the sleeps add up to 110 s, and the tries a few
+seconds more. The wait, and the update after it (up to 1 min), ride on a job that took 18.6 min at
+the median, 21.5 at the 90th percentile and 27.7 at most, of 30. The tail can still time out on this
+path, as it could before.
 
 ## Not done
 
@@ -73,6 +82,10 @@ tail can still time out on this path, as it could before.
 
 - A job that starts on the old platform now costs the wait and the second update: the 15 above would
   have taken up to 3 minutes more, if the service comes back within 2.
-- If it takes longer, the step fails with "Defender did not answer within 2 minutes of its update",
+- If it takes longer, the step fails with "Defender did not answer in 12 tries over about 2 minutes",
   not with a cmdlet error, and the number is the one thing to change.
-- The step has a TODO to go once runners come with the platform already installed (#15542).
+- The step has a TODO to go once runners start with the newer platform. [#15542](https://github.com/actions/runner-images/issues/15542)
+  is related, not the same: it is about the I/O and CPU of Defender's updates. Its maintainers say
+  Defender updates itself on a live runner, a platform update included
+  ([comment](https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162)), and
+  they do not name this failure.
