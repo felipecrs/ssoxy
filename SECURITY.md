@@ -384,7 +384,7 @@ other methods:
 - `ssoxy setup --browser <browser>` has the browser add the extension from the Chrome Web Store or
   Edge Add-ons with an external extension entry that names the extension's ID and the store's
   update URL: on Windows an `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and
-  Chromium read too (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
+  Chromium read too (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge; Brave Origin should read Chrome's, by the same code, which was not run), and on macOS and Linux an `<ID>.json`
   file in the `External Extensions` folder of the browser's user data folder
   ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
   extension in its profile. With `--unpacked`, `setup` writes the extension's
@@ -405,8 +405,8 @@ other methods:
   the manifest goes to `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts` with an
   `HKLM\SOFTWARE\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy` key on Windows, to
   `/Library/Google/Chrome`, `/Library/Microsoft/Edge` or `/Library/Application Support/Chromium`
-  on macOS, and to `/etc/opt/chrome`, `/etc/opt/edge` or `/etc/chromium` on Linux, the last two
-  shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `setup`
+  on macOS, and to `/etc/opt/chrome`, `/etc/opt/edge` or `/etc/chromium` on Linux, where Brave and Brave Origin
+  read Chrome's folder. On macOS and Linux the manifest is 0644 and the folders `setup`
   creates are 0755. Every user's browser then starts the program the manifest names, so that
   program has to be somewhere only administrators can change; `setup --system` warns when it
   isn't ([company machines](https://ssoxy.felipecrs.com/guides/company-machines/#a-machine-wide-native-messaging-host)).
@@ -452,7 +452,7 @@ other methods:
   Chrome checks a Chrome Web Store extension's files against hashes the store signed and turns
   the extension off when they differ
   ([source](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/chrome_content_verifier_delegate.cc)).
-  Builds without Google's branding, such as Brave and Chromium, leave that check off unless a
+  Builds without Google's branding, such as Brave, Brave Origin and Chromium, leave that check off unless a
   field trial turns it on, and Edge records its own store's extensions as not from the Chrome Web
   Store, so the check doesn't cover them (Edge's own checks, if any, are untested). The host
   accepts the unpacked ID in every case, so a same-user process that gets an unpacked copy loaded

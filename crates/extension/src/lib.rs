@@ -42,9 +42,9 @@ use url::Url;
 pub const HOST_NAME: &str = "io.github.felipecrs.ssoxy";
 /// The ID of the extension loaded unpacked, derived from the `key` in `extension/manifest.json`.
 pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
-/// The extension's ID in the Chrome Web Store, which Chrome, Brave and Chromium add it from. The
-/// host accepts it before the listing is public, so the store's reviewers can test the extension
-/// against a release.
+/// The extension's ID in the Chrome Web Store, which Chrome, Brave, Brave Origin and Chromium add it
+/// from. The host accepts it before the listing is public, so the store's reviewers can test the
+/// extension against a release.
 pub const CHROME_WEB_STORE_ID: &str = "bmebbacmkblggiimciojidobpipgoedi";
 /// The extension's ID in Edge Add-ons (its CRX ID), which Edge adds it from.
 pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
@@ -1224,7 +1224,7 @@ fn sandboxed(run: &std::path::Path, browser: Option<HostBrowser>) -> Vec<std::pa
         .filter_map(|b| Some(run.join(format!("snap.{}", b.snap()?))));
     let flatpaks = browsers
         .iter()
-        .map(|b| run.join(".flatpak").join(b.flatpak().0).join("xdg-run"));
+        .filter_map(|b| Some(run.join(".flatpak").join(b.flatpak()?.0).join("xdg-run")));
     snaps
         .chain(flatpaks)
         .map(|d| d.join("ssoxy-extension").join(socket(browser)))
@@ -1755,6 +1755,8 @@ mod tests {
             sandboxed(run, Some(HostBrowser::Chrome)),
             [sock(".flatpak/com.google.Chrome/xdg-run", "chrome.sock")]
         );
+        // Brave Origin has no snap or Flatpak (Snap Store and Flathub, 2026-12-17).
+        assert!(sandboxed(run, Some(HostBrowser::BraveOrigin)).is_empty());
     }
 
     #[cfg(unix)]

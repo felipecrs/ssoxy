@@ -25,7 +25,15 @@ async fn the_extension_names_each_browser_it_runs_in() {
     for name in list.split(',') {
         let said = says(name).await;
         eprintln!("{name}: the extension says {said}");
-        if said != name {
+        // Brave Origin has Brave's brands and `navigator.brave`, so its extension says "brave", as
+        // Brave's does: the host tells the two apart by the browser that started it
+        // (docs/adr/0083-brave-origin.md). The browser it names is not in the e2e-store workflow.
+        let expected = if name == "brave-origin" {
+            "brave"
+        } else {
+            name
+        };
+        if said != expected {
             failed.push(format!("{name}: the extension says {said}"));
         }
     }
@@ -38,6 +46,7 @@ async fn says(name: &str) -> Value {
         "chrome" => BrowserKind::Chrome,
         "edge" => BrowserKind::Edge,
         "brave" => BrowserKind::Brave,
+        "brave-origin" => BrowserKind::BraveOrigin,
         "chromium" => BrowserKind::Chromium,
         _ => panic!("unknown browser {name} in SSOXY_STORE_E2E"),
     };

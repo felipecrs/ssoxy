@@ -118,7 +118,7 @@ Options:
       --browser <BROWSER>
           The browser to read (`cookies`), ask through its ssoxy extension (`extension`), or drive (`capture`). The `extension` method needs it only when the extension is connected in more than one browser
           
-          [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another profile could not be read (its database locked or denied, or its rows won't decrypt), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
@@ -202,7 +202,7 @@ Options:
       --browser <BROWSER>
           The browser to read (`cookies`), ask through its ssoxy extension (`extension`), or drive (`capture`). The `extension` method needs it only when the extension is connected in more than one browser
           
-          [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another profile could not be read (its database locked or denied, or its rows won't decrypt), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
@@ -285,7 +285,7 @@ Options:
       --browser <BROWSER>
           The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser.
           
-          [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another profile could not be read (its database locked or denied, or its rows won't decrypt), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
@@ -363,7 +363,7 @@ Options:
       --browser <BROWSER>
           The browser to read (`cookies`), or ask through its ssoxy extension (`extension`). The `extension` method needs it only when the extension is connected in more than one browser.
           
-          [possible values: chrome, edge, brave, chromium, vivaldi, firefox]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi, firefox]
 
       --profile <PROFILE>
           `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the site, and stops if another profile could not be read (its database locked or denied, or its rows won't decrypt), since the session may be in that one. Firefox is the exception when its profiles.ini names the profile of exactly one installation (a removed one counts): then it reads that profile
@@ -422,12 +422,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -486,12 +486,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -561,12 +561,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -626,12 +626,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -709,12 +709,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -797,12 +797,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -890,12 +890,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -981,12 +981,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1043,12 +1043,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1102,12 +1102,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1169,12 +1169,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1296,12 +1296,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1367,12 +1367,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1450,12 +1450,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1505,12 +1505,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1573,12 +1573,12 @@ Options:
       --browser <BROWSER>
           The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --render <RENDER>
           The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
           
-          [possible values: chrome, edge, brave, chromium, vivaldi]
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --notify <NOTIFY>
           The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
@@ -1685,7 +1685,7 @@ Options:
       --browser <BROWSER>
           Register the native messaging host for this browser and add the extension to it. Without it, `setup` only checks, and changes nothing
           
-          [possible values: chrome, edge, brave, chromium]
+          [possible values: chrome, edge, brave, brave-origin, chromium]
 
       --system
           Register the host for every user of this machine, where the browser looks for hosts an administrator installed, instead of for you. Needs administrator rights (root on macOS and Linux). For a browser whose NativeMessagingUserLevelHosts policy is off. Run it on an ssoxy that only administrators can change, such as one in Program Files
@@ -1714,7 +1714,7 @@ Options:
       --browser <BROWSER>
           The browser whose native messaging host registration to remove
           
-          [possible values: chrome, edge, brave, chromium]
+          [possible values: chrome, edge, brave, brave-origin, chromium]
 
       --system
           Remove the registration made for every user of this machine (`setup --system`), instead of yours. Needs administrator rights

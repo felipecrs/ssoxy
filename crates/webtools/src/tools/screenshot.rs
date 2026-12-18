@@ -92,7 +92,7 @@ impl<B: Browse> Web<B> {
                     "Ask the user (see `user`), or read the page as text with `fetch`.",
                 )
                 .user(
-                    "Install a Chromium-based browser (Chrome, Edge, Brave, Chromium or Vivaldi), \
+                    "Install a Chromium-based browser (Chrome, Edge, Brave, Brave Origin, Chromium or Vivaldi), \
                      or pass --render with the one you have and SSOXY_BROWSER_PATH with where it is.",
                 )
                 .into()),

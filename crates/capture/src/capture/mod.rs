@@ -172,10 +172,12 @@ pub fn browser_exe_name(kind: BrowserKind) -> &'static str {
     exe.rsplit('\\').next().unwrap_or(exe)
 }
 
-/// Whether the process image at `path` is `kind`'s browser.
+/// Whether the process image at `path` is `kind`'s browser. Brave Origin's executable is named as
+/// Brave's, so for those two the folder it is installed in decides too (docs/adr/0083).
 pub fn is_browser_process(kind: BrowserKind, path: &str) -> bool {
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     file.eq_ignore_ascii_case(browser_exe_name(kind))
+        && ssoxy_core::browser::is_brave_origin(path) == (kind == BrowserKind::BraveOrigin)
 }
 
 /// The DevTools context-menu item that copies one request as a bash cURL command. DevTools names it
@@ -273,6 +275,13 @@ mod tests {
             BrowserKind::Edge,
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
         ));
+        // Brave and Brave Origin both run brave.exe: keys must not go to the other one's window.
+        let brave = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe";
+        let origin = r"C:\Program Files\BraveSoftware\Brave-Origin\Application\brave.exe";
+        assert!(is_browser_process(BrowserKind::Brave, brave));
+        assert!(is_browser_process(BrowserKind::BraveOrigin, origin));
+        assert!(!is_browser_process(BrowserKind::Brave, origin));
+        assert!(!is_browser_process(BrowserKind::BraveOrigin, brave));
     }
 
     #[test]

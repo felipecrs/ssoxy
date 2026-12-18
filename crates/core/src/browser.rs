@@ -120,6 +120,7 @@ pub fn windows_exe(browser: impl Into<Browser>) -> &'static str {
         BrowserKind::Chrome => r"Google\Chrome\Application\chrome.exe",
         BrowserKind::Edge => r"Microsoft\Edge\Application\msedge.exe",
         BrowserKind::Brave => r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        BrowserKind::BraveOrigin => r"BraveSoftware\Brave-Origin\Application\brave.exe",
         BrowserKind::Chromium => r"Chromium\Application\chrome.exe",
         BrowserKind::Vivaldi => r"Vivaldi\Application\vivaldi.exe",
     }
@@ -134,6 +135,7 @@ pub fn mac_app(browser: impl Into<Browser>) -> &'static str {
         BrowserKind::Chrome => "Google Chrome",
         BrowserKind::Edge => "Microsoft Edge",
         BrowserKind::Brave => "Brave Browser",
+        BrowserKind::BraveOrigin => "Brave Origin",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",
     }
@@ -149,6 +151,7 @@ pub fn linux_launchers(browser: impl Into<Browser>) -> &'static [&'static str] {
         BrowserKind::Chrome => &["google-chrome", "google-chrome-stable"],
         BrowserKind::Edge => &["microsoft-edge", "microsoft-edge-stable"],
         BrowserKind::Brave => &["brave-browser", "brave-browser-stable", "brave"],
+        BrowserKind::BraveOrigin => &["brave-origin", "brave-origin-stable"],
         BrowserKind::Chromium => &["chromium", "chromium-browser"],
         BrowserKind::Vivaldi => &["vivaldi", "vivaldi-stable"],
     }
@@ -168,6 +171,7 @@ fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
             Chrome => r"Google\Chrome\User Data",
             Edge => r"Microsoft\Edge\User Data",
             Brave => r"BraveSoftware\Brave-Browser\User Data",
+            BraveOrigin => r"BraveSoftware\Brave-Origin\User Data",
             Chromium => r"Chromium\User Data",
             Vivaldi => r"Vivaldi\User Data",
         };
@@ -177,6 +181,7 @@ fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
             Chrome => "Google/Chrome",
             Edge => "Microsoft Edge",
             Brave => "BraveSoftware/Brave-Browser",
+            BraveOrigin => "BraveSoftware/Brave-Origin",
             Chromium => "Chromium",
             Vivaldi => "Vivaldi",
         };
@@ -186,6 +191,7 @@ fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
             Chrome => "google-chrome",
             Edge => "microsoft-edge",
             Brave => "BraveSoftware/Brave-Browser",
+            BraveOrigin => "BraveSoftware/Brave-Origin",
             Chromium => "chromium",
             Vivaldi => "vivaldi",
         };
@@ -194,11 +200,33 @@ fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
     Some(base?.join(rel))
 }
 
+/// Whether the browser executable at `path` is the standalone Brave Origin's. Its `brave.exe` and
+/// `brave` are named as Brave's are, so only where it is installed tells them apart, in the layout
+/// of each OS and no other (docs/adr/0083), with `-Beta` and the other channels after the name:
+/// - Windows: `...\Brave-Origin\Application\brave.exe`, the folder two above the executable.
+/// - Linux: `/opt/brave.com/brave-origin/brave` and the AUR's `/opt/brave-origin-bin/brave`, the
+///   executable's own folder.
+/// - macOS: a `Brave Origin.app` bundle anywhere in the path.
+///
+/// The rule is applied to any path string whatever the OS: no real install has the shape of another
+/// OS's, so it does no harm.
+pub fn is_brave_origin(path: &str) -> bool {
+    let named = |dir: &str, name: &str| dir.to_ascii_lowercase().starts_with(name);
+    let mut up = path.rsplit(['/', '\\']).skip(1);
+    let (parent, grandparent) = (up.next().unwrap_or(""), up.next().unwrap_or(""));
+    let windows = parent.eq_ignore_ascii_case("Application") && named(grandparent, "brave-origin");
+    let linux = named(parent, "brave-origin");
+    let mac = path
+        .rsplit(['/', '\\'])
+        .any(|dir| named(dir, "brave origin") && dir.to_ascii_lowercase().ends_with(".app"));
+    windows || linux || mac
+}
+
 /// The scheme of the browser's internal pages, as in `edge://inspect`.
 pub fn scheme(browser: BrowserKind) -> &'static str {
     match browser {
         BrowserKind::Edge => "edge",
-        BrowserKind::Brave => "brave",
+        BrowserKind::Brave | BrowserKind::BraveOrigin => "brave",
         BrowserKind::Vivaldi => "vivaldi",
         BrowserKind::Chrome | BrowserKind::Chromium => "chrome",
     }
@@ -617,6 +645,44 @@ mod shell {
             line.push(quote);
         }
         line
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::is_brave_origin;
+
+    #[test]
+    fn brave_origin_is_told_from_brave_by_where_it_is_installed() {
+        for origin in [
+            r"C:\Program Files\BraveSoftware\Brave-Origin\Application\brave.exe",
+            r"C:\Users\me\AppData\Local\BraveSoftware\Brave-Origin-Beta\Application\brave.exe",
+            "/opt/brave.com/brave-origin/brave",
+            "/opt/brave.com/brave-origin-nightly/brave",
+            "/opt/brave-origin-bin/brave",
+            "/Applications/Brave Origin.app/Contents/MacOS/Brave Origin",
+            "/Users/me/Applications/brave origin nightly.app/Contents/MacOS/Brave Origin Nightly",
+            "/Applications/Brave Origin Beta.app/Contents/MacOS/Brave Origin Beta",
+        ] {
+            assert!(is_brave_origin(origin), "{origin}");
+        }
+        for brave in [
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Users\me\AppData\Local\BraveSoftware\Brave-Browser-Beta\Application\brave.exe",
+            "/opt/brave.com/brave/brave",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            // A folder above the install is the user's own business, wherever it is.
+            r"C:\brave-origin-notes\tools\Brave\Application\x\brave.exe",
+            r"D:\brave-origin-old\Brave-Browser\Application\brave.exe",
+            "/home/me/brave-origin/tools/brave/brave",
+            "/home/me/brave-origin/brave-browser/brave",
+            "/Users/me/brave-origin/Brave Browser.app/Contents/MacOS/Brave Browser",
+            r"C:\Brave-Origin\Other\brave.exe",
+            "brave.exe",
+            "",
+        ] {
+            assert!(!is_brave_origin(brave), "{brave}");
+        }
     }
 }
 

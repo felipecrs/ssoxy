@@ -175,11 +175,11 @@ pub struct Web {
     /// session copied in: `{"method": "cookies", "browser": "chrome", "render": "brave"}` reads
     /// Chrome's cookie store and loads the pages in Brave. Under `cookies` and `capture`, not set,
     /// it is the `browser` when that is Chromium-based, and else the first of Chrome, Edge,
-    /// Brave, Chromium and Vivaldi that is installed. Under `extension`, not set, your own browser
-    /// loads the pages and keeps the session; set, ssoxy asks the extension for the session of
-    /// each site you allowed there and loads the pages in this browser. Set it where a policy of
-    /// your organization stops ssoxy from starting the browser your session is in
-    /// (`chrome://policy`).
+    /// Brave, Brave Origin, Chromium and Vivaldi that is installed. Under `extension`, not set,
+    /// your own browser loads the pages and keeps the session; set, ssoxy asks the extension for
+    /// the session of each site you allowed there and loads the pages in this browser. Set it
+    /// where a policy of your organization stops ssoxy from starting the browser your session is
+    /// in (`chrome://policy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<Choice<BrowserKind>>,
     /// Whether a page whose content is in the first response is fetched with a plain HTTP request
@@ -2716,7 +2716,7 @@ mod tests {
         assert!(
             e.starts_with("config.jsonc: the site ff has \"browser\": \"firefox\" on line 4")
                 && e.ends_with(
-                    "`ssoxy run --method extension --browser` takes chrome, edge, brave, chromium"
+                    "`ssoxy run --method extension --browser` takes chrome, edge, brave, brave-origin, chromium"
                 ),
             "{e}"
         );
