@@ -132,7 +132,9 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
   `retry_after_s: 300`, and its `agent` hint lists the other engines (`bing`, `duckduckgo`) for the
   agent to name; ssoxy tries none by itself. The `user` line of that answer says "answer ... captcha
   or bot check in its tab of your own browser" (`failure.rs`), though ssoxy's headless browser has
-  no tab to answer it in. That wording is older than this change; it is known and left alone.
+  no tab to answer it in. That wording was older than this change and was left alone. It has been
+  fixed since: when ssoxy's own browser met the check, the line says it has no tab for the user, and
+  to switch to the extension method or use another source (`Web::refused`).
 - Allowing one of the three hosts no longer turns it from working to `extension_required`.
 - With `www.google.com` in `allow`, a Google Shopping address is no longer refused: a `fetch` of it
   reaches the quiet client, and a `screenshot` of it (under `extension` too) is taken in ssoxy's own

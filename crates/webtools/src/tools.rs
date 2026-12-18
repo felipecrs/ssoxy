@@ -1802,6 +1802,15 @@ impl<B: Browse> Web<B> {
             f.message = format!("{} {why}", f.message);
         }
         f.host = Some(host.to_owned());
+        // ssoxy's own browser has no tab of the user's to answer a bot check in.
+        if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
+            f.user = Some(format!(
+                "{} showed ssoxy's own browser a captcha or bot check, and it has no tab for you \
+                 to answer it in: switch to the extension method, so the page loads in your \
+                 browser, or use another source.",
+                e.site()
+            ));
+        }
         if walled == Walled::Seeded(true) {
             f.message += " The same happened also with the user's session from their browser.";
         }
@@ -8887,6 +8896,35 @@ pub(crate) mod tests {
         assert!(
             !text.contains("`user`") && !text.contains("Ask the user"),
             "{text}"
+        );
+    }
+
+    /// A bot check in ssoxy's own browser is not for the user to answer in a tab of theirs, as it is
+    /// under the extension.
+    #[tokio::test]
+    async fn a_bot_check_in_ssoxys_own_browser_has_no_tab_for_the_user() {
+        let check = || Refusal::Challenge {
+            site: "shop.test".into(),
+            url: "https://shop.test/sorry".into(),
+            by: "its path".into(),
+        };
+        let user = |via| async move {
+            let w = web_with(via, Fake::default());
+            let failed = w
+                .refused(check(), "shop.test", false, false, Walled::No, None, false)
+                .await;
+            Failure::of(&failed).user.unwrap()
+        };
+        let own = user(Via::Own).await;
+        assert!(
+            own.starts_with("shop.test showed ssoxy's own browser a captcha")
+                && own.contains("extension method")
+                && !own.contains("tab of your own browser"),
+            "{own}"
+        );
+        assert_eq!(
+            user(Via::User).await,
+            "answer shop.test's captcha or bot check in its tab of your own browser."
         );
     }
 
