@@ -882,6 +882,44 @@ mod tests {
         assert!(text.contains("web fetch for 3h, pid 7002"), "{text}");
     }
 
+    /// A `web mcp` that swapped itself for a new one (ADR 0084): the relay the host started and
+    /// each worker write their lines under the relay's pid and `at`. That is one process for the
+    /// dashboard, and a wait of the second worker, hours into the process's life, still shows.
+    #[test]
+    fn a_server_that_swapped_is_one_process_and_the_wait_of_its_second_worker_shows() {
+        let at = r#""at":"2026-12-10T08:30:00Z","command":"web mcp""#;
+        let log = format!(
+            "{}{}\n",
+            crate::data::tests::LOG,
+            [
+                // The relay's line, a wait of the first worker and the line that ends it, and a
+                // wait of the second worker, hours after the process began.
+                format!(r#"{{"event":"web",{at},"outcome":"running","pid":9001}}"#),
+                format!(
+                    r#"{{"event":"web",{at},"host":"early.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T08:40:00Z","pid":9001}}"#
+                ),
+                format!(r#"{{"event":"web",{at},"outcome":"running","pid":9001}}"#),
+                format!(
+                    r#"{{"event":"web",{at},"host":"late.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T11:59:00Z","pid":9001}}"#
+                ),
+            ]
+            .join("\n"),
+        );
+        let (_d, mut a) = app_with(CONFIG, &log);
+        a.env.started = |_| "2026-12-10T08:30:00Z".parse().ok();
+        a.reload();
+        let rows = a.snap.services.running.iter().filter(|p| p.pid == 9001);
+        assert_eq!(rows.count(), 1, "{:?}", a.snap.services.running);
+        let waits: Vec<_> = a
+            .snap
+            .services
+            .waiting
+            .iter()
+            .map(|p| (&p.host[..], p.pid))
+            .collect();
+        assert_eq!(waits, [("late.example", 9001)]);
+    }
+
     #[test]
     fn what_waits_for_the_person_shows_in_its_own_strip_while_it_waits_and_not_after() {
         let (dir, mut a) = app_with(CONFIG, &with_waits());

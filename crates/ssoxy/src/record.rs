@@ -35,8 +35,12 @@ const RUNNING_CHECK: std::time::Duration = std::time::Duration::from_secs(600);
 /// the command has lived [`RUNNING_AFTER`] and again when the log was set aside under it, so that
 /// a command that runs for weeks stays on the list. Call it where the command starts its work,
 /// after the gates that stop it at once. The thread dies with the process.
+///
+/// A worker of the relay (ADR 0084) writes none: the relay, which lives as long as the host's
+/// session, writes the one `running` line of the process the host started. The worker's waits
+/// carry the same `pid` and `at`, so that line is the one the dashboard keeps.
 pub fn running() {
-    if log::began_as().is_none() {
+    if log::began_as().is_none() || ssoxy_core::reload::is_worker() {
         return;
     }
     std::thread::spawn(move || {
@@ -72,7 +76,9 @@ fn host_of(url: &Url) -> Option<String> {
     url.host_str().map(str::to_owned)
 }
 
-/// Notes `cli` before it runs, unless it only reads ssoxy's own state.
+/// Notes `cli` before it runs, unless it only reads ssoxy's own state. A worker of the relay
+/// (ADR 0084) notes the command too, for its waits (ADR 0059), but ends no line: the relay, which
+/// the host started, writes that.
 pub fn begin(cli: &Cli) -> Option<Note> {
     let (command, host) = match &cli.command {
         Command::Run(c) => ("run".to_owned(), host_of(&c.run.target)),
@@ -106,8 +112,13 @@ pub fn begin(cli: &Cli) -> Option<Note> {
         // The dashboard reads ssoxy's own state; what it changes it writes as `tui` lines itself.
         Command::Schema(_) | Command::Log(_) | Command::Hook(_) | Command::Tui => return None,
     };
-    let at = Timestamp::now();
+    // A worker's lines are the relay's: the same `at`, so that the dashboard takes them for one
+    // process, and the relay's end line closes them all.
+    let at = ssoxy_core::reload::relay_at().unwrap_or_else(Timestamp::now);
     log::began(at, &command, host.clone());
+    if ssoxy_core::reload::is_worker() {
+        return None;
+    }
     Some(Note {
         at,
         began: Instant::now(),

@@ -636,6 +636,14 @@ pub fn stable_exe(exe: &Path) -> PathBuf {
     let Ok(real) = exe.canonicalize() else {
         return exe.to_owned();
     };
+    mise_links(exe, &["global", "latest"])
+        .find(|link| link.canonicalize().is_ok_and(|l| l == real))
+        .unwrap_or_else(|| exe.to_owned())
+}
+
+/// The links `names` in the `installs/<tool>/` directory of mise that holds `exe`'s version, with
+/// the rest of `exe`'s path after the version: where mise's selection of that tool is now.
+fn mise_links<'a>(exe: &'a Path, names: &'a [&str]) -> impl Iterator<Item = PathBuf> + 'a {
     exe.ancestors()
         .skip(1)
         .filter_map(|version| {
@@ -645,8 +653,29 @@ pub fn stable_exe(exe: &Path) -> PathBuf {
             }
             Some((tool, exe.strip_prefix(version).ok()?))
         })
-        .flat_map(|(tool, rest)| ["global", "latest"].map(|link| tool.join(link).join(rest)))
-        .find(|link| link.canonicalize().is_ok_and(|l| l == real))
+        .flat_map(|(tool, rest)| names.iter().map(move |link| tool.join(link).join(rest)))
+}
+
+/// The file a restart of the program running as `exe` would run now, which is not always `exe`
+/// (ADR 0084). Under mise a new version is a new folder, so the version `mise use -g` selects.
+/// Where `exe` is gone, because Linux names a replaced file `... (deleted)` and Homebrew removes
+/// the old version's folder, the program of that name first on `PATH`. Else `exe` itself, which an
+/// install in place (Cargo, an unpacked archive) has replaced.
+pub fn selected_exe(exe: &Path) -> PathBuf {
+    if let Some(link) = mise_links(exe, &["global"]).find(|link| link.is_file()) {
+        return link;
+    }
+    if exe.is_file() {
+        return exe.to_owned();
+    }
+    let name = exe.file_name().and_then(|n| n.to_str());
+    let name = name.map(|n| n.trim_end_matches(" (deleted)"));
+    let path = std::env::var_os("PATH");
+    name.zip(path)
+        .and_then(|(name, path)| {
+            let found = std::env::split_paths(&path).map(|dir| dir.join(name));
+            found.into_iter().find(|file| file.is_file())
+        })
         .unwrap_or_else(|| exe.to_owned())
 }
 
@@ -1368,4 +1397,59 @@ mod tests {
             "a link outside an installs directory"
         );
     }
+
+    #[test]
+    fn a_restart_runs_the_version_mise_selects_or_the_file_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("installs").join("ssoxy");
+        let (old, new) = (tool.join("1.2.3"), tool.join("1.3.0"));
+        for version in [&old, &new] {
+            std::fs::create_dir_all(version).unwrap();
+            std::fs::write(version.join("ssoxy"), "").unwrap();
+        }
+        let (old_exe, new_exe) = (old.join("ssoxy"), new.join("ssoxy"));
+        // No link: the file itself, which an install in place replaces.
+        assert_eq!(selected_exe(&old_exe), old_exe);
+        // `latest` is the newest installed, not what the user chose: only `global` counts.
+        dir_link(&new, &tool.join("latest"));
+        assert_eq!(selected_exe(&old_exe), old_exe);
+        dir_link(&old, &tool.join("global"));
+        assert_eq!(selected_exe(&old_exe), tool.join("global").join("ssoxy"));
+        // `mise use -g` of the new version moves the link: a restart runs it.
+        #[cfg(unix)]
+        std::fs::remove_file(tool.join("global")).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(tool.join("global")).unwrap();
+        dir_link(&new, &tool.join("global"));
+        assert_eq!(
+            selected_exe(&old_exe).canonicalize().unwrap(),
+            new_exe.canonicalize().unwrap()
+        );
+        // The file is gone, as Homebrew's and Linux's `(deleted)` leave it: what is on PATH.
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("tool"), "").unwrap();
+        let gone = root.path().join("gone").join("tool (deleted)");
+        let path = std::env::join_paths([&bin]).unwrap();
+        let found = temp_env_path(&path, || selected_exe(&gone));
+        assert_eq!(found, bin.join("tool"));
+    }
+
+    /// Runs `f` with `PATH` set to `path`, under the lock the tests that read it hold.
+    fn temp_env_path<T>(path: &std::ffi::OsStr, f: impl FnOnce() -> T) -> T {
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let before = std::env::var_os("PATH");
+        // SAFETY: the lock keeps the other tests that change the environment out.
+        unsafe { std::env::set_var("PATH", path) };
+        let got = f();
+        match before {
+            // SAFETY: as above.
+            Some(before) => unsafe { std::env::set_var("PATH", before) },
+            // SAFETY: as above.
+            None => unsafe { std::env::remove_var("PATH") },
+        }
+        got
+    }
+
+    static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 }

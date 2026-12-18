@@ -443,6 +443,13 @@
         "null"
       ]
     },
+    "reload": {
+      "description": "Whether a running `ssoxy web mcp` or `ssoxy mcp` takes up a change to this file, or a new ssoxy on disk, without its MCP host restarting it (ADR 0084). Default: `true`. `false` leaves them as they started until the host restarts them. Read when the server starts, so `true` only takes effect at the next start; `false` stops the swaps at once. `SSOXY_RELOAD=0` turns it off for one host's entry.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "sites": {
       "additionalProperties": {
         "$ref": "#/definitions/Site"

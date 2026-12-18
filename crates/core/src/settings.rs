@@ -98,6 +98,13 @@ pub struct Config {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
+    /// Whether a running `ssoxy web mcp` or `ssoxy mcp` takes up a change to this file, or a new
+    /// ssoxy on disk, without its MCP host restarting it (ADR 0084). Default: `true`. `false`
+    /// leaves them as they started until the host restarts them. Read when the server starts, so
+    /// `true` only takes effect at the next start; `false` stops the swaps at once. `SSOXY_RELOAD=0`
+    /// turns it off for one host's entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload: Option<bool>,
     /// The hosts whose pages may use your session: the one answer to "may this site use my
     /// session", read by `run`, `mcp`, `request`, `cookies` and `web` for every method. A host is
     /// written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its
@@ -757,6 +764,51 @@ impl Config {
         }
     }
 
+    /// What to say on a screen about the file at `path` that [`Config::load`] refused with
+    /// `error`: where its syntax breaks, or the line of a value ssoxy does not take. Never the
+    /// value: serde's own text quotes it, and it may be a setting such as an API key.
+    pub fn unreadable(path: &Path, error: &anyhow::Error) -> String {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                return format!(
+                    "{}: ssoxy cannot read the file ({})",
+                    path.display(),
+                    e.kind()
+                );
+            }
+        };
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let options = jsonc_parser::CollectOptions::default();
+        let why = match jsonc_parser::parse_to_ast(text, &options, &JSONC) {
+            // The syntax errors' text is fixed: a kind, a line and a column.
+            Err(e) => e.to_string(),
+            Ok(_) => {
+                let said = format!("{error:#}");
+                let words: Vec<&str> = said
+                    .rfind(" on line ")
+                    .map(|i| said[i..].split_whitespace().collect())
+                    .unwrap_or_default();
+                let number = |w: &str| {
+                    let n = w.bytes().take_while(u8::is_ascii_digit).count();
+                    (n > 0).then(|| w[..n].to_owned())
+                };
+                match words.as_slice() {
+                    ["on", "line", line, "column", column, ..] => {
+                        match (number(line), number(column)) {
+                            (Some(l), Some(c)) => {
+                                format!("a value is not one ssoxy takes, on line {l} column {c}")
+                            }
+                            _ => "a value is not one ssoxy takes".to_owned(),
+                        }
+                    }
+                    _ => "a value is not one ssoxy takes".to_owned(),
+                }
+            }
+        };
+        format!("{}: {why}", path.display())
+    }
+
     /// What the file holds, as JSON with every key as written: a `false` that the structs leave
     /// out when they write the config back is here, and so is a key this version does not know.
     pub fn raw(&self) -> Option<Value> {
@@ -823,6 +875,11 @@ impl Config {
             })
             .collect();
         Ok(config)
+    }
+
+    /// Whether a running server takes up a change at once: `reload`, on by default.
+    pub fn reload_on(&self) -> bool {
+        self.reload.unwrap_or(true)
     }
 
     /// Whether the local log is on: `log.enabled`, on by default.
@@ -1203,7 +1260,8 @@ pub fn argv(own: &str, cli: fn() -> clap::Command) -> Vec<OsString> {
             (None, None) => Config::default(),
         };
         let expanded = expand(own, &cli(), args, &config);
-        if expanded.as_ref().map_or(true, |args| !quiet(args)) {
+        // The relay of ADR 0084 started this process with what it had already said.
+        if expanded.as_ref().map_or(true, |args| !quiet(args)) && !crate::reload::said_warnings() {
             config.warn();
         }
         expanded

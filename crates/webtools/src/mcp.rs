@@ -43,6 +43,11 @@ pub struct Server<B: Acts + 'static> {
     acting: Arc<Acting>,
     /// The calls that turned into tasks: see [`tasks`].
     tasks: rmcp::task_manager::TaskManager,
+    /// How many tool calls are running, for [`Server::idle`].
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    /// The tasks whose end the host has not read: rmcp keeps a finished one for the host's
+    /// `tasks/get` until its time is up, and no other server has it. For [`Server::idle`].
+    unread: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
@@ -52,6 +57,8 @@ impl<B: Acts + 'static> Clone for Server<B> {
             web: self.web.clone(),
             acting: self.acting.clone(),
             tasks: self.tasks.clone(),
+            calls: self.calls.clone(),
+            unread: self.unread.clone(),
             tool_router: self.tool_router.clone(),
         }
     }
@@ -639,7 +646,27 @@ impl<B: Acts + 'static> Server<B> {
             acting: Arc::new(acting),
             web: Arc::new(web),
             tasks: Default::default(),
+            calls: Default::default(),
+            unread: Default::default(),
             tool_router,
+        }
+    }
+
+    /// What a replacement would lose, if anything this server holds: a call that is running, a
+    /// task that is working or finished with its answer unread by the host, or a plan that waits
+    /// for the user's answer (ADR 0084). A task the host never reads is dropped when rmcp evicts
+    /// it, after its time and as long again.
+    fn busy(&self) -> Option<&'static str> {
+        let mut unread = self.unread.lock().expect("unread tasks lock");
+        unread.retain(|id| self.tasks.get_task(id).is_ok());
+        if self.calls.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            Some("a call running")
+        } else if !unread.is_empty() {
+            Some("a task the host has not read")
+        } else if !self.acting.plans.is_empty() {
+            Some("an action waiting for your answer")
+        } else {
+            None
         }
     }
 
@@ -968,6 +995,22 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load \
     the skill `skill://ssoxy-connect/SKILL.md`.";
 
+/// A call that is running, for as long as it lives.
+struct Running(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Running {
+    fn start(calls: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Running(calls.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl<B: Acts + 'static> Server<B> {
     /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
     /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
@@ -980,6 +1023,7 @@ impl<B: Acts + 'static> Server<B> {
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         let at = jiff::Timestamp::now();
         let began = std::time::Instant::now();
+        let _running = Running::start(&self.calls);
         let tool = request.name.to_string();
         let arg = |key: &str| {
             let value = request.arguments.as_ref()?.get(key)?;
@@ -1061,6 +1105,8 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
             .enable_tasks()
             .enable_resources()
             .enable_skills()
+            // The relay of ADR 0084 says so when a swap changed the tools.
+            .enable_tool_list_changed()
             .build();
         let server = rmcp::model::Implementation::new("ssoxy", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
@@ -1083,12 +1129,34 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         self.routed(request, context).await
     }
 
+    /// The relay's question whether this server can be replaced now (ADR 0084).
+    async fn on_custom_request(
+        &self,
+        request: rmcp::model::CustomRequest,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CustomResult, ErrorData> {
+        if request.method != ssoxy_core::reload::HANDOVER {
+            let code = rmcp::model::ErrorCode::METHOD_NOT_FOUND;
+            return Err(ErrorData::new(code, request.method, None));
+        }
+        let busy = self.busy();
+        Ok(rmcp::model::CustomResult::new(ssoxy_core::reload::answer(
+            busy,
+        )))
+    }
+
     async fn get_task(
         &self,
         request: rmcp::model::GetTaskParams,
         _: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
         let task = self.tasks.get_task(&request.task_id)?;
+        if task.status().is_terminal() {
+            self.unread
+                .lock()
+                .expect("unread tasks lock")
+                .remove(&request.task_id);
+        }
         Ok(rmcp::model::GetTaskResult::new(task))
     }
 
@@ -1105,7 +1173,11 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         request: rmcp::model::CancelTaskParams,
         _: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        self.tasks.cancel_task(&request.task_id)
+        self.tasks.cancel_task(&request.task_id)?;
+        // The host gave the task up: it reads no answer, and the call stops (so it is no reason
+        // to keep a replacement waiting, ADR 0084).
+        (self.unread.lock().expect("unread tasks lock")).remove(&request.task_id);
+        Ok(())
     }
 
     async fn list_skills(

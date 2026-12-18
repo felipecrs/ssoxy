@@ -54,6 +54,13 @@ impl Plans {
         id
     }
 
+    /// Whether no plan waits for an answer: one past its time does not.
+    pub fn is_empty(&self) -> bool {
+        let mut open = self.open.lock().expect("plans lock");
+        open.retain(|_, (_, at)| at.elapsed() < TTL);
+        open.is_empty()
+    }
+
     /// The plan `id` names, taken out: an answer counts once.
     pub fn take(&self, id: &str) -> Option<Plan> {
         let mut open = self.open.lock().expect("plans lock");
@@ -213,11 +220,15 @@ mod tests {
     #[test]
     fn an_answer_counts_once_and_only_for_its_plan() {
         let plans = Plans::default();
+        assert!(plans.is_empty());
         let id = plans.add(plan());
         assert_eq!(id.len(), 32);
+        // A plan waiting for its answer keeps a running server from being replaced (ADR 0084).
+        assert!(!plans.is_empty());
         assert!(plans.take("not-the-id").is_none());
         assert!(plans.take(&id).is_some());
         assert!(plans.take(&id).is_none(), "a second answer must not count");
+        assert!(plans.is_empty());
     }
 
     #[test]

@@ -100,6 +100,7 @@ pub mod policy;
 #[cfg(feature = "test-hooks")]
 pub mod probe;
 pub mod proxy;
+pub mod reload;
 pub mod request;
 mod rewrite;
 pub mod run;

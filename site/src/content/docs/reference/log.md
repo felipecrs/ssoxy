@@ -69,6 +69,7 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `allow` | `ssoxy allow add` and `remove`, and "Allow always" in a dialog | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui set <key>` for a key at the top of the config file (`tui set web.method`) and `tui site set <key>` for a site's (`tui site set browser`): the key, never the value | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
+| `reload` | a running `ssoxy web mcp` or `ssoxy mcp <site>` that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
 | `action` | [an action](/web/actions/) | see below |
 
@@ -84,6 +85,13 @@ it is in always has it. `ssoxy log --json` lists these lines like any other, wit
 "running"`: one without an ending line is a command that is still running or that was killed.
 [The dashboard](/guides/dashboard/) tells them apart by the process: the process id must be alive as
 you, and must have started when the line says.
+
+A `web mcp` or an `mcp` that [swaps itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)
+for a new one is two processes: the one your host started, and the server it runs, which changes
+with each swap. The one that is started by your host writes the `running` line and the line of the
+end. The server writes only its `waiting` lines, and the `running` line that ends each one, with
+the `pid` and the `at` of the process your host started, so that they are one entry in the
+dashboard, and the line of that process's end closes them all.
 
 A command, long-lived or not, that waits for you writes a line with `outcome: "waiting"`, a `waiting`
 field that says for what, its `pid` and the `command` and `at` of the line it writes when it ends.

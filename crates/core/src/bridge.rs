@@ -250,6 +250,14 @@ where
         };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         match msg.get("id") {
+            // The relay of ADR 0084 asks whether it may replace this bridge: only the bridge knows
+            // what it holds.
+            Some(id) if method == crate::reload::HANDOVER => {
+                let busy = bridge.busy();
+                let reply =
+                    json!({"jsonrpc": "2.0", "id": id, "result": crate::reload::answer(busy)});
+                bridge.write(reply.to_string()).await;
+            }
             // Whether the bridge answers: either side may ask, and the bridge is the host's
             // server. Forwarded, a host's health checks would read the session every time, and
             // while logged out open the login page and notify once a minute.
@@ -412,6 +420,19 @@ struct Envelope {
 impl Bridge {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
+    }
+
+    /// What a replacement would lose, if anything: a request that runs (but a stream the host
+    /// opens again) or a sign-in that waits for the host.
+    fn busy(&self) -> Option<&'static str> {
+        let s = self.state();
+        if !s.pending.values().all(|p| p.long) {
+            Some("a request open")
+        } else if s.asked.is_some() {
+            Some("a sign-in being asked")
+        } else {
+            None
+        }
     }
 
     async fn write(&self, line: String) {

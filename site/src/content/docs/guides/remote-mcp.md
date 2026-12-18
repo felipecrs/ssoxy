@@ -44,6 +44,12 @@ your session attached:
 
 It takes the method's own flags, as `run` does, with no command and no token.
 
+A running `ssoxy mcp <site>` takes up a change to the config file, or an upgrade of ssoxy, within
+seconds, with the host's session unbroken
+([reload](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)). The
+bridge starts a new session with the remote server and ends the old one. `ssoxy mcp --port` does
+not reload: restart it.
+
 When your session expires, the call fails with an error that asks the host to open ssoxy's sign-in
 page, which takes you through logging in to the site. A host that shows such pages (MCP's URL
 elicitation) shows it for a tool call, a prompt or a resource. For anything else, such as a start
