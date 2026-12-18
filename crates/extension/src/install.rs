@@ -815,8 +815,9 @@ pub(crate) fn register(
             if cfg!(windows) && args.browser != HostBrowser::Edge {
                 say!(
                     notes,
-                    "Chrome, Brave, Brave Origin and Chromium all read that key, so each of them \
-                     that is installed offers the extension."
+                    "Chrome, Brave and Chromium all read that key, so each of them that is \
+                     installed offers the extension (Brave Origin should, by the same code; not \
+                     run)."
                 );
             }
             // A snap keeps its profile under ~/snap, so it never sees the entry.

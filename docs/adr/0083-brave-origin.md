@@ -65,8 +65,12 @@ locations, the Keychain and keyring item, the Chrome Web Store, the `brave` sche
 The extension says `brave` in both (ADR 0028), and Windows names both `brave.exe`. When the
 extension says `brave`, the host takes the path of the program that started it (Windows: the parent
 process, or the one behind a `cmd.exe`; Linux: `/proc/<ppid>/exe`; macOS: `proc_pidpath`) and says
-`brave-origin` when one of the three folders above the file starts with `brave-origin` or
-`brave origin`, in any case (`Brave-Origin`, `Brave Origin.app`, `/opt/brave.com/brave-origin`). Anything it
+`brave-origin` when the path has the layout of one of its installs, in any case and with `-Beta` or
+another channel after the name: Windows `...\Brave-Origin\Application\brave.exe`, Linux the
+executable's own folder `brave-origin` (`/opt/brave.com/brave-origin/brave`, the AUR's
+`/opt/brave-origin-bin/brave`), macOS a `Brave Origin.app` bundle in the path. A folder named
+`brave-origin` anywhere else above the file does not count. The rule is applied to any path string
+whatever the OS: no real install has the shape of another OS's, so it does no harm. Anything it
 can't learn, such as a sandbox hiding the process, leaves it as the extension said: `brave`. That is
 the same call as before, so nothing that worked stops working. The host's `ready` answer names
 `brave-origin`, the popup shows that name, and the endpoint is the one `--browser brave-origin`

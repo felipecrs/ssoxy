@@ -1087,8 +1087,8 @@ mod launcher_tests {
             }
             Ok(_) => {
                 let host = PathBuf::from(std::env::var_os(HOST).unwrap());
-                let status = start(&host).env(ROLE, "host").status().unwrap();
-                assert!(status.success());
+                let out = start(&host).env(ROLE, "host").output().unwrap();
+                assert!(out.status.success(), "{out:?}");
             }
             Err(_) => {
                 let home = tempfile::tempdir().unwrap();
@@ -1102,14 +1102,14 @@ mod launcher_tests {
                 let host = std::env::current_exe().unwrap();
                 std::fs::copy(&host, &browser).unwrap();
                 let out = home.path().join("said");
-                let status = Command::new(&browser)
+                let ran = Command::new(&browser)
                     .args(ARGS)
                     .env(ROLE, "browser")
                     .env(HOST, &host)
                     .env(OUT, &out)
-                    .status()
+                    .output()
                     .unwrap();
-                assert!(status.success());
+                assert!(ran.status.success(), "{ran:?}");
                 let said = std::fs::read_to_string(&out).unwrap();
                 let (exe, told) = said.split_once('\n').unwrap();
                 let exe = Path::new(exe);

@@ -207,6 +207,9 @@ fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
 /// - Linux: `/opt/brave.com/brave-origin/brave` and the AUR's `/opt/brave-origin-bin/brave`, the
 ///   executable's own folder.
 /// - macOS: a `Brave Origin.app` bundle anywhere in the path.
+///
+/// The rule is applied to any path string whatever the OS: no real install has the shape of another
+/// OS's, so it does no harm.
 pub fn is_brave_origin(path: &str) -> bool {
     let named = |dir: &str, name: &str| dir.to_ascii_lowercase().starts_with(name);
     let mut up = path.rsplit(['/', '\\']).skip(1);
