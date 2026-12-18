@@ -1236,11 +1236,10 @@ impl<B: Browse> Web<B> {
         &self,
         given: &Url,
         load: Load,
-        backend: Backend,
+        mut backend: Backend,
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
         own: Option<Scope>,
     ) -> Result<(T, Page)> {
-        let mut backend = backend;
         let mut granted = None;
         // A host let in once keeps no session in ssoxy's browser past this call, even one
         // cancelled midway.
@@ -1399,10 +1398,18 @@ impl<B: Browse> Web<B> {
         // Whatever `allow` and the site's `session_paths` say: the mark is where the page loads, not
         // whether it gets the session (ADR 0085).
         if via == Via::Own && backend == Backend::User {
+            // The site, not the host: Google Shopping shares www.google.com with a search that loads.
+            let site = (self.sites.owner(url)).filter(|s| s.browser == Backend::User);
+            let who = site.map_or_else(|| host.to_owned(), |s| s.name.clone());
+            let on = if who == host {
+                String::new()
+            } else {
+                format!(" (on {host})")
+            };
             return unreachable(
                 Code::ExtensionRequired,
                 format!(
-                    "{host} turns automated browsers away: ssoxy loads it only in the user's own \
+                    "{who} turns automated browsers away{on}: ssoxy loads it only in the user's own \
                      browser, through the ssoxy extension, and its config has ssoxy's own \
                      browser load pages."
                 ),
@@ -7251,7 +7258,11 @@ pub(crate) mod tests {
                 .await
                 .err()
                 .unwrap();
-            assert_eq!(Failure::of(&e).code, Code::ExtensionRequired, "{e:#}");
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::ExtensionRequired, "{e:#}");
+            // It names the site that turns browsers away, not the host a search loads from.
+            let said = "Google Shopping turns automated browsers away (on www.google.com):";
+            assert!(f.message.starts_with(said), "{}", f.message);
             assert!(loads(&w).is_empty());
             w.fetch(search, Extract::Auto, 0, 100).await.unwrap();
             assert_eq!(loads(&w).len(), 1);
@@ -7331,6 +7342,29 @@ pub(crate) mod tests {
         assert_eq!(seen, [("store.epicgames.com".to_owned(), false)]);
     }
 
+    /// The other way round: a page of a site of the user's browser that sends it on to a site with
+    /// no mark. The target is that site's page, which ssoxy's quiet fetch may read with no session
+    /// while the extension refuses it (ADR 0066), as for a link to it.
+    #[tokio::test]
+    async fn a_redirect_from_a_site_of_the_users_browser_takes_the_next_sites_mark() {
+        let url = "https://t.example/next";
+        let pages = vec![
+            ("www.casasbahia.com.br", Page::from_html(url, "")),
+            ("t.example", long(url)),
+        ];
+        let w = gated(
+            "t.example",
+            pages,
+            Page::from_html(url, "<p>Open to all.</p>"),
+        );
+        let got = (w.fetch("https://www.casasbahia.com.br/r", Extract::Auto, 0, 100))
+            .await
+            .unwrap();
+        assert!(got.content.contains("Open to all."), "{}", got.content);
+        let seen = lock(&w.browser.anonymous_seen).clone();
+        assert_eq!(seen, [("t.example".to_owned(), true)]);
+    }
+
     /// ADR 0085: the pictures of `screenshot` are taken in ssoxy's own browser, also under the
     /// extension: a site of the user's browser has none, whether its host is in `allow` or not.
     #[tokio::test]
@@ -7349,26 +7383,36 @@ pub(crate) mod tests {
             assert_eq!(Failure::of(&e).code, Code::ExtensionRequired, "{e:#}");
             let w = new(Via::User, &allow).with_pictures(new(Via::Own, &allow));
             let e = w.screenshot(url, Shoot::default()).await.err().unwrap();
-            assert_eq!(Failure::of(&e).code, Code::Unsupported, "{e:#}");
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::Unsupported, "{e:#}");
+            let said = "Casas Bahia turns automated browsers away (on www.casasbahia.com.br):";
+            assert!(f.message.starts_with(said), "{}", f.message);
             assert!(loads(w.pictures.as_ref().unwrap()).is_empty());
         }
     }
 
-    /// ADR 0085: a site of actions only, such as Epic's, has the hosts its actions act on: a page
-    /// there is its page, with the mark its file gives it.
+    /// ADR 0085: a site of actions only, such as Epic's, has the hosts its actions act on, so a
+    /// page there is its page and carries its mark. None of its hosts is a catalog host, so
+    /// `allow` has nothing to say about them either way.
     #[tokio::test]
-    async fn the_hosts_of_an_actions_only_site_of_the_users_browser_load_only_there() {
+    async fn a_page_on_the_host_of_an_actions_only_site_of_the_users_browser_is_refused() {
         let url = "https://store.epicgames.com/en-US/p/x";
-        for allow in allowing_all_or_none() {
-            let fake = Fake {
-                pages: [("store.epicgames.com", long(url))].into(),
-                ..Fake::default()
-            };
-            let w = web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow);
-            let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
-            assert_eq!(Failure::of(&e).code, Code::ExtensionRequired, "{e:#}");
-            assert!(loads(&w).is_empty());
-        }
+        let fake = Fake {
+            pages: [("store.epicgames.com", long(url))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::ExtensionRequired, "{e:#}");
+        assert!(
+            f.message.starts_with(
+                "Epic Games Store turns automated browsers away (on store.epicgames.com):"
+            ),
+            "{}",
+            f.message
+        );
+        assert!(loads(&w).is_empty());
     }
 
     #[tokio::test]

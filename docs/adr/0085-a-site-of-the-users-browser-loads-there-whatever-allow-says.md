@@ -60,8 +60,9 @@ already read the mark the first way, whatever `allow` says; only the guard of a 
   with no quiet fetch first. A search with no site named leaves it out and lists it in `skipped` (it
   already did, whatever `allow` says: `Web::chosen`), and `ready_via` already refused its actions the
   same way.
-- **A page is of the site whose address it fits.** `Sites::backend(url)` takes the sites on the
-  page's host, and of them the one whose `url` the page fits best (`Site::fit`): the number of the
+- **A page is of the site whose address it fits.** `Sites::owner(url)` takes the sites on the
+  page's host, and of them the one whose `url` the page fits best (`Site::fit`); `Sites::backend`
+  is that site's `browser`: the number of the
   template's fixed parts, a path with no placeholder and each query parameter with a fixed value,
   that the page has too, and 0 when it lacks one. The first site on the host wins a tie, so a page
   that fits none is the first site's, as before. Google's `url` has `/search`, Google Shopping's
@@ -72,7 +73,12 @@ already read the mark the first way, whatever `allow` says; only the guard of a 
   `session` and of its actions' `origins`, so Epic's and Méliuz's hosts are theirs, and marked.
 - **A hop is a page of its own site.** When the user's browser is sent on to another site, `visit_on`
   looks the target's mark up again, as `visit_as` does for a link it unwraps; the first page's mark
-  no longer stands for it.
+  no longer stands for it. It goes both ways: a hop to a marked site is never read with no session,
+  and a hop from a marked site to an unmarked host the extension refuses may be (see Consequences).
+- **The refusal names the site**, and its host when that differs: `Google Shopping turns automated
+  browsers away (on www.google.com)`, where it named the host, `www.google.com`, which a Google search
+  loads from without trouble. The code (`extension_required`) and the advice are the same, and
+  `screenshot`'s `unsupported` says it the same way.
 - **`screenshot`** takes its picture in ssoxy's own browser, also under `extension`
   ([ADR 0069](0069-screenshot.md)): a marked site has none, in `allow` or out of it. It is
   `extension_required` under `cookies`, and `unsupported` under `extension`, with the advice to
@@ -117,7 +123,8 @@ taken out, one part at a time, the rest in place:
 |---|---|---|
 | the guard runs again only when `!isolated` | the marked site loads nowhere else, whatever `allow` says; no picture in `allow` or out of it; Shopping address refused; Epic's host refused | 4 |
 | `backend` looks the host up, first site, as before | the `backend` table of addresses; Shopping address; Epic's host refused; the extension's quiet read of Epic's host; the hop | 5 |
-| the hop keeps the first page's mark | the hop | 1 |
+| the hop keeps the first page's mark | the hop to a marked site; the hop from one to an unmarked host | 2 |
+| the refusal names the host, as it did | the Shopping address, the Casas Bahia picture, Epic's host and the `unsupported` picture message, which assert the site's name (not run: the old text names the host) | 4 |
 
 The whole suite of `ssoxy-webtools` passed with the change, and none of its older tests held the old
 behavior, so nothing that was tested loaded a marked site in ssoxy's own browser.
@@ -140,6 +147,17 @@ those hosts was not measured: it may have loaded in the quiet fetch and now does
   loaded. Under `extension`, those hosts wait for the user to allow them in the extension where the
   quiet client read them with no session, and `screenshot` of a marked site is `unsupported` where
   the host was out of `allow`.
+- A hop from a marked site to a host with no mark takes that host's mark: under the extension, a
+  page the extension refuses (the user hasn't allowed its site) may now be read by ssoxy's quiet
+  client with no session, as a link to that host is (ADR 0066), where the first page's mark kept it
+  from. The answer says it loaded without the user's session, as it does for any such page. A hop to
+  a marked host is the other way: never read with no session.
+- Méliuz's mark was set for its action (cashback counts only for a purchase in the tab it opened,
+  in the user's own browser), not for a bot check measured on its pages. Its host is marked with the
+  entry anyway, because the origins of its actions are its hosts, so a plain `fetch` of
+  `www.meliuz.com.br` is refused under `cookies` and `capture`, and under `extension` waits for the
+  user to allow the host. If a plain read there should work, the entry needs a way to say that its
+  mark is for its actions only: a follow-up, not done here (its file says so).
 - Putting a host in `allow` no longer changes where a marked site loads. The mark is the one switch,
   and the fix for a site that no longer needs it is to take `"browser": "user"` off (ADR 0081 did for
   three).
@@ -160,7 +178,4 @@ those hosts was not measured: it may have loaded in the quiet fetch and now does
   browser away is the measurement of 2026-12-05 and 2026-12-17 above, not a new one. The live check
   (`ssoxy web catalog check`) is the owner's.
 - Pages other than a search on the marked hosts under `cookies`, as above.
-- Méliuz's mark is set for its action (cashback counts only in the user's own tab), not for a
-  bot check measured on its pages. Its host is marked with the entry, so a `fetch` of a Méliuz page
-  under `cookies` is refused too. If a plain read there should work, the entry needs a way to say
-  that the mark is for its actions only.
+- Whether a plain read of a Méliuz page works in ssoxy's own browser: not tried, and now refused.

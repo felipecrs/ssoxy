@@ -1380,10 +1380,10 @@ impl Sites {
         })
     }
 
-    /// Which browser the site that `url` is a page of wants, by its definition; `auto` with
-    /// none. Of the sites on its host, the one whose `url` it fits best ([`Site::fit`]), the
-    /// first when it fits none: Google Shopping's address is Google's with `udm=28`.
-    pub fn backend(&self, url: &Url) -> Backend {
+    /// The site that `url` is a page of: of the sites on its host, the one whose `url` it fits
+    /// best ([`Site::fit`]), the first when it fits none. Google Shopping's address is Google's
+    /// with `udm=28`.
+    pub fn owner(&self, url: &Url) -> Option<&Site> {
         let host = url.host_str().unwrap_or_default();
         let mut best: Option<(&Site, usize)> = None;
         for s in self.0.iter().filter(|s| s.covers(host)) {
@@ -1392,7 +1392,12 @@ impl Sites {
                 best = Some((s, fit));
             }
         }
-        best.map_or(Backend::Auto, |(s, _)| s.browser)
+        best.map(|(s, _)| s)
+    }
+
+    /// Which browser the site that `url` is a page of wants, by its definition; `auto` with none.
+    pub fn backend(&self, url: &Url) -> Backend {
+        self.owner(url).map_or(Backend::Auto, |s| s.browser)
     }
 
     /// The names of the sites of `kind` searched by default, for tool descriptions: "Google,

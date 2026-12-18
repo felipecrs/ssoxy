@@ -7,6 +7,10 @@
       "id": "meliuz",
       "name": "Méliuz",
       // Cashback counts only for a purchase in the tab Méliuz opened, in the user's own browser.
+      // The mark is for that tab, not for a bot check measured on its pages, and it covers the
+      // host of the actions' origins too (ADR 0085): a plain `fetch` of www.meliuz.com.br is
+      // refused under `cookies` and `capture`, and under `extension` waits for the user to allow
+      // the host. A way for an entry to say its mark is for its actions only would lift that.
       "browser": "user",
       "actions": {
         "activate_cashback": {
