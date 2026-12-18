@@ -26,6 +26,9 @@ use tokio::time::Instant;
 /// relay started with (it leaves out what the relay already said about the config's unknown
 /// keys), `1` for a later one.
 pub const WORKER_ENV: &str = "SSOXY_WORKER";
+/// The relay's process id, in a worker's environment: the log names the worker's waits under it
+/// (ADR 0059), so the dashboard lists one process for the server the host started, not two.
+pub const RELAY_ENV: &str = "SSOXY_RELAY_PID";
 /// `0`, `false`, `no` or `off` turns the relay off for one host's entry, as `"reload": false` does
 /// for the file.
 pub const OFF_ENV: &str = "SSOXY_RELOAD";
@@ -50,10 +53,24 @@ const LEAVING: Duration = Duration::from_secs(10);
 /// How long a worker that was told to stop gets to end, before it is killed. As `run`'s: it must
 /// end before the host's SIGKILL reaches the relay.
 const STOP_GRACE: Duration = Duration::from_millis(900);
+/// A new worker that does not start is tried this many times in all, then not again until the files
+/// change: a program that was just written may be held by a scanner for a moment. The wait before
+/// the second try is [`RETRY`], and it doubles for each one after.
+const TRIES: u8 = 3;
+const RETRY: Duration = Duration::from_secs(10);
 
 /// What a worker's answer to [`HANDOVER`] holds: `idle`, whether it has nothing to lose.
 pub fn answer(idle: bool) -> Value {
     json!({ "handover": idle })
+}
+
+/// The process id the log names for this one: the relay's, for a worker ([`RELAY_ENV`]).
+pub fn reported_pid() -> u32 {
+    let relay = std::env::var(RELAY_ENV).ok();
+    relay
+        .filter(|_| is_worker())
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(std::process::id)
 }
 
 /// Whether this process is a worker of a relay.
@@ -168,7 +185,7 @@ impl Watch for Files {
                 }
                 Err(e) => {
                     config = hash(&std::fs::read(path).unwrap_or_default());
-                    look.broken = Some(format!("{e:#}"));
+                    look.broken = Some(Config::unreadable(path, &e));
                 }
             }
             if self.catalog {
@@ -259,6 +276,7 @@ impl Launch for Process {
         let mut cmd = tokio::process::Command::new(exe);
         cmd.args(&self.args)
             .env(WORKER_ENV, if first { "first" } else { "1" })
+            .env(RELAY_ENV, std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -429,8 +447,11 @@ struct Relay<'a, L, W> {
     cur: Worker,
     cur_events: Events,
     seen: Print,
-    /// The print a worker failed to start with: not tried again until the files change.
+    /// The print a worker failed to start with [`TRIES`] times, or a config that cannot be read:
+    /// not tried again until the files change.
     failed: Option<Print>,
+    /// A start that failed and is tried again.
+    retry: Option<Retry>,
     /// The print the last look found, which a second look must find too before the relay acts: a
     /// file still being written is not read.
     settling: Option<Print>,
@@ -439,6 +460,14 @@ struct Relay<'a, L, W> {
     hs: Handshake,
     flight: Flight,
     host_open: bool,
+}
+
+/// A start for `print` that failed `tries` times, and the time of the next one.
+#[derive(Clone, Copy)]
+struct Retry {
+    print: Print,
+    tries: u8,
+    at: Instant,
 }
 
 /// What the end of the running worker means.
@@ -570,6 +599,15 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
             self.cut_over();
             return Ended::Swapped;
         }
+        if agreed {
+            // The first worker was told to go and nothing took over: the lines that waited are
+            // lost, and the host sees the server fail, as it would for a crash.
+            let msg = "the new server ended while it took over from the old one, so the server \
+                       ends: start it again from your host";
+            (self.report.say)(msg, true);
+            self.drop_next();
+            return Ended::End(70);
+        }
         self.drop_next();
         Ended::End(code)
     }
@@ -644,14 +682,44 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
             return;
         };
         (next.worker.kill)();
-        self.failed = Some(next.print);
-        let what = next.print.what(self.seen);
+        // Past the first worker's agreement it is no start to try again: `cur_ended` ends the relay.
+        if self.ask.as_ref().is_some_and(|a| a.agreed.is_some()) {
+            return;
+        }
+        self.start_failed(next.print, why, next.since.elapsed());
+    }
+
+    /// The start for `print` failed: it is tried again, [`TRIES`] times in all, and then not until
+    /// the files change. Said once when it first fails and once when it is given up, and logged
+    /// once, so that a program a scanner holds for a minute does not fill the log.
+    fn start_failed(&mut self, print: Print, why: &str, took: Duration) {
+        let what = print.what(self.seen);
+        let tries = self
+            .retry
+            .filter(|r| r.print == print)
+            .map_or(0, |r| r.tries)
+            + 1;
+        if tries < TRIES {
+            let at = Instant::now() + RETRY * 2u32.pow(u32::from(tries) - 1);
+            self.retry = Some(Retry { print, tries, at });
+            if tries == 1 {
+                let msg = format!(
+                    "the new {what} did not start ({why}), so the running server stays as it is: \
+                     ssoxy tries again in {} seconds, up to {TRIES} times in all",
+                    RETRY.as_secs()
+                );
+                (self.report.say)(&msg, true);
+            }
+            return;
+        }
+        self.retry = None;
+        self.failed = Some(print);
         let msg = format!(
-            "the new {what} did not start ({why}), so the running server stays as it is: change \
-             the file again, or restart the server, to try again"
+            "the new {what} did not start in {TRIES} tries ({why}), so the running server stays \
+             as it is: change the file again, or restart the server, to try again"
         );
         (self.report.say)(&msg, true);
-        (self.report.record)(what, false, next.since.elapsed());
+        (self.report.record)(what, false, took);
     }
 
     fn start_next(&mut self, print: Print) {
@@ -659,13 +727,7 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
         let (worker, events) = match self.launch.launch(false) {
             Ok(w) => w,
             Err(e) => {
-                self.failed = Some(print);
-                let msg = format!(
-                    "the new {what} could not be started ({e}), so the running server stays as it \
-                     is: change the file again, or restart the server, to try again"
-                );
-                (self.report.say)(&msg, true);
-                (self.report.record)(what, false, Duration::ZERO);
+                self.start_failed(print, &format!("could not be run: {e}"), Duration::ZERO);
                 return;
             }
         };
@@ -735,10 +797,18 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
             // Nothing to take up: what was being started is for a state that is gone.
             self.settling = None;
             self.failed = None;
+            self.retry = None;
             self.drop_next();
             return;
         }
         if self.failed == Some(look.print) {
+            return;
+        }
+        // A different change starts the tries again.
+        if self.retry.is_some_and(|r| r.print != look.print) {
+            self.retry = None;
+        }
+        if self.retry.is_some_and(|r| now < r.at) {
             return;
         }
         if self.settling != Some(look.print) {
@@ -807,6 +877,7 @@ pub async fn run<L: Launch, W: Watch>(
         cur_events,
         seen: watch.look().print,
         failed: None,
+        retry: None,
         settling: None,
         next: None,
         ask: None,
@@ -852,14 +923,22 @@ pub async fn run<L: Launch, W: Watch>(
     }
 }
 
-/// The signals that stop ssoxy, as numbers, for [`run`]: SIGINT and SIGTERM, or Ctrl-C.
+/// The signals that stop ssoxy, as numbers, for [`run`]: SIGINT, SIGTERM and SIGHUP (which
+/// `web mcp` ends cleanly on, so a relay that died of it would take the worker's cleanup with it),
+/// or Ctrl-C.
 fn stop_signals() -> Result<Stop> {
     let mut shutdown = crate::run::Shutdown::listen()?;
+    #[cfg(unix)]
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        .context("listening for SIGHUP")?;
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         loop {
             #[cfg(unix)]
-            let sig = shutdown.recv().await;
+            let sig = tokio::select! {
+                sig = shutdown.recv() => sig,
+                _ = hangup.recv() => libc::SIGHUP,
+            };
             #[cfg(windows)]
             let sig = {
                 shutdown.recv().await;
@@ -968,6 +1047,10 @@ mod tests {
         slow: Option<Arc<Notify>>,
         /// It says it tells the host when its tools change.
         lists: bool,
+        /// It ends with 70 when this is told.
+        dies: Option<Arc<Notify>>,
+        /// After its stdin closes, it ends only when this is told.
+        lingers: Option<Arc<Notify>>,
     }
 
     fn mood(name: &'static str) -> Mood {
@@ -979,6 +1062,8 @@ mod tests {
             holds: None,
             slow: None,
             lists: false,
+            dies: None,
+            lingers: None,
         }
     }
 
@@ -1024,7 +1109,18 @@ mod tests {
                     let _ = tx.send(Event::Exit(70));
                     return;
                 }
-                while let Some(line) = from_relay.recv().await {
+                loop {
+                    let line = match &m.dies {
+                        Some(dies) => tokio::select! {
+                            line = from_relay.recv() => line,
+                            () = dies.notified() => {
+                                let _ = tx.send(Event::Exit(70));
+                                return;
+                            }
+                        },
+                        None => from_relay.recv().await,
+                    };
+                    let Some(line) = line else { break };
                     seen.lock().unwrap().push((m.name, line.clone()));
                     let v: Value = serde_json::from_str(&line).unwrap();
                     let id = v.get("id").cloned();
@@ -1059,6 +1155,9 @@ mod tests {
                     if let Some(said) = said {
                         let _ = tx.send(Event::Line(said));
                     }
+                }
+                if let Some(lingers) = &m.lingers {
+                    lingers.notified().await;
                 }
                 let _ = tx.send(Event::Exit(0));
             });
@@ -1221,44 +1320,92 @@ mod tests {
         assert_eq!(*r.recorded.lock().unwrap(), [("config".to_owned(), true)]);
     }
 
+    fn fails(name: &'static str) -> Mood {
+        Mood {
+            fails: true,
+            ..mood(name)
+        }
+    }
+
+    /// A program a scanner holds for a moment starts at the second try.
     #[tokio::test(start_paused = true)]
-    async fn a_worker_that_cannot_start_leaves_the_running_one_and_is_not_tried_again() {
-        let mut r = rig([
-            mood("one"),
-            Mood {
-                fails: true,
-                ..mood("two")
-            },
-            mood("three"),
-        ]);
+    async fn a_worker_that_cannot_start_is_tried_again() {
+        let mut r = rig([mood("one"), fails("two"), mood("three")]);
         r.begin().await;
         r.files.set(1);
-        r.looks(6).await;
+        r.looks(4).await;
+        // It failed, and the running one answers while the new one waits for its next try.
         assert_eq!(r.call(1).await["result"]["worker"], "one");
-        assert_eq!(
-            r.fakes.launched.load(Ordering::SeqCst),
-            2,
-            "one try for the same file"
-        );
+        assert_eq!(r.fakes.launched.load(Ordering::SeqCst), 2);
+        r.looks(8).await;
+        assert_eq!(r.call(2).await["result"]["worker"], "three");
         let said = r.said.lock().unwrap().clone();
-        assert_eq!(
-            said.iter()
-                .filter(|(m, _)| m.contains("did not start"))
-                .count(),
-            1,
-            "{said:?}"
-        );
+        let again = |m: &str| m.contains("tries again");
+        assert_eq!(said.iter().filter(|(m, _)| again(m)).count(), 1, "{said:?}");
         assert!(
             said.iter().any(|(_, desktop)| *desktop),
             "the desktop is told"
         );
+        assert_eq!(*r.recorded.lock().unwrap(), [("config".to_owned(), true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_that_never_starts_is_given_up_after_a_few_tries_and_said_twice() {
+        let mut r = rig([
+            mood("one"),
+            fails("two"),
+            fails("two"),
+            fails("two"),
+            mood("three"),
+        ]);
+        r.begin().await;
+        r.files.set(1);
+        r.looks(40).await;
+        assert_eq!(r.call(1).await["result"]["worker"], "one");
+        assert_eq!(r.fakes.launched.load(Ordering::SeqCst), 4, "three tries");
+        r.looks(40).await;
+        assert_eq!(r.fakes.launched.load(Ordering::SeqCst), 4, "then no more");
+        let said = r.said.lock().unwrap().clone();
+        let said: Vec<&str> = (said.iter().filter(|(_, desktop)| *desktop))
+            .map(|(m, _)| m.as_str())
+            .collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].contains("tries again") && said[1].contains("in 3 tries"));
+        // One line in the log for the three tries.
+        assert_eq!(*r.recorded.lock().unwrap(), [("config".to_owned(), false)]);
         // The file changes again: that is tried.
         r.files.set(2);
         r.looks(4).await;
         assert_eq!(r.call(2).await["result"]["worker"], "three");
-        assert_eq!(
-            *r.recorded.lock().unwrap(),
-            [("config".to_owned(), false), ("config".to_owned(), true)]
+    }
+
+    /// The first worker was told to go and the second ended before it took over: there is no
+    /// server left to give the host, so the relay ends with the code of a failure.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_worker_that_dies_after_the_first_agreed_ends_the_relay_with_70() {
+        let (dies, lingers) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let one = Mood {
+            lingers: Some(lingers.clone()),
+            ..mood("one")
+        };
+        let two = Mood {
+            dies: Some(dies.clone()),
+            ..mood("two")
+        };
+        let mut r = rig([one, two]);
+        r.begin().await;
+        r.files.set(1);
+        // The first agreed and left its stdin, and has not ended yet.
+        r.looks(4).await;
+        assert_eq!(r.fakes.launched.load(Ordering::SeqCst), 2);
+        dies.notify_one();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        lingers.notify_one();
+        assert_eq!(r.relay.await.unwrap().unwrap(), 70);
+        let said = r.said.lock().unwrap().clone();
+        assert!(
+            said.iter()
+                .any(|(m, d)| m.contains("ended while it took over") && *d)
         );
     }
 
@@ -1445,6 +1592,42 @@ mod tests {
         r.stop.send(15).unwrap();
         assert_eq!(r.relay.await.unwrap().unwrap(), 143);
         assert_eq!(r.fakes.killed.lock().unwrap().as_slice(), ["one"]);
+    }
+
+    /// The words go to a desktop card and a log a host keeps: where the file is wrong, never what
+    /// a value in it was, which may be an API key under `web.settings`.
+    #[test]
+    fn a_file_that_cannot_be_read_is_said_without_what_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.jsonc");
+        let files = super::Files {
+            config: Some(config.clone()),
+            catalog: false,
+            exe: dir.path().join("ssoxy"),
+        };
+        let wrong = [
+            r#"{"web": {"settings": "AIzaSECRET"}}"#,
+            "{\n  \"method\": \"AIzaSECRET\"\n}",
+            r#"{"lang": 5, "allow": "AIzaSECRET"}"#,
+            r#"{"web": {"settings": {"x": {"key": "AIzaSECRET"#,
+            r#"{"web": {"settings": {"x": {"key": "AIzaSECRET"}}} "AIzaSECRET": 1}"#,
+        ];
+        for text in wrong {
+            std::fs::write(&config, text).unwrap();
+            let said = files
+                .look()
+                .broken
+                .unwrap_or_else(|| panic!("read: {text}"));
+            assert!(!said.contains("AIza"), "{said}");
+            assert!(said.starts_with(&config.display().to_string()), "{said}");
+        }
+        // Where it breaks is said.
+        std::fs::write(&config, "{\n  \"allow\": [\n").unwrap();
+        let said = files.look().broken.unwrap();
+        assert!(said.contains("line 2"), "{said}");
+        std::fs::write(&config, "{\n  \"method\": \"AIzaSECRET\"\n}").unwrap();
+        let said = files.look().broken.unwrap();
+        assert!(said.contains("not one ssoxy takes"), "{said}");
     }
 
     #[test]

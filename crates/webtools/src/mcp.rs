@@ -45,6 +45,9 @@ pub struct Server<B: Acts + 'static> {
     tasks: rmcp::task_manager::TaskManager,
     /// How many tool calls are running, for [`Server::idle`].
     calls: Arc<std::sync::atomic::AtomicUsize>,
+    /// The tasks whose end the host has not read: rmcp keeps a finished one for the host's
+    /// `tasks/get` until its time is up, and no other server has it. For [`Server::idle`].
+    unread: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
@@ -55,6 +58,7 @@ impl<B: Acts + 'static> Clone for Server<B> {
             acting: self.acting.clone(),
             tasks: self.tasks.clone(),
             calls: self.calls.clone(),
+            unread: self.unread.clone(),
             tool_router: self.tool_router.clone(),
         }
     }
@@ -643,15 +647,20 @@ impl<B: Acts + 'static> Server<B> {
             web: Arc::new(web),
             tasks: Default::default(),
             calls: Default::default(),
+            unread: Default::default(),
             tool_router,
         }
     }
 
     /// Whether a replacement would lose nothing this server holds: no call is running, no task is
-    /// working, and no plan waits for the user's answer (ADR 0084).
+    /// working or finished with its answer unread by the host, and no plan waits for the user's
+    /// answer (ADR 0084). A task the host never reads is dropped when rmcp evicts it, after its
+    /// time and as long again.
     fn idle(&self) -> bool {
+        let mut unread = self.unread.lock().expect("unread tasks lock");
+        unread.retain(|id| self.tasks.get_task(id).is_ok());
         self.calls.load(std::sync::atomic::Ordering::SeqCst) == 0
-            && self.tasks.running_task_count() == 0
+            && unread.is_empty()
             && self.acting.plans.is_empty()
     }
 
@@ -1136,6 +1145,12 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         _: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
         let task = self.tasks.get_task(&request.task_id)?;
+        if task.status().is_terminal() {
+            self.unread
+                .lock()
+                .expect("unread tasks lock")
+                .remove(&request.task_id);
+        }
         Ok(rmcp::model::GetTaskResult::new(task))
     }
 

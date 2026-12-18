@@ -153,6 +153,7 @@ impl<B: Acts + 'static> Server<B> {
                         }
                     })
                 });
+                (self.unread.lock().expect("unread tasks lock")).insert(task.task_id.clone());
                 Ok(CallToolResponse::Task(CreateTaskResult::new(task)))
             }
         }
@@ -277,6 +278,87 @@ mod tests {
         assert!(got.get("isError").is_some(), "{got}");
         let gone = host.ask("tasks/get", json!({ "taskId": "x" })).await;
         assert!(gone["error"].is_object(), "{gone}");
+    }
+
+    /// ADR 0084: a replacement must lose neither a call that runs nor the answer of a task the host
+    /// has not read yet, which only this server has.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_is_not_idle_until_the_host_has_read_a_finished_task() {
+        let server = Server::new(
+            crate::tools::tests::captcha_web(),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        );
+        let probe = server.clone();
+        assert!(probe.idle());
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+        let task = host.ask("tools/call", google()).await;
+        let id = task["taskId"].as_str().unwrap().to_owned();
+        let asking = until(&mut host, &id, &["input_required"]).await;
+        assert!(!probe.idle(), "the task is working");
+        let key = asking["inputRequests"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap();
+        let accept = json!({ key: { "action": "accept", "content": {} } });
+        host.ask(
+            "tasks/update",
+            json!({ "taskId": id, "inputResponses": accept }),
+        )
+        .await;
+        // The call ends by itself. rmcp counts the task as done from then on, and keeps its
+        // answer for the host's `tasks/get`.
+        let finished = || probe.tasks.get_task(&id).unwrap().status().is_terminal();
+        for _ in 0..100 {
+            if finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(finished());
+        assert_eq!(probe.tasks.running_task_count(), 0);
+        assert!(!probe.idle(), "the host has not read the answer");
+        until(&mut host, &id, &["completed", "failed"]).await;
+        assert!(probe.idle(), "the host has read it");
+    }
+
+    #[tokio::test]
+    async fn a_server_is_not_idle_while_a_call_runs() {
+        let server = Server::new(
+            crate::tools::tests::stalled_web(),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        );
+        let loading = crate::tools::tests::gate(&server.web);
+        let probe = server.clone();
+        assert!(probe.idle());
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+        let fetch = json!({ "name": "fetch", "arguments": { "url": "https://example.com/" } });
+        let id = host.send("tools/call", fetch).await;
+        for _ in 0..500 {
+            if loading.try_lock().is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(loading.try_lock().is_err(), "the load is not running");
+        assert!(!probe.idle(), "a call is running");
+        host.notify(
+            "notifications/cancelled",
+            json!({ "requestId": id, "reason": "test" }),
+        )
+        .await;
+        for _ in 0..500 {
+            if probe.idle() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(probe.idle(), "the call ended with its cancel");
     }
 
     #[tokio::test]

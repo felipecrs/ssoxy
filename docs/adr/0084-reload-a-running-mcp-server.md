@@ -55,8 +55,9 @@ The process the host starts becomes a relay, and the server runs as its child.
 - The relay (`crates/core/src/reload.rs`) holds the host's stdin and stdout for as long as the host
   keeps them. It runs this same program, with the same arguments, as the *worker*
   (`SSOXY_WORKER` in its environment, so that it does not supervise in turn). It passes lines in
-  both directions and notes the ones that matter: `initialize`, `notifications/initialized`, and
-  which request ids are in flight each way.
+  both directions and notes the ones that matter: `initialize` and its answer (for
+  `tools.listChanged`), `notifications/initialized`, and which request ids are in flight each way.
+  It reads no tool result.
 - Every two seconds it looks at a fingerprint of the files (`Print`): the parsed config minus
   `web.settings`, the user's catalog folder, and the program file a restart would run
   (`shim::selected_exe`: the `global` link of a mise install if it is a file, else the file itself,
@@ -65,21 +66,29 @@ The process the host starts becomes a relay, and the server runs as its child.
 - On a change it starts a second worker, sends it the host's `initialize` again with the same id and
   discards the answer, then `notifications/initialized`. Make before break: while this happens the
   first worker serves the host. A second worker that exits, refuses, or does not answer in 30 seconds
-  is killed, and the first goes on.
+  is killed, and the first goes on. The start is tried again 10 s and then 20 s later, three tries
+  in all, and then not until the files change: a program just written may be held by a scanner for
+  a moment. It is said once when it first fails and once when it is given up, and logged once.
 - When the second is ready and nothing is in flight in either direction, the relay asks the first
   with a request of its own, `ssoxy/handover` (id `ssoxy:handover`, never a host's). The worker
-  answers whether it is idle: the web server has no call running, no rmcp task and no plan waiting
-  for a person; the bridge has no request open except the long ones that may be asked again
+  answers whether it is idle: the web server has no call running, no task and no plan waiting for a
+  person, and no finished task whose result the host has not read (rmcp keeps one for the host's
+  `tasks/get`, nothing else has it, and it drops it a time limit after the call ended: 25 minutes
+  with the default engines. A host that never reads it holds the swap that long); the bridge has no request open except the long ones that may be asked again
   (`subscriptions/listen`) and no sign-in asked. On `true` the relay closes its stdin, which ends a
   worker the way the host's EOF does, and holds what the host sends meanwhile. When the first has
   ended, the relay sends the held lines to the second, in order, once. On `false` it asks again at the
-  next look.
+  next look. If the second dies after the first agreed, nothing can serve the host and the held lines
+  are lost: the relay says so and ends with 70 (a failure), so a host that restarts failed servers
+  does. Starting a third worker there would need the relay to run without a worker while it
+  replays the handshake, which is not worth the code for a window of milliseconds.
 - A config that does not parse, a worker that fails to start, and a second that does not answer leave
   the first running. ssoxy says so on stderr and on the desktop (`notify`, so `--notify never` silences
-  it), once for that content of the files; a different change tries again. A warning inside the next
-  tool answer (ADR 0038's `warnings`) would be better for a host that shows neither, but the relay
-  does not parse answers, and doing so would put it in the middle of every tool result. It is a
-  known gap.
+  it), once for that content of the files; a different change tries again. What it says about a
+  file that does not parse is where it is wrong (`Config::unreadable`): never what a value was,
+  because serde's text quotes it, and a mistyped `web.settings` entry may hold an API key. A warning
+  inside the next tool answer (ADR 0038's `warnings`) would be better for a host that shows neither,
+  but the relay would have to rewrite tool results to put it there. It is a known gap.
 - If both workers announced `tools.listChanged` in their `initialize` answer, the relay tells the host
   `notifications/tools/list_changed` after the swap, since a new config or program can change the
   tools.
@@ -87,7 +96,13 @@ The process the host starts becomes a relay, and the server runs as its child.
   `false` in the file also stops the swaps of a running server. It also does not start when stdin is
   a terminal, where there is no host to keep a session for.
 - The relay records `reload` events in the local log (ADR 0042): `command`, `outcome`, `duration_ms`.
-  The worker records nothing for the command, so each command is logged once.
+  The worker records no line for the command's end, so each command is logged once. It does note
+  the command for its waits (ADR 0059: "Waiting now" shows an allow or a sign-in the server waits
+  for), and writes them under the relay's process id (`SSOXY_RELAY_PID`), so the dashboard lists one
+  process for the server the host started.
+- The relay ends on SIGINT, SIGTERM and SIGHUP (Ctrl-C on Windows) by passing the signal to the
+  worker and waiting 900 ms for it, as `run` does; `web mcp` ends cleanly on SIGHUP, so a relay that
+  died of it would take that cleanup with it.
 
 ### Why a relay, and not an exec or a spawn-and-exit in place
 
@@ -136,9 +151,16 @@ descriptors, and a Tokio reader that has a line half read cannot hand it to the 
   the desktop, not in the next answer; `mcp --port`, `run` and the shims do not reload; what a host
   set after `initialize` (a log level, a subscription) is not sent again; a host that never sends
   `notifications/initialized` is never swapped; the bridge starts a new session with the remote
-  server; a second worker that dies after the first agreed ends the relay, which the host sees as the
-  server ending, as it does today when a server crashes; the PATH fallback for Homebrew on Linux (the
+  server; the PATH fallback for Homebrew on Linux (the
   file is gone when brew upgrades) is read from the code and not tried.
+- The relay reads the files every two seconds on the thread that passes the host's lines (a few
+  `stat`s and a parse of the config). A network drive that stalls there stalls the host's traffic
+  with it. Not fixed: the look would have to run off the loop (`spawn_blocking`, its answer read
+  on the next tick), a change to the relay's loop that this decision does not include.
+- When the bridge is replaced, the replayed `initialize` makes the new bridge read the user's
+  session and start a session with the remote server before the first one has stepped down. Under
+  the `capture` method that could take the screen, and signed out it could open the login page
+  (which ssoxy dedupes to one a minute). Not verified: no test signs out, or captures, under a swap.
 - The default is on. A server that the user wants frozen sets `"reload": false`. The cost of a
   wrong default on is a relay process and a swap the user did not ask for; the cost of a wrong
   default off is the issue itself.
@@ -152,5 +174,6 @@ new method name, not a new meaning for this one.
 
 No real MCP host was used, and no real site: the tests use fake workers, ssoxy's own binary on pipes
 (the web server with `"method": "cookies"` and no page loaded, and a bridge to the test crate's fake
-remote server), and the host scripts above. macOS and Linux were not run. Unix `exec` is judged from
-its documentation, not from a run.
+remote server), and the host scripts above. The tests of the relay run in CI on Linux, macOS and
+Windows (the pull request's `ci` jobs); the host experiments and the measurements were run on
+Windows only. Unix `exec` is judged from its documentation, not from a run.

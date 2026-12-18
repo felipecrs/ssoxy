@@ -244,23 +244,84 @@ fn a_program_replaced_on_disk_is_run_by_the_server_that_keeps_running() {
     assert!(host.close().success());
 }
 
-/// `"reload": false` in the file, or `SSOXY_RELOAD=0`, leaves the server as it started.
+/// How many processes `pid` started that run now.
+fn children(pid: u32) -> usize {
+    #[cfg(unix)]
+    let out = Command::new("pgrep")
+        .args(["-P", &pid.to_string()])
+        .output();
+    #[cfg(windows)]
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command"])
+        .arg(format!(
+            "(Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}').ProcessId"
+        ))
+        .output();
+    let out = out.expect("listing the processes");
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .count()
+}
+
+/// By default the process the host started is a relay with the server as its child; with
+/// `"reload": false` in the file, or `SSOXY_RELOAD=0`, there is no relay, and a change of the file
+/// changes nothing in the running server.
 #[test]
 fn reload_can_be_turned_off() {
+    let args = ["web", "mcp", "--browser", "chrome"];
+    let on = r#"{ "method": "cookies" }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::start(Path::new(BIN), &args, dir.path(), on);
+    host.initialize();
+    assert_eq!(
+        children(host.child.id()),
+        1,
+        "the server is the relay's child"
+    );
+    assert!(host.close().success());
+
+    let off_in_the_file = (r#"{ "method": "cookies", "reload": false }"#, Vec::new());
+    let off_in_the_environment = (on, vec![("SSOXY_RELOAD", "0")]);
+    for (config, env) in [off_in_the_file, off_in_the_environment] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = Host::start_with(Path::new(BIN), &args, dir.path(), config, &env);
+        host.initialize();
+        assert_eq!(children(host.child.id()), 0, "no relay: {config} {env:?}");
+        host.config(&config.replace("}", r#", "allow": ["a.example"] }"#));
+        std::thread::sleep(Duration::from_secs(6));
+        let said = host.stderr.lock().unwrap().clone();
+        assert!(!said.contains("config changed"), "{said}");
+        assert!(tools(&host.call(2, "tools/list", json!({}))) > 5);
+        assert!(host.close().success());
+    }
+}
+
+/// The log lines a worker writes name the relay's process, which is the one the dashboard lists
+/// (ADR 0059): without the command noted in the worker, they are not written at all, and the
+/// strip of what waits for you stays empty for a server a host started.
+#[test]
+fn a_workers_log_lines_carry_the_relays_pid() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["web", "mcp", "--browser", "chrome"];
-    let mut host = Host::start(
-        Path::new(BIN),
-        &args,
-        dir.path(),
-        r#"{ "method": "cookies", "reload": false }"#,
-    );
+    let config = r#"{ "method": "cookies" }"#;
+    let env = [("SSOXY_WORKER", "1"), ("SSOXY_RELAY_PID", "4242421")];
+    let mut host = Host::start_with(Path::new(BIN), &args, dir.path(), config, &env);
     host.initialize();
-    host.config(r#"{ "method": "cookies", "reload": false, "allow": ["a.example"] }"#);
-    std::thread::sleep(Duration::from_secs(7));
-    assert!(!host.stderr.lock().unwrap().contains("reloaded"));
-    assert!(tools(&host.call(2, "tools/list", json!({}))) > 5);
+    let log = dir.path().join("home").join("log.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains(r#""pid":4242421"#) && text.contains(r#""outcome":"running""#) {
+            // It wrote the running line and no line for the command's end: the relay does.
+            assert!(!text.contains(r#""exit""#), "{text}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "no running line in {text:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert!(host.close().success());
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!text.contains(r#""exit""#), "{text}");
 }
 
 /// The bridge too: the same session goes on with a new bridge, which starts a new session with the

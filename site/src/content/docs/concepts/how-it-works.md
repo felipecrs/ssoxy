@@ -198,11 +198,14 @@ server once.
 
 What a swap waits for:
 
-- The first server has nothing in flight. For `web mcp` that is no call running, no
-  call held open for you to sign in or confirm, and no [action](/web/actions/) plan waiting for
-  your answer. For `mcp` it is
-  no request open and no sign-in being asked. A busy server is asked again every two seconds, so
-  the swap comes when the call ends.
+- The first server has nothing in flight. For `web mcp` that is no call running, no call held open
+  for you to sign in or confirm, no [action](/web/actions/) plan waiting for your answer, and no
+  task whose result your host has not read yet. A host that takes tasks, as Claude Code does,
+  reads a finished one with its next poll, and the new server could not tell it about a task it
+  never ran. A host that never reads it holds the swap until the server drops the task, 25 minutes
+  after the call ended (more with more search engines). For `mcp` it is no request open and no
+  sign-in being asked. A busy server is asked again every two seconds, so the swap comes when the
+  call ends.
 - The change stays the same for one look. Saving a file twice in a row makes one swap.
 
 What counts as a change:
@@ -214,11 +217,14 @@ What counts as a change:
 | ssoxy | The file a restart would run: the version mise's `global` link points to, else the file itself (an install over it, or Homebrew's link), else the same name on the `PATH` |
 
 A config file that no longer parses does not take the server down. The running server keeps what it
-had, ssoxy says why on stderr, which your host usually keeps in its log, and shows a notification
-unless `--notify never` or `SSOXY_NOTIFY=never` is set. It tries again when the file changes.
-A new ssoxy that does not start, or does not answer `initialize` in 30 seconds, is handled the same
-way. The relay does not put the warning inside the next tool answer, so a host that shows neither
-stderr nor notifications shows nothing.
+had, ssoxy says where the file is wrong on stderr, which your host usually keeps in its log, and
+shows a notification unless `--notify never` or `SSOXY_NOTIFY=never` is set. It never says what a
+value was, because it may be a setting such as an API key. It tries again when the file changes. A
+new ssoxy that does not start, or does not answer `initialize` in 30 seconds, leaves the running
+server too. It is tried again 10 seconds later, and once more 20 seconds after that, three tries in
+all, then left until the files change again, so a program that a virus scanner holds for a moment
+still gets in. The relay does not put the warning inside the next tool answer, so a host that shows
+neither stderr nor notifications shows nothing.
 
 Where it does not apply:
 
@@ -230,6 +236,8 @@ Where it does not apply:
   in the middle of a handshake.
 - What a host set after `initialize`, such as a log level or a subscription, is not sent to the new
   server. `mcp` starts a new session with the remote server, and ends the old one.
+- If the new server ends while it takes over from the old one, nothing is left to serve the host:
+  the server ends with code 70 and says so, and your host starts it again.
 - When the new server announces that its tools can change, the relay sends the host
   `notifications/tools/list_changed`, so a host that listens reads the list again.
 

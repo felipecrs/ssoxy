@@ -764,6 +764,42 @@ impl Config {
         }
     }
 
+    /// What to say on a screen about the file at `path` that [`Config::load`] refused with
+    /// `error`: where its syntax breaks, or the line of a value ssoxy does not take. Never the
+    /// value: serde's own text quotes it, and it may be a setting such as an API key.
+    pub fn unreadable(path: &Path, error: &anyhow::Error) -> String {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let options = jsonc_parser::CollectOptions::default();
+        let why = match jsonc_parser::parse_to_ast(text, &options, &JSONC) {
+            // The syntax errors' text is fixed: a kind, a line and a column.
+            Err(e) => e.to_string(),
+            Ok(_) => {
+                let said = format!("{error:#}");
+                let words: Vec<&str> = said
+                    .rfind(" on line ")
+                    .map(|i| said[i..].split_whitespace().collect())
+                    .unwrap_or_default();
+                let number = |w: &str| {
+                    let n = w.bytes().take_while(u8::is_ascii_digit).count();
+                    (n > 0).then(|| w[..n].to_owned())
+                };
+                match words.as_slice() {
+                    ["on", "line", line, "column", column, ..] => {
+                        match (number(line), number(column)) {
+                            (Some(l), Some(c)) => {
+                                format!("a value is not one ssoxy takes, on line {l} column {c}")
+                            }
+                            _ => "a value is not one ssoxy takes".to_owned(),
+                        }
+                    }
+                    _ => "a value is not one ssoxy takes".to_owned(),
+                }
+            }
+        };
+        format!("{}: {why}", path.display())
+    }
+
     /// What the file holds, as JSON with every key as written: a `false` that the structs leave
     /// out when they write the config back is here, and so is a key this version does not know.
     pub fn raw(&self) -> Option<Value> {
