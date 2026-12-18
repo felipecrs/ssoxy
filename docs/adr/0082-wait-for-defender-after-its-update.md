@@ -54,9 +54,13 @@ The step waits for Defender to answer, and still fails when it never does.
 - The wait follows an `Update-MpSignature` that failed, and the update then runs once more: the
   restart cut the first one off, or it ended with errors. The second case is not rare. In 6 of the
   144 passing jobs (4%) the first update failed in about 0.2 s with "completed with errors" while
-  Defender was healthy. They now take this path: no wait, and a second update, which took 0.5 to 58 s
-  (median 1.4 s) in the passing jobs where it ran. In any other job the wait replaces the step's
-  second status, so it makes the same calls as before, plus one `Get-Service`, and waits 0 s.
+  Defender was healthy. They now take this path: no wait, and a second update. Whether it helps
+  there is not shown. The one job found where it ran (`e2e-windows-vm / build` 154832764225, on
+  master `a2eccc3f`, 2026-12-18) failed again in 0.19 s with the same words and passed on the
+  signatures it had. So the retry costs next to nothing in that case, and is unproven. (For
+  comparison, a first update that worked took 0.5 to 58 s, median 1.4 s, in the 138 passing jobs
+  where it did.) In any other job the wait replaces the step's second status, so it makes the same
+  calls as before, plus one `Get-Service`, and waits 0 s.
 - The scan, the EICAR check and the exclusions stay as they were.
 
 The numbers: 2 minutes is a guess. In the runner-images report Defender's service was up 26 s after
@@ -84,8 +88,9 @@ path, as it could before.
   have taken up to 3 minutes more, if the service comes back within 2.
 - If it takes longer, the step fails with "Defender did not answer in 12 tries over about 2 minutes",
   not with a cmdlet error, and the number is the one thing to change.
-- The step has a TODO to go once runners start with the newer platform. [#15542](https://github.com/actions/runner-images/issues/15542)
-  is related, not the same: it is about the I/O and CPU of Defender's updates. Its maintainers say
-  Defender updates itself on a live runner, a platform update included
+- The step has a TODO to go once runners start with the newer platform. This ADR tracks it: no
+  upstream issue names this failure yet. [#15542](https://github.com/actions/runner-images/issues/15542)
+  is related only: it is about the I/O and CPU of Defender's updates. Its maintainers say Defender
+  updates itself on a live runner, a platform update included
   ([comment](https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162)), and
   they do not name this failure.

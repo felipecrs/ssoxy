@@ -83,10 +83,10 @@ jobs:
       # answers, for about 2 minutes (a guess: nothing measured how long the restart takes, and the
       # warning lines below time it), and fail if it never does: a scan that did not run is not a
       # clean verdict.
-      # TODO: remove once runners start with the newer platform. Related, not the same:
-      # https://github.com/actions/runner-images/issues/15542 is about the I/O and CPU of these
-      # updates, and its maintainers say Defender updates itself on a live runner, a platform update
-      # included, without naming this failure.
+      # TODO: remove once runners start with the newer platform. ADR 0082 tracks it: no upstream
+      # issue names this failure yet. https://github.com/actions/runner-images/issues/15542 is
+      # related only: it is about the I/O and CPU of these updates, and its maintainers say Defender
+      # updates itself on a live runner, a platform update included.
       - name: Scan the binary with Microsoft Defender
         shell: pwsh
         run: |

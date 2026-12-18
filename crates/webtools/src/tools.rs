@@ -1802,12 +1802,16 @@ impl<B: Browse> Web<B> {
             f.message = format!("{} {why}", f.message);
         }
         f.host = Some(host.to_owned());
-        // ssoxy's own browser has no tab of the user's to answer a bot check in.
+        // ssoxy's own browser has no tab of the user's to answer a bot check in. Under `extension`
+        // it is there because of `render`.
         if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
+            let fix = match self.method {
+                "extension" => "drop `render` (`--render`, `web.render`)",
+                _ => "switch to the extension method",
+            };
             f.user = Some(format!(
-                "{} showed ssoxy's own browser a captcha or bot check, and it has no tab for you \
-                 to answer it in: switch to the extension method, so the page loads in your \
-                 browser, or use another source.",
+                "a captcha or bot check on {} met ssoxy's own browser, which has no tab for you to \
+                 answer it in: {fix}, so the page loads in your browser, or use another source.",
                 e.site()
             ));
         }
@@ -8900,7 +8904,8 @@ pub(crate) mod tests {
     }
 
     /// A bot check in ssoxy's own browser is not for the user to answer in a tab of theirs, as it is
-    /// under the extension.
+    /// under the extension: under `cookies` and `capture` they switch method, and under `extension`
+    /// with `render` (ssoxy's own browser too) they drop `render`.
     #[tokio::test]
     async fn a_bot_check_in_ssoxys_own_browser_has_no_tab_for_the_user() {
         let check = || Refusal::Challenge {
@@ -8908,22 +8913,32 @@ pub(crate) mod tests {
             url: "https://shop.test/sorry".into(),
             by: "its path".into(),
         };
-        let user = |via| async move {
-            let w = web_with(via, Fake::default());
+        let user = |via, method: &'static str| async move {
+            let w = web_with(via, Fake::default()).with_method(method);
             let failed = w
                 .refused(check(), "shop.test", false, false, Walled::No, None, false)
                 .await;
             Failure::of(&failed).user.unwrap()
         };
-        let own = user(Via::Own).await;
+        for method in ["cookies", "capture"] {
+            let own = user(Via::Own, method).await;
+            assert!(
+                own.starts_with("a captcha or bot check on shop.test met ssoxy's own browser")
+                    && own.contains("switch to the extension method")
+                    && !own.contains("render")
+                    && !own.contains("tab of your own browser"),
+                "{method}: {own}"
+            );
+        }
+        let render = user(Via::Own, "extension").await;
         assert!(
-            own.starts_with("shop.test showed ssoxy's own browser a captcha")
-                && own.contains("extension method")
-                && !own.contains("tab of your own browser"),
-            "{own}"
+            render.starts_with("a captcha or bot check on shop.test met ssoxy's own browser")
+                && render.contains("drop `render`")
+                && !render.contains("switch to the extension method"),
+            "{render}"
         );
         assert_eq!(
-            user(Via::User).await,
+            user(Via::User, "extension").await,
             "answer shop.test's captcha or bot check in its tab of your own browser."
         );
     }

@@ -58,7 +58,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 
 | Reason | What the user does |
 |--------|--------------------|
-| `captcha` | Answers the site's captcha or bot check, in its tab of their own browser. |
+| `captcha` | Answers the site's captcha or bot check, in its tab of their own browser. When ssoxy's own browser met it (`cookies`, `capture`, or `extension` with `render`), no tab of theirs has it: they switch to the extension method, or drop `render`, or the agent uses another source. |
 | `sign_in` | Signs in to the site, in their own browser. |
 | `consent` | Answers the site's cookie consent page. |
 | `subscription` | Has the site's paid plan, or signs in there with the account that has it, in their own browser. |
