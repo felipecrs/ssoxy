@@ -105,7 +105,8 @@ pub enum Backend {
     /// The browser ssoxy's config picks: the user's, through the extension, or ssoxy's own.
     #[default]
     Auto,
-    /// Only the user's own browser: the site turns automated browsers away.
+    /// Only the user's own browser, through the extension: the site turns automated browsers
+    /// away. Its pages load nowhere else, whether their host is in `allow` or not.
     User,
 }
 
@@ -1379,12 +1380,19 @@ impl Sites {
         })
     }
 
-    /// Which browser the site at `host` wants, by its definition; `auto` with none.
-    pub fn backend(&self, host: &str) -> Backend {
-        self.0
-            .iter()
-            .find(|s| s.session().iter().any(|p| browser::matches(p, host)))
-            .map_or(Backend::Auto, |s| s.browser)
+    /// Which browser the site that `url` is a page of wants, by its definition; `auto` with
+    /// none. Of the sites on its host, the one whose `url` it fits best ([`Site::fit`]), the
+    /// first when it fits none: Google Shopping's address is Google's with `udm=28`.
+    pub fn backend(&self, url: &Url) -> Backend {
+        let host = url.host_str().unwrap_or_default();
+        let mut best: Option<(&Site, usize)> = None;
+        for s in self.0.iter().filter(|s| s.covers(host)) {
+            let fit = s.fit(url);
+            if best.is_none_or(|(_, most)| fit > most) {
+                best = Some((s, fit));
+            }
+        }
+        best.map_or(Backend::Auto, |(s, _)| s.browser)
     }
 
     /// The names of the sites of `kind` searched by default, for tool descriptions: "Google,
@@ -1813,6 +1821,40 @@ impl Site {
             true => self.host().into_iter().collect(),
             false => self.session.clone(),
         }
+    }
+
+    /// Whether `host` has this site's pages: the hosts of its `session`, and its actions' origins.
+    fn covers(&self, host: &str) -> bool {
+        self.session().iter().any(|p| browser::matches(p, host))
+            || (self.actions.values().flat_map(|a| &a.origins)).any(|o| o.host_str() == Some(host))
+    }
+
+    /// How closely `url` is a page of this site's own, by its `url`: how many parts of that
+    /// address that the query doesn't fill (its path, each query parameter that has a fixed
+    /// value) `url` has too, or 0 when it lacks one of them. Two sites on a host, Google's search
+    /// and its shopping, differ in such a parameter (`udm=28`).
+    fn fit(&self, url: &Url) -> usize {
+        let Some(template) = self.url.as_deref() else {
+            return 0;
+        };
+        let Ok(own) = Url::parse(template) else {
+            return 0;
+        };
+        let mut parts = 0;
+        // `{...}` in the path stays in the template's text, where `Url` has encoded it.
+        if !template.split('?').next().unwrap_or_default().contains('{') && own.path() != "/" {
+            if !crate::page::under_path(own.path(), url.path()) {
+                return 0;
+            }
+            parts += 1;
+        }
+        for (k, v) in own.query_pairs().filter(|(_, v)| !v.contains('{')) {
+            if !url.query_pairs().any(|p| p == (k.clone(), v.clone())) {
+                return 0;
+            }
+            parts += 1;
+        }
+        parts
     }
 
     /// How this site writes its prices and counts. Results read from JSON write numbers as
@@ -2878,6 +2920,41 @@ mod tests {
         assert!(at(&s, "/maps/search/x"));
         assert!(!at(&s, "/aclk?adurl=x"));
         assert_eq!(s.session_hosts()["www.google.com"], ["/search", "/maps"]);
+    }
+
+    /// ADR 0085: a page is of the site on its host whose `url` it fits best, so that two sites
+    /// that share a host (Google's search and shopping) each get their own `browser`; one that
+    /// fits none is the first site's; an action-only site has its actions' hosts.
+    #[test]
+    fn a_page_takes_the_browser_of_the_site_whose_address_it_fits() {
+        let s = Sites::built_in().unwrap();
+        let at = |url: &str| s.backend(&Url::parse(url).unwrap());
+        let google = "https://www.google.com";
+        assert_eq!(at(&format!("{google}/search?q=x")), Backend::Auto);
+        assert_eq!(at(&format!("{google}/search?q=x&udm=28")), Backend::User);
+        assert_eq!(
+            at(&format!("{google}/search?udm=28&q=x&prds=a:1")),
+            Backend::User
+        );
+        assert_eq!(at(&format!("{google}/search?q=x&udm=2")), Backend::Auto);
+        // Hotels and Flights have a path of their own; a page that fits none is the first site's.
+        assert_eq!(
+            at(&format!("{google}/travel/search?q=x&hl=pt-BR&gl=br")),
+            Backend::Auto
+        );
+        assert_eq!(at(&format!("{google}/travel/hotels/x")), Backend::Auto);
+        assert_eq!(at(&format!("{google}/maps?udm=28")), Backend::Auto);
+        // On a host with one site, every page is its, fitting its `url` or not.
+        assert_eq!(at("https://www.casasbahia.com.br/p/123"), Backend::User);
+        assert_eq!(
+            at("https://www.facebook.com/marketplace/item/1/"),
+            Backend::User
+        );
+        // An action-only site has its actions' origins.
+        assert_eq!(at("https://store.epicgames.com/en-US/p/x"), Backend::User);
+        assert_eq!(at("https://www.epicgames.com/id/login"), Backend::User);
+        assert_eq!(at("https://www.meliuz.com.br/desconto/x"), Backend::User);
+        assert_eq!(at("https://example.test/"), Backend::Auto);
     }
 
     /// A file of `count` search sites, each reading its title with `matches`.

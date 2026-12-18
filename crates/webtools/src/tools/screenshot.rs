@@ -103,7 +103,7 @@ impl<B: Browse> Web<B> {
                 Failure::new(Code::InvalidInput, format!("`{url}` is not a URL: {e}"))
             })?;
             check(&shoot)?;
-            let backend = self.sites.backend(url.host_str().unwrap_or_default());
+            let backend = self.sites.backend(&url);
             let load = Load {
                 ready: shoot.selector.clone(),
                 shoot: Some(Box::new(shoot.clone())),
