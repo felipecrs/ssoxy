@@ -29,12 +29,13 @@ jobs:
       # The CRT is linked statically via .cargo/config.toml (every Windows MSVC target), so these
       # binaries run on the VM's clean Windows LTSC, which has no Visual C++ redistributable.
     steps:
-      # Windows Update and Defender update themselves while the job runs, and the Defender scan below
-      # failed with "Provider load failure" in every run on image 20261213.340.1 (5 of 5) and in
-      # 2 of 68 on 20261207.335.1. This is the runner-images team's partial workaround: it stops the
-      # Windows Update scan and install, not Defender's first update or the platform update about
-      # 10 minutes after boot
-      # (https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162).
+      # Windows Update and Defender update themselves while the job runs. This is the runner-images
+      # team's partial workaround: it stops the Windows Update scan and install, not Defender's first
+      # update or the platform update about 10 minutes after boot
+      # (https://github.com/actions/runner-images/issues/15542#issuecomment-7766876162). It does not
+      # stop the failure of the Defender scan below, which depends on the platform the runner starts
+      # with, not on its image: the 6 jobs that began on the old platform after it was added failed too
+      # (docs/adr/0082-wait-for-defender-after-its-update.md).
       # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled out.
       - name: Stop background updates
         # Best effort: a command that throws on a future image must not fail the job.
@@ -79,10 +80,13 @@ jobs:
       # "Provider load failure" (or says it is not running) and MpCmdRun fails with 0x800106ba. That
       # was 15 of the 15 such runs from 2026-12-15 to 2026-12-17, and none of the 112 that began on
       # the newer one (docs/adr/0082-wait-for-defender-after-its-update.md). So wait until it
-      # answers, for 2 minutes at most, and fail if it never does: a scan that did not run is not a
+      # answers, for about 2 minutes (a guess: nothing measured how long the restart takes, and the
+      # warning lines below time it), and fail if it never does: a scan that did not run is not a
       # clean verdict.
-      # TODO: remove once https://github.com/actions/runner-images/issues/15542 is fixed and rolled
-      # out, so a new runner already has the platform.
+      # TODO: remove once runners start with the newer platform. ADR 0082 tracks it: no upstream
+      # issue names this failure yet. https://github.com/actions/runner-images/issues/15542 is
+      # related only: it is about the I/O and CPU of these updates, and its maintainers say Defender
+      # updates itself on a live runner, a platform update included.
       - name: Scan the binary with Microsoft Defender
         shell: pwsh
         run: |
@@ -94,9 +98,9 @@ jobs:
                 if ($status.AMRunningMode -eq 'Normal' -and $status.AntivirusSignatureVersion) { return $status }
                 Write-Warning "Defender is not ready (running mode '$($status.AMRunningMode)'), try $attempt of 12"
               } catch { Write-Warning "Defender is not ready, try $attempt of 12: $_" }
-              Start-Sleep -Seconds 10
+              if ($attempt -lt 12) { Start-Sleep -Seconds 10 }
             }
-            throw 'Defender did not answer within 2 minutes of its update, so there is no scan to trust'
+            throw 'Defender did not answer in 12 tries over about 2 minutes, so there is no scan to trust'
           }
           $prefs = Get-MpPreference
           if ($prefs.ExclusionPath) { Remove-MpPreference -ExclusionPath $prefs.ExclusionPath }
@@ -104,7 +108,8 @@ jobs:
           Get-MpComputerStatus | Format-List AMProductVersion, RealTimeProtectionEnabled, AntivirusSignatureVersion
           try { Update-MpSignature } catch {
             Write-Warning "signature update failed: $_"
-            # Once the service is back, take the signatures again, since the first try did not finish.
+            # Either the restart cut the first try off, or it ended with errors with Defender healthy:
+            # once the service answers, take the signatures again.
             $null = Wait-Defender
             try { Update-MpSignature } catch { Write-Warning "signature update failed again: $_" }
           }

@@ -148,8 +148,9 @@ fn refusal(e: &anyhow::Error, browser: &str) -> String {
     match code {
         Some(METHOD_NOT_FOUND) => format!("{browser} can't load extensions that ssoxy hands it"),
         _ => format!(
-            "{browser} refused it: it may be a Manifest V2 extension (Chrome 139 and later does \
-             not load them), or a policy of your organization may block extensions"
+            "{browser} refused it: it may be a Manifest V2 extension (Chrome 139 and later, and \
+             the browsers built on it that follow Chrome, do not load them), or a policy of your \
+             organization may block extensions"
         ),
     }
 }

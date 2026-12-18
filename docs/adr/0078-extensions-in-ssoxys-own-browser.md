@@ -47,14 +47,14 @@ over for the sites the user allowed, and the list runs in it.
   A browser that stops answering ends the loading at that folder, which says how many were not
   tried: `own()` holds the browser's lock while it loads, so each further call that waited out its
   30 seconds would hold every page up as long again. That warning says only what ssoxy knows. A
-  timeout is "may not have loaded": a slow load may still finish after ssoxy stopped waiting (no
-  slow load was produced to see it), and the warning claims nothing of the page, because a browser
-  that hangs fails the call itself. A browser
-  that closed the connection, and one that said a policy disallows remote debugging, have their own
-  words. "Before the first page" means the browser accepted the extension, not that it finished
-  starting: a large one may not have acted on the first page. What the warnings say is ssoxy's own
-  words: a browser's refusal can name a file inside the extension (`Could not load file '…'`), and
-  the contents of an extension, its file names included, are not ssoxy's to print.
+  timeout is "may not have loaded": a slow load may still finish after ssoxy stopped waiting
+  (nothing the tests ran was slow enough to show it, so it is a possibility, not an observation),
+  and the warning claims nothing of the page, because a browser that hangs fails the call itself. A
+  browser that closed the connection, and one that said a policy disallows remote debugging, have
+  their own words. "Before the first page" means the browser accepted the extension, not that it
+  finished starting: a large one may not have acted on the first page. What the warnings say is
+  ssoxy's own words: a browser's refusal can name a file inside the extension (`Could not load
+  file '…'`), and the contents of an extension, its file names included, are not ssoxy's to print.
 - **The folder is a full path or `~/…`.** A relative path would name another folder wherever ssoxy
   runs from, as a relative program in a site's `command` would. It is not refused when the
   file is read: a path for another machine is how a shared dotfiles repository looks, so it is a

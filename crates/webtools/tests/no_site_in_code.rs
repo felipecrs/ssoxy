@@ -32,7 +32,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("ui/src/", "google", "Chrome's window name"),
     // TODO: remove once the site format can say how compare_prices treats a site's offers (its
     // steps 3 and 4: an offer whose link opens the aggregator's page keeps its listed price, and
-    // is looked up for cashback by its seller, not by a store id): #TBD
+    // is looked up for cashback by its seller, not by a store id). No issue tracks this yet.
     (
         "webtools/src/mcp/prompts.rs",
         "google",
