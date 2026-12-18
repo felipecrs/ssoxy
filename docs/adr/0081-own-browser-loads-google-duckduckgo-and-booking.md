@@ -8,6 +8,9 @@ page. Builds on
 [ADR 0056](0056-own-browser-lab-and-leaks.md) (the marks of automation hidden),
 [ADR 0058](0058-quiet-fetch.md) (the quiet fetch before the browser) and
 [ADR 0068](0068-the-browser-that-loads-the-pages-is-not-the-one-the-session-is-in.md).
+[ADR 0085](0085-a-site-of-the-users-browser-loads-there-whatever-allow-says.md) amends the guard
+and the lookup by host described below: the mark that remains applies whatever `allow` says, and a
+page takes the mark of the entry whose address it fits.
 
 ## Context
 
@@ -113,7 +116,9 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
 
   Google Hotels and Flights are not affected: their pages sit under `/travel/`, outside Google's
   `session_paths` (`/search`), so they were isolated already and the guard never ran for them. A
-  per-host rule that says which entry's mark a page takes is left for another change.
+  per-host rule that says which entry's mark a page takes is left for another change: that is
+  [ADR 0085](0085-a-site-of-the-users-browser-loads-there-whatever-allow-says.md), which makes a
+  Shopping address Shopping's, and so refused again under `cookies` and `capture`.
 - ssoxy still never solves a captcha or looks for another way past one: a site that shows one
   answers `needs_user`, as before. Google does show one: the run above met it on Google Shopping,
   within ten minutes of the first Google load from the same address.
@@ -132,7 +137,7 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
 - With `www.google.com` in `allow`, a Google Shopping address is no longer refused: a `fetch` of it
   reaches the quiet client, and a `screenshot` of it (under `extension` too) is taken in ssoxy's own
   browser and may show the captcha, as `needs_user` (see Decision). `search_products` still leaves
-  Google Shopping out.
+  Google Shopping out. (ADR 0085 refuses both again: the address is Shopping's.)
 - Under `extension` the marks matter too: `may_load_without_session` is false for a user-only
   site. With the marks gone, a DuckDuckGo or Booking.com page from a host the user hasn't allowed in
   the extension may load in the quiet client with no session (ADR 0066), where it waited for the
@@ -142,9 +147,11 @@ headless browser can't do them whatever it passes. Their `ready_via` check refus
   (below).
 - The guard's hole stays for the marks that remain (Google Shopping, Casas Bahia, Magazine Luiza,
   Shopee and Facebook Marketplace): with the host out of `allow` they load, and refuse once it is
-  in. A search page that comes back with no text and no results also still answers `ok` with none,
-  which an agent can't tell from a query with no matches (`fetch` says `empty_page` for the same
-  page). Left for another change.
+  in. [ADR 0085](0085-a-site-of-the-users-browser-loads-there-whatever-allow-says.md) closes it:
+  they refuse either way, and so do `fetch` and `screenshot` of a Google Shopping address and of
+  Epic's and Méliuz's hosts. A search page that comes back with no text and no results also still
+  answers `ok` with none, which an agent can't tell from a query with no matches (`fetch` says
+  `empty_page` for the same page). Left for another change.
 - A site can stop passing: Google may captcha ssoxy's browser at a lower rate than four searches in
   two minutes, and the sites' bot checks change. The check is `ssoxy web catalog check`, which the
   owner runs, and the fix is putting `"browser": "user"` back.

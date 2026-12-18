@@ -1236,7 +1236,7 @@ impl<B: Browse> Web<B> {
         &self,
         given: &Url,
         load: Load,
-        backend: Backend,
+        mut backend: Backend,
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
         own: Option<Scope>,
     ) -> Result<(T, Page)> {
@@ -1282,6 +1282,8 @@ impl<B: Browse> Web<B> {
                     break Err(hops_stopped(given, &to, Hops::Slow).into());
                 }
                 trail.push(to.clone());
+                // Its own site's browser, not the first page's.
+                backend = self.sites.backend(&to);
                 at = to;
                 continue;
             }
@@ -1351,7 +1353,7 @@ impl<B: Browse> Web<B> {
         let host = url.host_str().unwrap_or_default();
         // The target is its own site: it loads as a direct link to it would.
         let backend = match unwrapped {
-            true => self.sites.backend(host),
+            true => self.sites.backend(url),
             false => backend,
         };
         // A host outside `allow` never gets the user's session copied into ssoxy's browser, whose
@@ -1393,12 +1395,21 @@ impl<B: Browse> Web<B> {
             trace(host, by, &f);
             Err(f.into())
         };
-        // Only a site's own pages: its redirects and other pages load without the session anyway.
-        if via == Via::Own && backend == Backend::User && !isolated {
+        // Whatever `allow` and the site's `session_paths` say: the mark is where the page loads, not
+        // whether it gets the session (ADR 0085).
+        if via == Via::Own && backend == Backend::User {
+            // The site, not the host: Google Shopping shares www.google.com with a search that loads.
+            let site = (self.sites.owner(url)).filter(|s| s.browser == Backend::User);
+            let who = site.map_or_else(|| host.to_owned(), |s| s.name.clone());
+            let on = if who == host {
+                String::new()
+            } else {
+                format!(" (on {host})")
+            };
             return unreachable(
                 Code::ExtensionRequired,
                 format!(
-                    "{host} turns automated browsers away: ssoxy loads it only in the user's own \
+                    "{who} turns automated browsers away{on}: ssoxy loads it only in the user's own \
                      browser, through the ssoxy extension, and its config has ssoxy's own \
                      browser load pages."
                 ),
@@ -2300,7 +2311,7 @@ impl<B: Browse> Web<B> {
 
     async fn render(&self, url: &Url, extract: Extract) -> Result<Rendered> {
         // A page of a defined site loads in the browser its definition names.
-        let backend = self.sites.backend(url.host_str().unwrap_or_default());
+        let backend = self.sites.backend(url);
         let (doc, page) = self
             .visit(url, Load::default(), backend, |p| {
                 if p.content_type.starts_with("application/pdf") {
@@ -2558,7 +2569,7 @@ impl<B: Browse> Web<B> {
             linked: Some(OPENSEARCH.into()),
             ..Load::default()
         };
-        let backend = self.sites.backend(&host);
+        let backend = self.sites.backend(home);
         let ((), page) = self.visit(home, load, backend, |_| ((), Ok(true))).await?;
         let link = opensearch_link(&page).ok_or_else(|| {
             Failure::new(
@@ -7169,6 +7180,239 @@ pub(crate) mod tests {
         );
         // The other stores loaded; Google Shopping never did.
         assert!(loads(&w).iter().all(|(host, _)| host != "www.google.com"));
+    }
+
+    /// The hosts of the built-in catalog, as a user's `allow` may list all of them or none.
+    fn allowing_all_or_none() -> [Vec<String>; 2] {
+        [Vec::new(), Sites::built_in().unwrap().hosts().collect()]
+    }
+
+    /// ADR 0085: `"browser": "user"` says where a site's pages load, not whether they get the
+    /// session. In `allow` or out of it, on its `session_paths` or off them, ssoxy's own browser
+    /// never loads them (its quiet fetch neither), and the extension loads them in the user's.
+    #[tokio::test]
+    async fn a_site_of_the_users_browser_loads_nowhere_else_whatever_allow_says() {
+        let file = r#"{"entries": [{"id": "walled", "name": "Walled", "kind": "search",
+            "browser": "user", "url": "https://walled.test/search?q={query}",
+            "session_paths": ["/search"], "each": "li", "fields": {"title": "a"}}]}"#;
+        let pad = "<p>A paragraph of a page that has text.</p>".repeat(100);
+        let page = Page::from_html(
+            "https://walled.test/search?q=x",
+            format!("<ul><li><a>First</a></li></ul>{pad}"),
+        );
+        let new = |via, allow: &[String]| {
+            let fake = Fake {
+                pages: [("walled.test", page.clone())].into(),
+                quiet: [("walled.test", page.clone())].into(),
+                ..Fake::default()
+            };
+            web_allowing(via, fake, Sites::parse(file).unwrap(), allow)
+        };
+        for allow in [Vec::new(), vec!["walled.test".to_owned()]] {
+            let w = new(Via::Own, &allow);
+            let e = w.search("x", Some("walled"), 1).await.err().unwrap();
+            assert_eq!(
+                Failure::of(&e).code,
+                Code::ExtensionRequired,
+                "{allow:?}: {e:#}"
+            );
+            // A page of its search, and one off its `session_paths`.
+            for url in [
+                "https://walled.test/search?q=x",
+                "https://walled.test/about",
+            ] {
+                let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
+                let code = Failure::of(&e).code;
+                assert_eq!(code, Code::ExtensionRequired, "{allow:?} {url}: {e:#}");
+            }
+            assert!(loads(&w).is_empty(), "{allow:?}");
+            assert!(tiers(&w).is_empty(), "{allow:?}");
+            // The extension: the user's browser loads all of it, with no quiet fetch first.
+            let w = new(Via::User, &allow);
+            w.search("x", Some("walled"), 1).await.unwrap();
+            w.fetch("https://walled.test/about", Extract::Auto, 0, 100)
+                .await
+                .unwrap();
+            let want = vec![("walled.test".to_owned(), Via::User); 2];
+            assert_eq!(loads(&w), want, "{allow:?}");
+        }
+    }
+
+    /// ADR 0085: a page is of the site whose address it fits, not the first one on its host.
+    /// Google Shopping's address is Google's with `udm=28`: ssoxy's own browser refuses it, and
+    /// loads a Google search address.
+    #[tokio::test]
+    async fn a_shopping_address_is_guarded_as_shopping_and_a_search_address_is_not() {
+        let (search, shopping) = (
+            "https://www.google.com/search?q=x",
+            "https://www.google.com/search?q=x&udm=28",
+        );
+        for allow in allowing_all_or_none() {
+            let fake = Fake {
+                pages: [("www.google.com", long(search))].into(),
+                ..Fake::default()
+            };
+            let w = web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow);
+            let e = w
+                .fetch(shopping, Extract::Auto, 0, 100)
+                .await
+                .err()
+                .unwrap();
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::ExtensionRequired, "{e:#}");
+            // It names the site that turns browsers away, not the host a search loads from.
+            let said = "Google Shopping turns automated browsers away (on www.google.com):";
+            assert!(f.message.starts_with(said), "{}", f.message);
+            assert!(loads(&w).is_empty());
+            w.fetch(search, Extract::Auto, 0, 100).await.unwrap();
+            assert_eq!(loads(&w).len(), 1);
+        }
+    }
+
+    /// The user's browser, whose extension refuses `host` until the user allows it, and ssoxy's
+    /// quiet client, which gets `open` from it when a load says it may go with no session.
+    fn gated(host: &'static str, pages: Vec<(&'static str, Page)>, open: Page) -> Web<Fake> {
+        let fake = Fake {
+            pages: pages.into_iter().collect(),
+            anonymous: [(host, open)].into(),
+            gates: [(host, Arc::new(std::sync::atomic::AtomicBool::new(false)))].into(),
+            stops: true,
+            ..Fake::default()
+        };
+        web_allowing(Via::User, fake, Sites::built_in().unwrap(), &[])
+    }
+
+    /// ADR 0085: under the extension, a site of the user's browser is read there once the user
+    /// allows it, never by ssoxy's quiet client with no session (ADR 0066), as a site with no mark
+    /// is while the extension refuses it. A host outside the catalog's sessions (an actions-only
+    /// site's, as Epic's) is a page that may.
+    #[tokio::test]
+    async fn the_extension_refuses_a_site_of_the_users_browser_no_quiet_read_in_its_place() {
+        let url = "https://store.epicgames.com/en-US/p/x";
+        let open = || Page::from_html(url, "<main><p>Open to all.</p></main>");
+        // A site with no mark is read with no session, as ADR 0066 says.
+        let w = gated(
+            "unmarked.test",
+            vec![],
+            Page::from_html("https://unmarked.test/", "<p>Open to all.</p>"),
+        );
+        let got = w
+            .fetch("https://unmarked.test/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        assert!(got.content.contains("Open to all."), "{}", got.content);
+        assert_eq!(
+            *lock(&w.browser.anonymous_seen),
+            [("unmarked.test".to_owned(), true)]
+        );
+        // Epic's is not.
+        let w = gated(
+            "store.epicgames.com",
+            vec![("store.epicgames.com", long(url))],
+            open(),
+        );
+        let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
+        assert_eq!(Failure::of(&e).code, Code::SiteNotAllowed, "{e:#}");
+        assert_eq!(
+            *lock(&w.browser.anonymous_seen),
+            [("store.epicgames.com".to_owned(), false)]
+        );
+    }
+
+    /// ADR 0085: where the user's browser is sent on is a page of its own site, whose `browser` is
+    /// the one that counts, not the first page's.
+    #[tokio::test]
+    async fn a_redirect_to_a_site_of_the_users_browser_is_not_read_with_no_session() {
+        let url = "https://store.epicgames.com/next";
+        let pages = vec![
+            ("t.example", Page::from_html(url, "")),
+            ("store.epicgames.com", long(url)),
+        ];
+        let w = gated(
+            "store.epicgames.com",
+            pages,
+            Page::from_html(url, "<p>Open to all.</p>"),
+        );
+        let e = (w.fetch("https://t.example/r", Extract::Auto, 0, 100))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(Failure::of(&e).code, Code::SiteNotAllowed, "{e:#}");
+        let seen = lock(&w.browser.anonymous_seen).clone();
+        assert_eq!(seen, [("store.epicgames.com".to_owned(), false)]);
+    }
+
+    /// The other way round: a page of a site of the user's browser that sends it on to a site with
+    /// no mark. The target is that site's page, which ssoxy's quiet fetch may read with no session
+    /// while the extension refuses it (ADR 0066), as for a link to it.
+    #[tokio::test]
+    async fn a_redirect_from_a_site_of_the_users_browser_takes_the_next_sites_mark() {
+        let url = "https://t.example/next";
+        let pages = vec![
+            ("www.casasbahia.com.br", Page::from_html(url, "")),
+            ("t.example", long(url)),
+        ];
+        let w = gated(
+            "t.example",
+            pages,
+            Page::from_html(url, "<p>Open to all.</p>"),
+        );
+        let got = (w.fetch("https://www.casasbahia.com.br/r", Extract::Auto, 0, 100))
+            .await
+            .unwrap();
+        assert!(got.content.contains("Open to all."), "{}", got.content);
+        let seen = lock(&w.browser.anonymous_seen).clone();
+        assert_eq!(seen, [("t.example".to_owned(), true)]);
+    }
+
+    /// ADR 0085: the pictures of `screenshot` are taken in ssoxy's own browser, also under the
+    /// extension: a site of the user's browser has none, whether its host is in `allow` or not.
+    #[tokio::test]
+    async fn a_site_of_the_users_browser_has_no_picture_in_allow_or_out_of_it() {
+        let url = "https://www.casasbahia.com.br/x/p/1";
+        let fake = || Fake {
+            pages: [("www.casasbahia.com.br", pictured(url, 600, 300))].into(),
+            ..Fake::default()
+        };
+        let new =
+            |via, allow: &[String]| web_allowing(via, fake(), Sites::built_in().unwrap(), allow);
+        for allow in allowing_all_or_none() {
+            let e = (new(Via::Own, &allow).screenshot(url, Shoot::default()))
+                .await
+                .unwrap_err();
+            assert_eq!(Failure::of(&e).code, Code::ExtensionRequired, "{e:#}");
+            let w = new(Via::User, &allow).with_pictures(new(Via::Own, &allow));
+            let e = w.screenshot(url, Shoot::default()).await.err().unwrap();
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::Unsupported, "{e:#}");
+            let said = "Casas Bahia turns automated browsers away (on www.casasbahia.com.br):";
+            assert!(f.message.starts_with(said), "{}", f.message);
+            assert!(loads(w.pictures.as_ref().unwrap()).is_empty());
+        }
+    }
+
+    /// ADR 0085: a site of actions only, such as Epic's, has the hosts its actions act on, so a
+    /// page there is its page and carries its mark. None of its hosts is a catalog host, so
+    /// `allow` has nothing to say about them either way.
+    #[tokio::test]
+    async fn a_page_on_the_host_of_an_actions_only_site_of_the_users_browser_is_refused() {
+        let url = "https://store.epicgames.com/en-US/p/x";
+        let fake = Fake {
+            pages: [("store.epicgames.com", long(url))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, fake);
+        let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::ExtensionRequired, "{e:#}");
+        assert!(
+            f.message.starts_with(
+                "Epic Games Store turns automated browsers away (on store.epicgames.com):"
+            ),
+            "{}",
+            f.message
+        );
+        assert!(loads(&w).is_empty());
     }
 
     #[tokio::test]

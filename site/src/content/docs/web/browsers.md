@@ -53,17 +53,19 @@ Two settings decide it, and they are about different things:
   of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Google, DuckDuckGo and
   Booking.com load in it
   ([ADR 0081](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0081-own-browser-loads-google-duckduckgo-and-booking.md)).
-  The sites still marked `"browser": "user"` are left out of a search under `cookies` and
-  `capture` and listed under `skipped`, and an agent that names one gets an `extension_required`
-  error that says how to switch to `extension`: Google Shopping, which showed ssoxy's browser a
-  captcha when it was tried; Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away,
-  so its browser was not tried; Shopee and Facebook Marketplace, whose lists only your own browser
-  reads; and Epic and Méliuz, whose actions need your own tab. The mark guards a site's own search
-  and actions, not every page on its host: the other tools pick the browser by host, and Google
-  Shopping shares `www.google.com` with Google, which has no mark. So, with `www.google.com` in
-  `allow`, `fetch` of a Google Shopping address goes to the quiet fetch (most likely `empty_page`,
-  or `needs_user` at a captcha), and `screenshot` takes its picture in ssoxy's own browser, where it
-  can show a captcha (`needs_user`).
+  The sites still marked `"browser": "user"` load only in your own browser, through the extension,
+  whether their host is in `allow` or not ([ADR 0085](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0085-a-site-of-the-users-browser-loads-there-whatever-allow-says.md)):
+  a search under `cookies` and `capture` leaves them out and lists them under `skipped`, and an
+  agent that names one, or that reads or takes a picture of one of its pages (`fetch`,
+  `screenshot`, `search_website`), gets an `extension_required` error that says how to switch to
+  `extension`. They are Google Shopping, which showed ssoxy's browser a captcha when it was tried;
+  Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away, so its browser was not
+  tried; Shopee and Facebook Marketplace, whose lists only your own browser reads; and Epic and
+  Méliuz, whose actions need your own tab, and whose hosts are theirs. A page is of the entry whose
+  address it fits, not of the first entry on its host: Google Shopping shares `www.google.com` with
+  Google, which has no mark, and its address is Google's with `udm=28`, so `fetch` of
+  `https://www.google.com/search?q=x&udm=28` is refused and `https://www.google.com/search?q=x` is
+  not. A page that fits no entry's `url` is the first entry's on its host.
 
 `ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
 in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and

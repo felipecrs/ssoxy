@@ -103,7 +103,7 @@ impl<B: Browse> Web<B> {
                 Failure::new(Code::InvalidInput, format!("`{url}` is not a URL: {e}"))
             })?;
             check(&shoot)?;
-            let backend = self.sites.backend(url.host_str().unwrap_or_default());
+            let backend = self.sites.backend(&url);
             let load = Load {
                 ready: shoot.selector.clone(),
                 shoot: Some(Box::new(shoot.clone())),
@@ -176,11 +176,16 @@ fn user_only(e: anyhow::Error) -> anyhow::Error {
         return e;
     };
     let host = f.host.clone().unwrap_or_default();
+    // Who turns them away, as the refusal named it: the site, and its host when that differs.
+    let who = (f.message.split_once(": ")).map_or(
+        format!("{host} turns automated browsers away"),
+        |(who, _)| who.to_owned(),
+    );
     Failure::new(
         Code::Unsupported,
         format!(
-            "{host} turns automated browsers away: ssoxy loads it only in the user's own browser, \
-             and takes a picture only in a browser of its own."
+            "{who}: ssoxy loads it only in the user's own browser, and takes a picture only in a \
+             browser of its own."
         ),
     )
     .host(host)
@@ -216,16 +221,31 @@ mod tests {
 
     #[test]
     fn a_site_of_the_users_browser_only_is_unsupported_for_a_picture() {
-        let own: anyhow::Error = Failure::new(Code::ExtensionRequired, "use the extension method")
-            .host("google.com")
-            .into();
-        let got = user_only(own);
+        let refused = |message: &str| -> anyhow::Error {
+            Failure::new(Code::ExtensionRequired, message)
+                .host("www.google.com")
+                .into()
+        };
+        let named = "Google Shopping turns automated browsers away (on www.google.com): use it";
+        let got = user_only(refused(named));
         let f = got.downcast_ref::<Failure>().unwrap();
         assert_eq!(f.code, Code::Unsupported);
-        assert_eq!(f.host.as_deref(), Some("google.com"));
+        assert_eq!(f.host.as_deref(), Some("www.google.com"));
+        assert!(
+            f.message.starts_with(
+                "Google Shopping turns automated browsers away (on www.google.com): ssoxy loads"
+            ),
+            "{}",
+            f.message
+        );
+        // A refusal that names no site says the host.
+        let got = user_only(refused("use the extension method"));
+        let f = got.downcast_ref::<Failure>().unwrap();
         assert!(
             f.message
-                .starts_with("google.com turns automated browsers away")
+                .starts_with("www.google.com turns automated browsers away: ssoxy loads"),
+            "{}",
+            f.message
         );
         // Any other failure is as it was.
         let other: anyhow::Error = Failure::new(Code::NotFound, "nothing").into();
