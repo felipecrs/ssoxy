@@ -253,9 +253,9 @@ where
             // The relay of ADR 0084 asks whether it may replace this bridge: only the bridge knows
             // what it holds.
             Some(id) if method == crate::reload::HANDOVER => {
-                let idle = bridge.idle();
+                let busy = bridge.busy();
                 let reply =
-                    json!({"jsonrpc": "2.0", "id": id, "result": crate::reload::answer(idle)});
+                    json!({"jsonrpc": "2.0", "id": id, "result": crate::reload::answer(busy)});
                 bridge.write(reply.to_string()).await;
             }
             // Whether the bridge answers: either side may ask, and the bridge is the host's
@@ -422,11 +422,17 @@ impl Bridge {
         self.state.lock().unwrap()
     }
 
-    /// Whether a replacement would lose nothing: no request is running but a stream the host
-    /// opens again, and no sign-in waits for the host.
-    fn idle(&self) -> bool {
+    /// What a replacement would lose, if anything: a request that runs (but a stream the host
+    /// opens again) or a sign-in that waits for the host.
+    fn busy(&self) -> Option<&'static str> {
         let s = self.state();
-        s.pending.values().all(|p| p.long) && s.asked.is_none()
+        if !s.pending.values().all(|p| p.long) {
+            Some("a request open")
+        } else if s.asked.is_some() {
+            Some("a sign-in being asked")
+        } else {
+            None
+        }
     }
 
     async fn write(&self, line: String) {

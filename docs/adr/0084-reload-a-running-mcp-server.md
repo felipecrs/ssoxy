@@ -96,10 +96,18 @@ The process the host starts becomes a relay, and the server runs as its child.
   `false` in the file also stops the swaps of a running server. It also does not start when stdin is
   a terminal, where there is no host to keep a session for.
 - The relay records `reload` events in the local log (ADR 0042): `command`, `outcome`, `duration_ms`.
-  The worker records no line for the command's end, so each command is logged once. It does note
-  the command for its waits (ADR 0059: "Waiting now" shows an allow or a sign-in the server waits
-  for), and writes them under the relay's process id (`SSOXY_RELAY_PID`), so the dashboard lists one
-  process for the server the host started.
+  The worker records no line for the command's end, and no `running` line either, so each command
+  is logged once and the relay's single `running` line is the process's. It does note the command
+  for its waits (ADR 0059: "Waiting now" shows an allow or a sign-in the server waits for), and
+  writes them, and the `running` line that ends each, under the relay's process id and the relay's
+  `at` (`SSOXY_RELAY_PID` and `SSOXY_RELAY_AT`, in its environment). The dashboard decides by both:
+  it takes a line for its process only when `at` is within two minutes after the process started
+  (`is_that_process`), keeps one entry for lines with the same pid and `at` (`services::load`), and
+  ends every line with the same command and `at` with the relay's end line (`services::unended`).
+  A worker with its own `at` would show as a second process, and after a swap its lines, hours
+  after the relay began, would be taken for another process's. Known limit: when the log is set
+  aside, the relay writes its `running` line again, which ends a wait of the worker that is open
+  at that moment in the dashboard's eyes, until the worker writes its next line.
 - The relay ends on SIGINT, SIGTERM and SIGHUP (Ctrl-C on Windows) by passing the signal to the
   worker and waiting 900 ms for it, as `run` does; `web mcp` ends cleanly on SIGHUP, so a relay that
   died of it would take that cleanup with it.
@@ -165,8 +173,9 @@ descriptors, and a Tokio reader that has a line half read cannot hand it to the 
   wrong default on is a relay process and a swap the user did not ask for; the cost of a wrong
   default off is the issue itself.
 
-The protocol between a relay and its worker is the `ssoxy/handover` request, its `{"handover": bool}`
-answer and `SSOXY_WORKER`. A relay stays the program the host started, so after an upgrade an old
+The protocol between a relay and its worker is the `ssoxy/handover` request, its `{"handover":
+bool}` answer (with a `busy` text when it is `false`, which the relay says once when a swap has
+waited 30 seconds), and the environment `SSOXY_WORKER`, `SSOXY_RELAY_PID` and `SSOXY_RELAY_AT`. A relay stays the program the host started, so after an upgrade an old
 relay runs a new worker: that protocol must keep working across versions, and a change to it needs a
 new method name, not a new meaning for this one.
 
@@ -176,4 +185,6 @@ No real MCP host was used, and no real site: the tests use fake workers, ssoxy's
 (the web server with `"method": "cookies"` and no page loaded, and a bridge to the test crate's fake
 remote server), and the host scripts above. The tests of the relay run in CI on Linux, macOS and
 Windows (the pull request's `ci` jobs); the host experiments and the measurements were run on
-Windows only. Unix `exec` is judged from its documentation, not from a run.
+Windows only. Unix `exec` is judged from its documentation, not from a run. The test that counts
+the relay's children runs PowerShell on Windows (`pgrep` elsewhere); under a runner with no console
+it was not tried.

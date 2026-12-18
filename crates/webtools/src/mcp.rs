@@ -652,16 +652,22 @@ impl<B: Acts + 'static> Server<B> {
         }
     }
 
-    /// Whether a replacement would lose nothing this server holds: no call is running, no task is
-    /// working or finished with its answer unread by the host, and no plan waits for the user's
-    /// answer (ADR 0084). A task the host never reads is dropped when rmcp evicts it, after its
-    /// time and as long again.
-    fn idle(&self) -> bool {
+    /// What a replacement would lose, if anything this server holds: a call that is running, a
+    /// task that is working or finished with its answer unread by the host, or a plan that waits
+    /// for the user's answer (ADR 0084). A task the host never reads is dropped when rmcp evicts
+    /// it, after its time and as long again.
+    fn busy(&self) -> Option<&'static str> {
         let mut unread = self.unread.lock().expect("unread tasks lock");
         unread.retain(|id| self.tasks.get_task(id).is_ok());
-        self.calls.load(std::sync::atomic::Ordering::SeqCst) == 0
-            && unread.is_empty()
-            && self.acting.plans.is_empty()
+        if self.calls.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            Some("a call running")
+        } else if !unread.is_empty() {
+            Some("a task the host has not read")
+        } else if !self.acting.plans.is_empty() {
+            Some("an action waiting for your answer")
+        } else {
+            None
+        }
     }
 
     #[tool(
@@ -1133,9 +1139,9 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
             let code = rmcp::model::ErrorCode::METHOD_NOT_FOUND;
             return Err(ErrorData::new(code, request.method, None));
         }
-        let idle = self.idle();
+        let busy = self.busy();
         Ok(rmcp::model::CustomResult::new(ssoxy_core::reload::answer(
-            idle,
+            busy,
         )))
     }
 
@@ -1167,7 +1173,11 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         request: rmcp::model::CancelTaskParams,
         _: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        self.tasks.cancel_task(&request.task_id)
+        self.tasks.cancel_task(&request.task_id)?;
+        // The host gave the task up: it reads no answer, and the call stops (so it is no reason
+        // to keep a replacement waiting, ADR 0084).
+        (self.unread.lock().expect("unread tasks lock")).remove(&request.task_id);
+        Ok(())
     }
 
     async fn list_skills(

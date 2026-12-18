@@ -296,32 +296,78 @@ fn reload_can_be_turned_off() {
     }
 }
 
-/// The log lines a worker writes name the relay's process, which is the one the dashboard lists
-/// (ADR 0059): without the command noted in the worker, they are not written at all, and the
-/// strip of what waits for you stays empty for a server a host started.
+/// The `running` lines of the log: each one's process id and `at`.
+fn running_lines(log: &Path) -> Vec<(u64, String)> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let lines = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    lines
+        .filter(|v| v["outcome"] == "running" && v["command"] == "web mcp")
+        .map(|v| {
+            (
+                v["pid"].as_u64().unwrap(),
+                v["at"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A server that swapped is one process in the log (ADR 0059, ADR 0084): the relay, which the host
+/// started, writes the one `running` line and the line of the end, and a worker writes no
+/// `running` line of its own. Its waits carry the relay's `pid` and `at`
+/// (`ssoxy-core`'s `worker_log` test). Two lines, one for the relay and one for the worker, would
+/// show twice in the dashboard's "In use now".
 #[test]
-fn a_workers_log_lines_carry_the_relays_pid() {
+fn a_server_that_swapped_is_one_process_in_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::web_mcp(Path::new(BIN), dir.path());
+    host.initialize();
+    let log = dir.path().join("home").join("log.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while running_lines(&log).is_empty() {
+        assert!(Instant::now() < deadline, "no running line");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    host.config(r#"{ "method": "cookies", "lang": "pt-BR" }"#);
+    host.said("reloaded: the server runs the new config now");
+    // The second worker has lived longer than the second after which a command says it runs.
+    std::thread::sleep(Duration::from_millis(2500));
+    let lines = running_lines(&log);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, u64::from(host.child.id()));
+    // The relay writes the end line, with the same `at`.
+    assert!(host.close().success());
+    let text = std::fs::read_to_string(&log).unwrap();
+    let ends = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let ends: Vec<_> = ends
+        .filter(|v| v["command"] == "web mcp" && v["outcome"] == "done")
+        .map(|v| v["at"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ends, [lines[0].1.clone()], "{text}");
+}
+
+/// A worker that is started by itself, as the relay starts it, writes no line about its own
+/// running or its end: the relay's are the process's.
+#[test]
+fn a_worker_writes_no_running_or_end_line() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["web", "mcp", "--browser", "chrome"];
     let config = r#"{ "method": "cookies" }"#;
-    let env = [("SSOXY_WORKER", "1"), ("SSOXY_RELAY_PID", "4242421")];
+    let env = [
+        ("SSOXY_WORKER", "1"),
+        ("SSOXY_RELAY_PID", "4242421"),
+        ("SSOXY_RELAY_AT", "2026-12-10T08:30:00Z"),
+    ];
     let mut host = Host::start_with(Path::new(BIN), &args, dir.path(), config, &env);
     host.initialize();
-    let log = dir.path().join("home").join("log.jsonl");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        if text.contains(r#""pid":4242421"#) && text.contains(r#""outcome":"running""#) {
-            // It wrote the running line and no line for the command's end: the relay does.
-            assert!(!text.contains(r#""exit""#), "{text}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "no running line in {text:?}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    std::thread::sleep(Duration::from_millis(2500));
     assert!(host.close().success());
+    let log = dir.path().join("home").join("log.jsonl");
     let text = std::fs::read_to_string(&log).unwrap_or_default();
-    assert!(!text.contains(r#""exit""#), "{text}");
+    assert!(!text.contains(r#""web mcp""#), "{text}");
 }
 
 /// The bridge too: the same session goes on with a new bridge, which starts a new session with the
@@ -446,7 +492,10 @@ fn a_bridge_worker_is_not_replaced_while_a_call_is_open() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(handover(&mut host, 4)["result"], json!({"handover": false}));
+    assert_eq!(
+        handover(&mut host, 4)["result"],
+        json!({"handover": false, "busy": "a request open"})
+    );
     host.send(
         json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 3}}),

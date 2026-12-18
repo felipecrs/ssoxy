@@ -86,6 +86,13 @@ it is in always has it. `ssoxy log --json` lists these lines like any other, wit
 [The dashboard](/guides/dashboard/) tells them apart by the process: the process id must be alive as
 you, and must have started when the line says.
 
+A `web mcp` or an `mcp` that [swaps itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)
+for a new one is two processes: the one your host started, and the server it runs, which changes
+with each swap. The one that is started by your host writes the `running` line and the line of the
+end. The server writes only its `waiting` lines, and the `running` line that ends each one, with
+the `pid` and the `at` of the process your host started, so that they are one entry in the
+dashboard, and the line of that process's end closes them all.
+
 A command, long-lived or not, that waits for you writes a line with `outcome: "waiting"`, a `waiting`
 field that says for what, its `pid` and the `command` and `at` of the line it writes when it ends.
 `since` is when the wait began: `at` is when the command did, which for a `web mcp` that serves for

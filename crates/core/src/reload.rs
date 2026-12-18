@@ -26,9 +26,14 @@ use tokio::time::Instant;
 /// relay started with (it leaves out what the relay already said about the config's unknown
 /// keys), `1` for a later one.
 pub const WORKER_ENV: &str = "SSOXY_WORKER";
-/// The relay's process id, in a worker's environment: the log names the worker's waits under it
+/// The relay's process id, in a worker's environment: the log names the worker's lines under it
 /// (ADR 0059), so the dashboard lists one process for the server the host started, not two.
 pub const RELAY_ENV: &str = "SSOXY_RELAY_PID";
+/// When the relay's command began (its `at` in the log), in a worker's environment. The worker's
+/// lines carry it, so that they are one process with the relay's for the dashboard: it takes lines
+/// with the same pid and `at` for one entry, and a line whose `at` is long after the process
+/// started for another process's.
+pub const RELAY_AT_ENV: &str = "SSOXY_RELAY_AT";
 /// `0`, `false`, `no` or `off` turns the relay off for one host's entry, as `"reload": false` does
 /// for the file.
 pub const OFF_ENV: &str = "SSOXY_RELOAD";
@@ -48,6 +53,9 @@ const POLL: Duration = Duration::from_secs(2);
 const START: Duration = Duration::from_secs(30);
 /// How long a worker may take to answer [`HANDOVER`].
 const ASKING: Duration = Duration::from_secs(5);
+/// How long a new worker waits ready for the running one to be free before the relay says what it
+/// waits for, once.
+const WAITING: Duration = Duration::from_secs(30);
 /// How long a worker that agreed may take to end once its stdin is closed, before it is killed.
 const LEAVING: Duration = Duration::from_secs(10);
 /// How long a worker that was told to stop gets to end, before it is killed. As `run`'s: it must
@@ -59,9 +67,21 @@ const STOP_GRACE: Duration = Duration::from_millis(900);
 const TRIES: u8 = 3;
 const RETRY: Duration = Duration::from_secs(10);
 
-/// What a worker's answer to [`HANDOVER`] holds: `idle`, whether it has nothing to lose.
-pub fn answer(idle: bool) -> Value {
-    json!({ "handover": idle })
+/// What a worker's answer to [`HANDOVER`] holds: `handover`, whether it has nothing to lose, and
+/// when it has, `busy`: what, in words that follow "has" (the relay says it when a swap waits long).
+pub fn answer(busy: Option<&str>) -> Value {
+    match busy {
+        None => json!({ "handover": true }),
+        Some(what) => json!({ "handover": false, "busy": what }),
+    }
+}
+
+/// When the relay's command began, for a worker ([`RELAY_AT_ENV`]).
+pub fn relay_at() -> Option<crate::log::Timestamp> {
+    if !is_worker() {
+        return None;
+    }
+    std::env::var(RELAY_AT_ENV).ok()?.parse().ok()
 }
 
 /// The process id the log names for this one: the relay's, for a worker ([`RELAY_ENV`]).
@@ -277,6 +297,7 @@ impl Launch for Process {
         cmd.args(&self.args)
             .env(WORKER_ENV, if first { "first" } else { "1" })
             .env(RELAY_ENV, std::process::id().to_string())
+            .envs(crate::log::began_as().map(|b| (RELAY_AT_ENV, b.at.to_string())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -402,6 +423,11 @@ struct Next {
     since: Instant,
     /// It answered, and was told the rest of the handshake.
     ready: bool,
+    /// When it became ready, and what the running worker last said it was busy with: for the one
+    /// line the relay says when the swap waits past [`WAITING`].
+    ready_at: Option<Instant>,
+    busy: Option<String>,
+    told: bool,
     /// It said it tells the host when its tools change.
     listed: bool,
 }
@@ -549,10 +575,16 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
 
     /// The worker's answer to [`HANDOVER`].
     fn answered(&mut self, line: &str) {
-        let yes = serde_json::from_str::<Value>(line)
-            .ok()
+        let result = serde_json::from_str::<Value>(line).ok();
+        let yes = (result.as_ref())
             .and_then(|v| v.pointer("/result/handover")?.as_bool())
             .unwrap_or(false);
+        let busy = (result.as_ref())
+            .and_then(|v| v.pointer("/result/busy")?.as_str())
+            .map(|b| crate::log::clip(b, 80));
+        if let Some(next) = self.next.as_mut() {
+            next.busy = busy;
+        }
         let ready = self.next.as_ref().is_some_and(|n| n.ready);
         if !self.ask.as_ref().is_some_and(|a| a.agreed.is_none()) {
             return;
@@ -606,7 +638,7 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
                        ends: start it again from your host";
             (self.report.say)(msg, true);
             self.drop_next();
-            return Ended::End(70);
+            return Ended::End(crate::code::EXIT_FAILED);
         }
         self.drop_next();
         Ended::End(code)
@@ -667,6 +699,7 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
                     }
                     next.listed = announces_tools(&line);
                     next.ready = true;
+                    next.ready_at = Some(Instant::now());
                     self.try_ask();
                     return;
                 }
@@ -755,6 +788,9 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
             proof,
             since: Instant::now(),
             ready: false,
+            ready_at: None,
+            busy: None,
+            told: false,
             listed: false,
         });
     }
@@ -781,6 +817,22 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
             Some((None, since)) if now - since > ASKING => self.decline(),
             Some((Some(at), _)) if now - at > LEAVING => (self.cur.kill)(),
             _ => {}
+        }
+        let waiting = self.next.as_mut().and_then(|n| {
+            let long = n.ready_at.is_some_and(|at| now - at > WAITING);
+            (long && !n.told).then(|| {
+                n.told = true;
+                (n.print, n.busy.clone())
+            })
+        });
+        if let Some((print, busy)) = waiting {
+            let what = print.what(self.seen);
+            let busy = busy.as_deref().unwrap_or("a request in flight");
+            let msg = format!(
+                "the new {what} is ready, but the running server still has {busy}: ssoxy swaps \
+                 when that is over"
+            );
+            (self.report.say)(&msg, false);
         }
         let slow = self
             .next
@@ -1148,7 +1200,10 @@ mod tests {
                             if let Some(holds) = &m.holds {
                                 holds.notified().await;
                             }
-                            Some(reply(answer(m.idle.load(Ordering::SeqCst))))
+                            Some(reply(answer(
+                                (!m.idle.load(Ordering::SeqCst))
+                                    .then_some("a task the host has not read"),
+                            )))
                         }
                         _ => None,
                     };
@@ -1445,6 +1500,26 @@ mod tests {
             "one",
             "it holds a plan, say"
         );
+        // Not said at once: a call is a short wait.
+        assert!(
+            r.said
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(m, _)| !m.contains("still has"))
+        );
+        // Said once when the swap has waited long, with what the worker is busy with.
+        r.looks(20).await;
+        let said = r.said.lock().unwrap().clone();
+        let told: Vec<_> = said
+            .iter()
+            .filter(|(m, _)| m.contains("still has"))
+            .collect();
+        assert_eq!(told.len(), 1, "{said:?}");
+        assert!(
+            told[0].0.contains("still has a task the host has not read"),
+            "{told:?}"
+        );
         one.idle.store(true, Ordering::SeqCst);
         r.looks(4).await;
         assert_eq!(r.call(2).await["result"]["worker"], "two");
@@ -1628,6 +1703,12 @@ mod tests {
         std::fs::write(&config, "{\n  \"method\": \"AIzaSECRET\"\n}").unwrap();
         let said = files.look().broken.unwrap();
         assert!(said.contains("not one ssoxy takes"), "{said}");
+        // A file that cannot be opened is said so, and not as a wrong value.
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        let said = files.look().broken.unwrap();
+        assert!(said.contains("cannot read the file"), "{said}");
+        assert!(!said.contains("not one ssoxy takes"), "{said}");
     }
 
     #[test]

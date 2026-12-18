@@ -768,7 +768,16 @@ impl Config {
     /// `error`: where its syntax breaks, or the line of a value ssoxy does not take. Never the
     /// value: serde's own text quotes it, and it may be a setting such as an API key.
     pub fn unreadable(path: &Path, error: &anyhow::Error) -> String {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                return format!(
+                    "{}: ssoxy cannot read the file ({})",
+                    path.display(),
+                    e.kind()
+                );
+            }
+        };
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let options = jsonc_parser::CollectOptions::default();
         let why = match jsonc_parser::parse_to_ast(text, &options, &JSONC) {

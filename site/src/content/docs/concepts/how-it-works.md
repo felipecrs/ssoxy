@@ -205,7 +205,8 @@ What a swap waits for:
   never ran. A host that never reads it holds the swap until the server drops the task, 25 minutes
   after the call ended (more with more search engines). For `mcp` it is no request open and no
   sign-in being asked. A busy server is asked again every two seconds, so the swap comes when the
-  call ends.
+  call ends. When the new server has been ready for 30 seconds and the swap has not come, ssoxy says
+  once on stderr what the running server is busy with.
 - The change stays the same for one look. Saving a file twice in a row makes one swap.
 
 What counts as a change:
@@ -237,7 +238,8 @@ Where it does not apply:
 - What a host set after `initialize`, such as a log level or a subscription, is not sent to the new
   server. `mcp` starts a new session with the remote server, and ends the old one.
 - If the new server ends while it takes over from the old one, nothing is left to serve the host:
-  the server ends with code 70 and says so, and your host starts it again.
+  the server ends with code 70 and says so. A host that restarts servers that fail starts it again;
+  the others wait for you to.
 - When the new server announces that its tools can change, the relay sends the host
   `notifications/tools/list_changed`, so a host that listens reads the list again.
 
