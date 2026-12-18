@@ -295,7 +295,7 @@ that has neither a row nor a place in that list. A row that does nothing says so
 For each browser the ssoxy extension runs in: whether it is installed here, whether ssoxy's native
 messaging host is registered for it (for you, or for every user), where its manifest is and which
 other browser reads the same file, whether the extension is connected and which version, and how it
-has the extension, from a store or unpacked. Brave reads Chrome's folder for the host on macOS,
+has the extension, from a store or unpacked. Brave and Brave Origin read Chrome's folder for the host on macOS,
 and the tab says so.
 
 ```text

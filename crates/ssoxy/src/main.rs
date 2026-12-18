@@ -907,7 +907,7 @@ mod tests {
             let e = check(&["--method", "extension", "--browser", other, "--", "x"]).unwrap_err();
             assert!(
                 e.to_string().contains(
-                    "pass --browser with one of chrome, edge, brave, chromium, or `--method cookies"
+                    "pass --browser with one of chrome, edge, brave, brave-origin, chromium, or `--method cookies"
                 ),
                 "{e:#}"
             );

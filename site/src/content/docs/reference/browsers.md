@@ -5,8 +5,23 @@ sidebar:
   order: 3
 ---
 
-The extension method reads the Chromium-based browser it runs in: Chrome, Edge, Brave and Chromium.
-The cookies method also reads Firefox. The capture method drives a Chromium-based browser's window.
+The extension method reads the Chromium-based browser it runs in: Chrome, Edge, Brave, Brave Origin
+and Chromium. The cookies method also reads Firefox. The capture method drives a Chromium-based
+browser's window.
+
+## Brave and Brave Origin
+
+Brave Origin comes in two forms. Upgraded in place from Brave, it is the same install as before
+and ssoxy sees Brave: `--browser brave` is right. The standalone Brave Origin is another app that
+installs beside Brave, with an install folder, user data folder, app bundle and launcher of its own,
+so ssoxy treats it as another browser: `--browser brave-origin`. Both run as `brave.exe` on
+Windows, and the extension in each says it is in "brave", so the host tells them apart by the
+program that started it
+([ADR 0083](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0083-brave-origin.md)). ssoxy
+looks for the stable channel of the standalone Brave Origin, as it does for Brave.
+
+A Brave Origin that was set up before this, with `--browser brave` or `"browser": "brave"`, now
+reads "not connected in Brave": the extension in it is known as `brave-origin`, so change the name.
 
 ## The cookies method
 
@@ -17,6 +32,7 @@ ssoxy reads the cookie store with [`rookie-cookies`](https://github.com/teng-lin
 | Chrome   | yes   | yes¹  | no³     |
 | Edge     | yes   | yes¹  | no³     |
 | Brave    | yes   | yes¹  | only closed² |
+| Brave Origin | yes⁵ | yes¹ ⁵ | only closed² |
 | Chromium | yes   | yes¹  | only closed² |
 | Vivaldi  | yes   | yes¹  | only closed² |
 | Firefox  | yes⁴  | yes⁴  | yes⁴    |
@@ -40,6 +56,12 @@ what infostealers do, so ssoxy doesn't. Use the extension method for them.
 
 ⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
 Firefox runs, on every OS (see [Firefox](#firefox)).
+
+⁵ Brave Origin's cookies are read through the same code as Brave's, with the one difference that
+it finds Brave Origin's profile folder. On Windows that was run, on a profile made for the purpose:
+a cookie set in Brave Origin 159 came back decrypted. On macOS and Linux it is the key of Brave's
+Keychain or keyring item, which brave-core gives Brave Origin too, read from the source and not
+run.
 
 When the cookies method finds no session, it lists every profile it checked and what went wrong
 with each on stderr. Run `ssoxy cookies <url> --method cookies --browser <browser>` to see that list

@@ -17,8 +17,8 @@ extension once per browser profile.
 1. [Install ssoxy](/getting-started/install/).
 
 2. Register the native messaging host, the part of ssoxy that the browser starts to talk to the
-   extension, and have the browser add the extension. `--browser` takes `chrome`, `edge`, `brave`
-   or `chromium`:
+   extension, and have the browser add the extension. `--browser` takes `chrome`, `edge`, `brave`,
+   `brave-origin` (the standalone Brave Origin, which installs beside Brave) or `chromium`:
 
    ```sh
    ssoxy setup --browser chrome
@@ -33,15 +33,19 @@ extension once per browser profile.
    - On Windows the browser adds the extension within a minute, and elsewhere the next time it
      starts. On Windows and macOS it adds the extension turned off and asks first: open the
      browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave
-     and Chromium read the same entry, so each of them that is installed offers the extension.
-   - Brave on macOS reads native messaging hosts from Chrome's folder
+     and Chromium read the same entry, so each of them that is installed offers the extension;
+     Brave Origin runs the same code, but that was not run.
+   - Brave and Brave Origin on macOS read native messaging hosts from Chrome's folder
      (`~/Library/Application Support/Google/Chrome/NativeMessagingHosts`), not its own, and on Linux
      it reads machine-wide hosts from Chrome's `/etc/opt/chrome/native-messaging-hosts`
-     ([brave-core](https://github.com/brave/brave-core/blob/18ab535/app/brave_main_delegate.cc#L142-L164),
+     ([brave-core](https://github.com/brave/brave-core/blob/v1.101.66/app/brave_main_delegate.cc#L142-L164),
      [brave-browser#5272](https://github.com/brave/brave-browser/issues/5272)). So `setup --browser
      brave` writes the manifest there, says so, and Chrome finds it too; `ssoxy uninstall --browser
-     brave` removes it for both. Brave on Linux reads its own `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts`,
-     and on Windows the registry key it always did.
+     brave` removes it for both, and the same goes for `brave-origin`. Brave on Linux reads its own
+     `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts` (Brave Origin's is
+     `~/.config/BraveSoftware/Brave-Origin/NativeMessagingHosts`), and on Windows the registry key
+     it always did, `Chromium`'s, which Brave Origin should read too, by the same code (not run):
+     `uninstall` for one of them keeps the key while another still has its manifest.
    - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
      its profile in `~/snap`, so for those `setup` prints the extension's store page, where you
      click "Add to Chrome".
@@ -168,8 +172,8 @@ on a `.com.br` site. The popup and the options page list such a permission with 
 it when you click Remove.
 
 Each browser serves ssoxy on its
-own, so the extension can run in Chrome and Brave at once: ssoxy uses the only one connected, and
-when several are, it stops and asks you to pick one with `--browser` or `"browser"` in the
+own, so the extension can run in Chrome and Brave (or Brave Origin) at once: ssoxy uses the only one
+connected, and when several are, it stops and asks you to pick one with `--browser` or `"browser"` in the
 [config file](/reference/configuration/). One profile per browser can serve ssoxy at a time
 ([ADR 0028](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0028-one-endpoint-per-browser.md)).
 When the host was missing, or another profile was serving ssoxy, the extension reconnects by itself

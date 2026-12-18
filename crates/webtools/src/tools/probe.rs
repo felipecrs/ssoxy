@@ -728,7 +728,7 @@ impl<B: Browse + 'static> Web<B> {
                 .agent("Ask the user to use the `extension` method with no `render`: `--method extension`, `web.method` (or `method`) set to `extension` in ssoxy's config file, and no `web.render` there and no `--render`.");
                 return Err(f.into());
             }
-            let backend = self.sites.backend(url.host_str().unwrap_or_default());
+            let backend = self.sites.backend(&url);
             let load = Load {
                 probe: true,
                 probe_request: request.map(Into::into),

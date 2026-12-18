@@ -100,7 +100,7 @@ signature before it installs:
 mise use -g packslip:github.com/felipecrs/ssoxy
 ```
 
-Then add the extension to your browser (`chrome`, `edge`, `brave` or `chromium`), and allow a site
+Then add the extension to your browser (`chrome`, `edge`, `brave`, `brave-origin` or `chromium`), and allow a site
 in its popup:
 
 ```sh

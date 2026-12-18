@@ -1102,6 +1102,10 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
     chrome.recv(); // ready
     let mut brave = FakeExtension::connect(&ep, Some("brave"));
     assert_eq!(brave.recv(), ready(json!("brave")));
+    // Brave Origin has an endpoint of its own, though its extension says "brave" and the host
+    // tells which it is by the browser that started it (docs/adr/0083-brave-origin.md).
+    let mut origin = FakeExtension::connect(&ep, Some("brave-origin"));
+    assert_eq!(origin.recv(), ready(json!("brave-origin")));
 
     // Without --browser, ssoxy says how to pick one, and asks neither.
     let out = spawn_run(&up.origin(), &ep, &dir, &[])
@@ -1110,15 +1114,19 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
     assert_eq!(out.status.code(), Some(70), "{}", stderr(&out));
     assert!(
         stderr(&out).contains(
-            "the ssoxy extension is connected in Chrome and Brave: pick one with --browser \
-             chrome|brave, or with \"browser\" in the config file"
+            "the ssoxy extension is connected in Chrome, Brave and Brave Origin: pick one with \
+             --browser chrome|brave|brave-origin, or with \"browser\" in the config file"
         ),
         "{}",
         stderr(&out)
     );
     assert!(out.stdout.is_empty(), "the command must not start");
 
-    for (name, ext) in [("brave", &mut brave), ("chrome", &mut chrome)] {
+    for (name, ext) in [
+        ("brave", &mut brave),
+        ("brave-origin", &mut origin),
+        ("chrome", &mut chrome),
+    ] {
         let run = spawn_run(&up.origin(), &ep, &dir, &["--browser", name]);
         answer_as(ext, name);
         let out = run.wait_with_output().unwrap();
@@ -1134,8 +1142,9 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
     assert!(stdout.starts_with("STATUS 401"), "stdout: {stdout}");
     assert!(
         stderr(&out).contains(
-            "the ssoxy extension is not connected in Edge, only in Chrome and Brave. Start Edge if \
-             it has the extension, or pass --browser chrome|brave to use another"
+            "the ssoxy extension is not connected in Edge, only in Chrome, Brave and Brave Origin. \
+             Start Edge if it has the extension, or pass --browser chrome|brave|brave-origin to use \
+             another"
         ),
         "{}",
         stderr(&out)
@@ -1151,8 +1160,9 @@ fn browser_picks_one_of_several_extensions_and_none_is_picked_alone() {
         stderr(&out)
     );
 
-    // With Brave gone, Chrome is the only one: no --browser needed.
+    // With both Braves gone, Chrome is the only one: no --browser needed.
     brave.disconnect();
+    origin.disconnect();
     let run = spawn_run(&up.origin(), &ep, &dir, &[]);
     answer_as(&mut chrome, "chrome");
     let out = run.wait_with_output().unwrap();

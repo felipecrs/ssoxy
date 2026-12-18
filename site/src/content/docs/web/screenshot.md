@@ -38,7 +38,7 @@ says so in `warnings`. A selector that matches nothing, or only an element with 
 Always in a browser that ssoxy starts, without a window, on a throwaway profile: the browser you
 use gives no picture without the `debugger` permission, which the extension never asks for
 ([ADR 0069](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0069-screenshot.md)). It takes a
-Chromium-based browser installed (Chrome, Edge, Brave, Chromium or Vivaldi).
+Chromium-based browser installed (Chrome, Edge, Brave, Brave Origin, Chromium or Vivaldi).
 
 - With `cookies` or `capture`, or `extension` with [`render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another),
   nothing changes: the page loads in the browser `fetch` would use, the same checks apply, and your
@@ -49,9 +49,10 @@ Chromium-based browser installed (Chrome, Edge, Brave, Chromium or Vivaldi).
   page loads with no session. Every other tool still loads its pages in your browser.
 
 A site that turns automated browsers away and loads only in your own browser (a catalog entry marked
-`"browser": "user"`) has no picture on a host in `allow`: it fails as `unsupported`, and `fetch` reads
-it. A page is matched to its entry by host, so a Google Shopping address, which shares `www.google.com`
-with Google (no mark), is pictured in ssoxy's own browser, where it can show a captcha.
+`"browser": "user"`) has no picture, whether its host is in `allow` or not: it fails as `unsupported`
+(under `cookies` and `capture`, as `extension_required`), and `fetch` reads it. A page is matched to its
+entry by its address: a Google Shopping address (`/search` with `udm=28`) is Shopping's and has none,
+and a Google search address is Google's, which has no mark.
 
 A captcha, a sign-in page or a consent page is `needs_user`, as for `fetch`: ssoxy never answers one,
 and takes no picture of it. As for `fetch`, a page with a long body of text (over 1,500 characters) is

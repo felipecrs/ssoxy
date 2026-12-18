@@ -136,6 +136,7 @@ pub fn quick(
         BrowserKind::Chrome,
         BrowserKind::Edge,
         BrowserKind::Brave,
+        BrowserKind::BraveOrigin,
         BrowserKind::Chromium,
         BrowserKind::Vivaldi,
     ]

@@ -152,7 +152,7 @@
         },
         {
           "const": "user",
-          "description": "Only the user's own browser: the site turns automated browsers away.",
+          "description": "Only the user's own browser, through the extension: the site turns automated browsers away. Its pages load nowhere else, whether their host is in `allow` or not.",
           "type": "string"
         }
       ]

@@ -53,17 +53,19 @@ Two settings decide it, and they are about different things:
   of open-source bot detectors, run against pages ssoxy serves to itself, never against a real site). Google, DuckDuckGo and
   Booking.com load in it
   ([ADR 0081](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0081-own-browser-loads-google-duckduckgo-and-booking.md)).
-  The sites still marked `"browser": "user"` are left out of a search under `cookies` and
-  `capture` and listed under `skipped`, and an agent that names one gets an `extension_required`
-  error that says how to switch to `extension`: Google Shopping, which showed ssoxy's browser a
-  captcha when it was tried; Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away,
-  so its browser was not tried; Shopee and Facebook Marketplace, whose lists only your own browser
-  reads; and Epic and Méliuz, whose actions need your own tab. The mark guards a site's own search
-  and actions, not every page on its host: the other tools pick the browser by host, and Google
-  Shopping shares `www.google.com` with Google, which has no mark. So, with `www.google.com` in
-  `allow`, `fetch` of a Google Shopping address goes to the quiet fetch (most likely `empty_page`,
-  or `needs_user` at a captcha), and `screenshot` takes its picture in ssoxy's own browser, where it
-  can show a captcha (`needs_user`).
+  The sites still marked `"browser": "user"` load only in your own browser, through the extension,
+  whether their host is in `allow` or not ([ADR 0085](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0085-a-site-of-the-users-browser-loads-there-whatever-allow-says.md)):
+  a search under `cookies` and `capture` leaves them out and lists them under `skipped`, and an
+  agent that names one, or that reads or takes a picture of one of its pages (`fetch`,
+  `screenshot`, `search_website`), gets an `extension_required` error that says how to switch to
+  `extension`. They are Google Shopping, which showed ssoxy's browser a captcha when it was tried;
+  Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away, so its browser was not
+  tried; Shopee and Facebook Marketplace, whose lists only your own browser reads; and Epic and
+  Méliuz, whose actions need your own tab, and whose hosts are theirs. A page is of the entry whose
+  address it fits, not of the first entry on its host: Google Shopping shares `www.google.com` with
+  Google, which has no mark, and its address is Google's with `udm=28`, so `fetch` of
+  `https://www.google.com/search?q=x&udm=28` is refused and `https://www.google.com/search?q=x` is
+  not. A page that fits no entry's `url` is the first entry's on its host.
 
 `ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
 in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and
@@ -97,7 +99,7 @@ Chrome's policy no longer stops the call, and the answer's `via.browser` says `b
   `{"web": {"method": "extension", "browser": "chrome", "render": "brave"}}`, or from a browser
   `cookies` can read, such as Firefox (`"browser": "firefox"`).
 - `render` takes the Chromium-based names `--browser` takes: `chrome`, `edge`, `brave`,
-  `chromium` and `vivaldi`. Not set, it is the browser the session is in when that is
+  `brave-origin`, `chromium` and `vivaldi`. Not set, it is the browser the session is in when that is
   Chromium-based, else the first of them that is installed. `browser` not set is the first
   installed too, whatever `render` says.
 - Under `extension`, `render` makes ssoxy start a browser of its own instead of your browser
@@ -169,7 +171,7 @@ extension asks for.
   extension at all (`"render": "brave"`); how well they hold up in ssoxy's own browser is not
   measured.
 - ssoxy's own extension is loaded with the same DevTools command in Chrome, Edge, Brave and
-  Chromium by the weekly browser job. `web.extensions` itself has been run in Chrome only, and not
+  Chromium by the weekly browser job, and in Brave Origin (headless, on a throwaway profile) by hand. `web.extensions` itself has been run in Chrome only, and not
   in Vivaldi. A browser that doesn't take an extension this way gets a warning.
 - ssoxy's own browser has no window, so an extension runs with its defaults: there is no popup or
   settings page to open.

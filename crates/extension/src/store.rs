@@ -68,7 +68,9 @@ impl HostBrowser {
     pub fn store(self) -> Store {
         match self {
             Self::Edge => Store::EdgeAddOns,
-            Self::Chrome | Self::Brave | Self::Chromium => Store::ChromeWebStore,
+            Self::Chrome | Self::Brave | Self::BraveOrigin | Self::Chromium => {
+                Store::ChromeWebStore
+            }
         }
     }
 
@@ -77,17 +79,20 @@ impl HostBrowser {
     pub(crate) fn stores(self) -> &'static [Store] {
         match self {
             Self::Edge => &[Store::EdgeAddOns, Store::ChromeWebStore],
-            Self::Chrome | Self::Brave | Self::Chromium => &[Store::ChromeWebStore],
+            Self::Chrome | Self::Brave | Self::BraveOrigin | Self::Chromium => {
+                &[Store::ChromeWebStore]
+            }
         }
     }
 
     /// The registry key of the entry for `id`, under `HKCU`. Chrome, Brave and Chromium all read
     /// Google's, which Chromium names in [`external_registry_loader_win.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95).
+    // Brave Origin has the same code as Brave, so it takes Brave's key; that was not run.
     #[cfg(windows)]
     pub(crate) fn entry_key(self, id: &str) -> String {
         let vendor = match self {
             Self::Edge => r"Microsoft\Edge",
-            Self::Chrome | Self::Brave | Self::Chromium => r"Google\Chrome",
+            Self::Chrome | Self::Brave | Self::BraveOrigin | Self::Chromium => r"Google\Chrome",
         };
         format!(r"Software\{vendor}\Extensions\{id}")
     }
@@ -174,6 +179,7 @@ mod tests {
         for b in [
             HostBrowser::Chrome,
             HostBrowser::Brave,
+            HostBrowser::BraveOrigin,
             HostBrowser::Chromium,
         ] {
             assert_eq!(b.store().update_url(), CHROME_WEB_STORE);
@@ -183,10 +189,12 @@ mod tests {
         #[cfg(windows)]
         {
             let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
-            assert_eq!(
-                HostBrowser::Brave.entry_key(id),
-                format!(r"Software\Google\Chrome\Extensions\{id}")
-            );
+            for brave in [HostBrowser::Brave, HostBrowser::BraveOrigin] {
+                assert_eq!(
+                    brave.entry_key(id),
+                    format!(r"Software\Google\Chrome\Extensions\{id}")
+                );
+            }
             assert_eq!(
                 HostBrowser::Edge.entry_key(id),
                 format!(r"Software\Microsoft\Edge\Extensions\{id}")

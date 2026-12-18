@@ -29,7 +29,7 @@ it from Chrome and load the pages in Brave
 | | `extension` (default) | `cookies` | `capture` (experimental) |
 |-|-----------------------|-----------|--------------------------|
 | How | A browser extension and a small native helper hand the cookies over | Reads and decrypts the browser's own cookie store | Copies the session on screen through the browser's DevTools |
-| Browsers | Chrome, Edge, Brave, Chromium, while running | Chromium-based and Firefox ([table](/reference/browsers/)) | Chromium-based |
+| Browsers | Chrome, Edge, Brave, Brave Origin, Chromium, while running | Chromium-based and Firefox ([table](/reference/browsers/)) | Chromium-based |
 | Sees a new login | At once | 12 to 30 seconds later ([why](/concepts/how-it-works/#how-soon-a-new-login-counts)) | At its next read, up to a minute later |
 | Needs | The [extension set up](/getting-started/extension/) once, and `--browser` when it runs in several | `--browser` | `--browser`, and `--attach` or `--launch` |
 | Subcommands | All | All | `run` and `mcp` only |

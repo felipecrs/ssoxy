@@ -81,7 +81,7 @@ extension runs in several. With `"method": "cookies"` or `"capture"` (`--method`
 the `web` object or at the top of [ssoxy's config file](/reference/configuration/)), ssoxy starts its
 own browser instead, with your session copied in: `--render` or the config's `web.render` names
 it, else the config's `web.browser` or `browser` when that is Chromium-based, else the first of
-Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add `"--render", "brave"` to pick one;
+Chrome, Edge, Brave, Brave Origin, Chromium and Vivaldi that is installed. Add `"--render", "brave"` to pick one;
 `--browser` says where the session is, as in `"--browser", "chrome"`
 ([Which browser loads the pages](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)).
 

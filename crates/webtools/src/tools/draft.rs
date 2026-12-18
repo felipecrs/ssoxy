@@ -150,7 +150,7 @@ impl<B: Browse + 'static> Web<B> {
                 .agent("Ask the user to use the `extension` method with no `render`: `--method extension`, `web.method` (or `method`) set to `extension` in ssoxy's config file, and no `web.render` there and no `--render`.");
                 return Err(f.into());
             }
-            let backend = self.sites.backend(&host);
+            let backend = self.sites.backend(&parsed);
             let mut warnings = Vec::new();
             let (seen, page) = self.look(&parsed, None, backend).await?;
             // The site sent the browser elsewhere: the entry is for where the page is, if that
