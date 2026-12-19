@@ -16,7 +16,8 @@ if (!name || steps.length === 0) {
   console.error('usage: agent <server> <tool[=json] | wait=seconds>...');
   process.exit(2);
 }
-// A line longer than the terminal is cut, as a host's log view would, so a recording stays readable.
+// A result line longer than the terminal is cut, as a host's log view would, so a recording stays
+// readable. An error is shown whole.
 const width = process.stdout.columns ?? 120;
 const clip = (text) =>
   text
@@ -55,7 +56,7 @@ try {
     try {
       const result = await client.callTool({ name: tool, arguments: JSON.parse(args) });
       const text = (result.content ?? []).map((c) => c.text ?? '').join('\n');
-      console.log(clip(result.isError ? `error: ${text}` : text));
+      console.log(result.isError ? `error: ${text}` : clip(text));
       if (result.isError) code = 1;
     } catch (e) {
       console.log(`error: ${e.message}`);

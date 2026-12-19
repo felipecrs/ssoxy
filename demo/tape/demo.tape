@@ -9,7 +9,7 @@
 Output demo.mp4
 
 Set Shell "bash"
-Set FontSize 20
+Set FontSize 18
 Set Width 1280
 Set Height 720
 Set Padding 24
@@ -42,12 +42,12 @@ Sleep 1s
 # 4. The same question.
 Type "clear"
 Enter
-Type "agent grafana search_dashboards get_dashboard_summary='{\"uid\":\"orders\"}'"
+Type `agent grafana search_dashboards get_dashboard_summary='{"uid":"orders"}'`
 Enter
 Sleep 6s
 
 # 5. What ssoxy recorded, and what the server holds: a random per-run token, and no cookie.
-Type "ssoxy log --limit 3"
+Type "ssoxy log --limit 3 | sed -E 's/^[0-9-]{10} //'"
 Enter
 Sleep 4s
 Type "ssoxy run grafana --no-rewrite -- env 2>/dev/null | grep -E 'GRAFANA|cookie'"
@@ -58,7 +58,7 @@ Sleep 5s
 # running and asks again after 2 minutes; ssoxy renews the session and the call finishes.
 Type "clear"
 Enter
-Type "agent grafana get_dashboard_summary='{\"uid\":\"orders\"}' wait=125 get_dashboard_summary='{\"uid\":\"orders\"}'"
+Type `agent grafana get_dashboard_summary='{"uid":"orders"}' wait=125 get_dashboard_summary='{"uid":"orders"}'`
 Enter
 Sleep 4s
 Hide

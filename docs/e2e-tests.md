@@ -312,7 +312,10 @@ one is running. When one fails, it first saves every container's log to
 workflow on an Ubuntu runner, which ci.yaml calls for pull requests and master pushes that touch
 core, the cookies method, the `ssoxy` crate, the lab or the xtask, and the Grafanas' again with Firefox.
 
-Nothing is published on the host. Every `*.lab.test` name resolves only inside the lab's network, to
+Nothing is published on the host, so a person's own browser cannot sign in to it. `demo/` is a smaller
+lab for that, one Compose file with Grafana and Dex over plain HTTP on `127.0.0.1` ([ADR
+0087](adr/0087-the-demo-lab-is-one-file-on-loopback-http.md)); this one stays the one CI drives.
+Every `*.lab.test` name resolves only inside the lab's network, to
 Caddy, which serves TLS from its internal CA. The client trusts that CA the way a user's machine
 trusts a corporate CA: in the system store, which ssoxy reads, in the user's NSS database, which
 Chromium reads, and in the certificate database of Firefox's profile. Every service has a memory and CPU cap; together they stay under 2.3 GB and 2 cores.

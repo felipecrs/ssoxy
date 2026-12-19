@@ -14,7 +14,7 @@
 # only what a first try needs. ADR 0087 says why.
 #
 # Both ports are published on 127.0.0.1 only, so nothing else on your network can reach the lab.
-# Every service has a memory and CPU cap: the lab stays under 450 MB.
+# Every service has a memory and CPU cap: the lab stays under 450 MB and 1.2 cores.
 name: ssoxy-demo
 
 services:
@@ -73,7 +73,7 @@ services:
       timeout: 3s
       retries: 60
     mem_limit: 320m
-    cpus: 0.5
+    cpus: 1
 
 configs:
   # One static user: lab@lab.test, with the password "password". The hash is bcrypt of it, from
