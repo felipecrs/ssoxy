@@ -1,6 +1,6 @@
 //! Puts the config file's JSON Schema where `src/fields.rs` includes it. A checkout has it at
 //! `schema/config.schema.json`, outside the crate, and a crate downloaded from crates.io has only
-//! the copy in `vendored/`, which `tests/vendored.rs` keeps equal (ADR 0086).
+//! the copy in `vendored/`, which `tests/vendored.rs` keeps equal (ADR 0088).
 use std::path::PathBuf;
 use std::{env, fs};
 

@@ -2,7 +2,7 @@
 
 Templates and notes for installing ssoxy from a package manager. The install page lists only the ways
 that work today, so each section below ends with what to add there once its channel is live.
-[ADR 0086](../docs/adr/0086-install-channels.md) has the reasons for the install scripts, crates.io
+[ADR 0088](../docs/adr/0088-install-channels.md) has the reasons for the install scripts, crates.io
 and npm.
 
 ## Install scripts
@@ -19,13 +19,17 @@ Tested on 2026-12-19 against v0.16.0, with `SSOXY_NO_OPEN=1`, installing into a 
 - `install.sh` under dash in WSL (Ubuntu 26.04): no verifier, `packslip` on `PATH`, a signed-in `gh`
   (a stand-in that exits 0 and 1), a pinned older version, an unknown version, an unsafe version.
   Also with a curl stand-in that served a replaced archive: with its `SHA256SUMS` untouched, and with
-  it rewritten to match. The first stops at the checksum, the second at `packslip verify`.
-- `install.ps1` in PowerShell 7.7.1 and Windows PowerShell 5.1: no verifier, real `packslip`, real
-  authenticated `gh`, a running `ssoxy.exe` that is moved to `ssoxy.old.exe`, a second run while that
+  it rewritten to match. The first stops at the checksum, the second at `packslip verify`. And one
+  that served v0.16.0's files as the latest release, v0.17.0: `packslip verify` passed, and the
+  script stopped on the version it signs.
+- `install.ps1` in PowerShell 7.7.1 and Windows PowerShell 5.1: no verifier, real `packslip` (7.7.1
+  only), real authenticated `gh` (both, with its `--signer-workflow` and `--source-ref` checks), a running `ssoxy.exe` that is moved to `ssoxy.old.exe`, a second run while that
   one still runs (stops, leaves the program in place), and the same two replaced archives as above.
-- `shellcheck -s sh` is clean, and CI runs it, plus a PowerShell parse of `install.ps1`.
-- Not run: macOS. The Rosetta check (`sysctl -n hw.optional.arm64`) and `shasum` were read, not run.
-  Not run either: a musl system (Alpine), where the script stops with a message.
+- `shellcheck -s sh` is clean, and CI runs it. CI also runs both scripts against v0.16.0 on its
+  Linux, macOS and Windows runners (the first run of the macOS one is that PR's own CI).
+- Not run by hand: macOS. Its runner is Apple silicon, so the Rosetta check
+  (`sysctl -n hw.optional.arm64`, for an x86_64 shell on that hardware) was read, not run. Not run
+  either: a musl system (Alpine), where the script stops with a message.
 
 To try a change without touching your own install: `HOME=$(mktemp -d) sh site/public/install.sh`, or
 `$env:SSOXY_INSTALL_DIR = "$env:TEMP\ssoxy-try"; Get-Content -Raw site\public\install.ps1 | iex`.
@@ -150,10 +154,13 @@ The first publish is the owner's, with a crates.io token (crates.io, Account Set
 the scopes `publish-new` and `publish-update`). Publish from the release's tag, stamped as above, so
 that the crate's version has a release whose archives `cargo binstall` downloads: `cargo binstall`
 reads the version of the newest crate and fetches `releases/download/v<version>/`. Cargo orders the
-crates by their dependencies and waits for each to appear in the index:
+crates by their dependencies and waits for each to appear in the index. The repository's
+`.cargo/config.toml` tells Cargo to skip versions published less than three days ago, and the
+crates this command uploads are new, so the command turns that off for itself (whether it would get
+in the way was not checked):
 
 ```sh
-cargo publish --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy-core -p ssoxy-cdp \
+CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 cargo publish --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy-core -p ssoxy-cdp \
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```
 
@@ -191,7 +198,7 @@ a run against crates.io, which has no ssoxy yet.
 `packaging/npm/` builds the npm packages of a release from its archives, and tests them
 (`node --test packaging/npm/test/npm.test.mjs`, which CI runs). The `ssoxy` package is a launcher
 (`ssoxy/bin/ssoxy.js`) with `@ssoxy/<os>-<cpu>` packages for the six release targets as optional
-dependencies, as Biome does ([ADR 0086](../docs/adr/0086-install-channels.md)).
+dependencies, as Biome does ([ADR 0088](../docs/adr/0088-install-channels.md)).
 
 ```sh
 version=0.17.0
@@ -209,9 +216,14 @@ The first publish is the owner's:
 1. An npm account, and the organization `ssoxy` (npmjs.com, Add Organization, free for public
    packages): the platform packages are in its scope. If the name is taken, change the scope in
    `build.mjs`, `ssoxy/bin/ssoxy.js` and the test.
-2. `npm login`, then from `out/`: `npm publish --access public ./linux-x64 ./linux-arm64 ./darwin-x64
-   ./darwin-arm64 ./win32-x64 ./win32-arm64`, one at a time, then `npm publish ./ssoxy`. The
-   platform packages go first, since `ssoxy` depends on them.
+2. `npm login`, then from `out/`, one command per package (`npm publish` takes a single one), the
+   platform packages first, since `ssoxy` depends on them:
+
+   ```sh
+   for p in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64 ssoxy; do
+     npm publish --access public "./$p" || break
+   done
+   ```
 3. Check it: `npx -y ssoxy --version` in a clean folder, on each OS you can.
 4. For releases after that, a job can publish with npm's
    [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC, with provenance) once

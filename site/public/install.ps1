@@ -81,9 +81,9 @@
         }
         Write-Host "checked: SHA-256 matches the release's SHA256SUMS"
 
-        # Who built it. Either tool proves the archive came from this repository's release workflow;
-        # a failure stops the install, a missing or broken tool (a mise shim with no version set)
-        # only says so.
+        # Who built it, and that the signature is for this release and not an older signed one. A
+        # failure stops the install; a missing or broken tool (a mise shim with no version set) only
+        # says so.
         if ((Get-Command packslip -ErrorAction SilentlyContinue) -and ((Invoke-Native packslip --version).Code -eq 0)) {
             Invoke-WebRequest "$url/packslip.sigstore.json" -OutFile "$tmp\packslip.sigstore.json" -UseBasicParsing
             $result = Invoke-Native packslip verify "$tmp\packslip.sigstore.json" --pin $pin --artifact "$tmp\$archive"
@@ -91,14 +91,17 @@
                 Write-Host $result.Output
                 throw "install.ps1: packslip could not verify $archive. Nothing was installed. The plain commands at $docs skip this check."
             }
-            Write-Host 'checked: signed packslip, pinned to this repository (packslip verify)'
-        } elseif ((Get-Command gh -ErrorAction SilentlyContinue) -and ((Invoke-Native gh auth status).Code -eq 0)) {
-            $result = Invoke-Native gh attestation verify "$tmp\$archive" -R $repo
+            if ($result.Output -notmatch "(?m)^ok: github\.com/$([regex]::Escape($repo)) $([regex]::Escape($tag.Substring(1))) ") {
+                throw "install.ps1: the signature is for another release than $tag. Nothing was installed."
+            }
+            Write-Host "checked: signed packslip, pinned to this repository and to $tag (packslip verify)"
+        } elseif ((Get-Command gh -ErrorAction SilentlyContinue) -and ((Invoke-Native gh auth status).Code -eq 0) -and ((Invoke-Native gh attestation verify --help).Output -match '--source-ref')) {
+            $result = Invoke-Native gh attestation verify "$tmp\$archive" -R $repo --signer-workflow "$repo/.github/workflows/ci.yaml" --source-ref "refs/tags/$tag"
             if ($result.Code -ne 0) {
                 Write-Host $result.Output
                 throw "install.ps1: gh could not verify the build provenance of $archive. Nothing was installed. The plain commands at $docs skip this check."
             }
-            Write-Host "checked: build provenance from this repository's workflow (gh attestation verify)"
+            Write-Host "checked: build provenance from this repository's release workflow and $tag (gh attestation verify)"
         } else {
             Write-Host 'not checked: who built it. Install packslip, or sign in to gh, to check that too.'
         }

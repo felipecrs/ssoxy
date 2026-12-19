@@ -1,5 +1,5 @@
 //! `vendored/` holds the copies of the files outside this crate that a build from crates.io
-//! embeds, where the repository is not (`build.rs`, ADR 0086): the skill's `SKILL.md`, the docs
+//! embeds, where the repository is not (`build.rs`, ADR 0088): the skill's `SKILL.md`, the docs
 //! pages `src/skills.rs` lists as `page!`, and the server's icon. This fails when a copy differs
 //! from its original, or one is missing or left over.
 //! `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills vendored` rewrites them.
@@ -75,7 +75,8 @@ fn the_vendored_files_are_their_originals() {
     let want: BTreeSet<String> = expected.iter().map(|(name, _)| name.clone()).collect();
     assert_eq!(
         found, want,
-        "crates/webtools/vendored holds other files than src/ embeds"
+        "crates/webtools/vendored holds other files than src/ embeds: run \
+         `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills vendored`"
     );
     for (name, original) in &expected {
         let have = fs::read_to_string(vendored.join(name))

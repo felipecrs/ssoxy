@@ -11,7 +11,7 @@ ssoxy is one program, `ssoxy`. Pick the way that fits you.
 
 | Way | Good for |
 |-----|----------|
-| [One command](#with-one-command) | The quickest. Checks the download, installs for your user alone, needs no other tool. |
+| [One command](#with-one-command) | Checks the download, installs for your user alone, needs no other tool. |
 | [mise](#with-mise) | Checks the release's signature before it installs. Updates with `mise upgrade`. |
 | [Homebrew](#with-homebrew) | macOS and Linux. Updates with `brew upgrade`. |
 | [Plain commands](#with-plain-commands) | No script to run. You see exactly what runs. |
@@ -37,8 +37,9 @@ way ssoxy reads your session.
 
 The script finds the latest release and downloads the archive for your OS and CPU from GitHub. It
 checks the archive against the release's `SHA256SUMS`, which catches a damaged or truncated
-download. With [packslip](https://packslip.dev) installed, or `gh` signed in, it also checks who
-built the archive: that it came from this repository's release workflow
+download. With [packslip](https://packslip.dev) installed, or a recent `gh` signed in, it also checks
+who built the archive: that it came from this repository's release workflow, for the release it
+downloaded
 ([Release integrity](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#release-integrity)
 says what each check proves). Without either tool, it says that part was not checked. A check that
 fails stops the install before anything is written.
@@ -55,6 +56,21 @@ variables change what it does:
 |----------|---------|
 | `SSOXY_VERSION` | A release to install, such as `0.16.0`. The default is the latest. |
 | `SSOXY_INSTALL_DIR` | Where to put `ssoxy`. |
+
+To set one, put it on the `sh` side of the pipe, or set it in the session before `irm`:
+
+<Tabs syncKey="os">
+  <TabItem label="Linux and macOS">
+    ```sh
+    curl -fsSL https://ssoxy.felipecrs.com/install.sh | SSOXY_VERSION=0.16.0 sh
+    ```
+  </TabItem>
+  <TabItem label="Windows">
+    ```powershell
+    $env:SSOXY_VERSION = '0.16.0'; irm https://ssoxy.felipecrs.com/install.ps1 | iex
+    ```
+  </TabItem>
+</Tabs>
 
 On Windows, the update renames a running `ssoxy.exe` to `ssoxy.old.exe` first, since Windows can't
 overwrite it while your browser or an MCP host runs it. Delete `ssoxy.old.exe` once they have

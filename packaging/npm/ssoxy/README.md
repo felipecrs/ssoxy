@@ -11,6 +11,6 @@ ssoxy --version
 
 `ssoxy setup` registers the program that runs it with your browser. Run it from `npm install -g`, not from `npx`, whose copy is in a cache that npm may delete.
 
-An MCP host starts the web search and fetch server with `npx -y ssoxy web mcp`.
+After `npm install -g ssoxy`, an MCP host starts the web search and fetch server with `ssoxy web mcp`. The MCP Registry entry runs it as `npx -y ssoxy web mcp`, which needs no install.
 
 [Documentation](https://ssoxy.felipecrs.com) · [Other ways to install](https://ssoxy.felipecrs.com/getting-started/install/) · [Source](https://github.com/felipecrs/ssoxy)

@@ -1,4 +1,4 @@
-# ADR 0086: Install channels: one-line scripts, crates.io and npm
+# ADR 0088: Install channels: one-line scripts, crates.io and npm
 
 Status: accepted (2026-12-19). Builds on [ADR 0072](0072-no-winget-manifests-in-the-repository.md),
 which kept the install page to the ways that work today. [ADR 0035](0035-start-cmd-scripts-by-name.md)
@@ -63,8 +63,10 @@ read 2026-12-19). `ssoxy web mcp` is the server to list.
 `site/public/install.ps1` (Windows PowerShell 5.1 and 7) are served from the docs site. Each
 resolves the latest release once (or takes `SSOXY_VERSION`), downloads the archive for the platform
 and `SHA256SUMS`, and compares them. If `packslip` runs, it verifies the release's signed packslip
-against this repository's pinned fingerprint; else if `gh` is signed in, it verifies the
-build-provenance attestation. A failing check stops the install; no tool means a line saying that
+against this repository's pinned fingerprint and checks that the version it signs is the tag being
+installed, since a signed older release's files under a newer tag would otherwise pass; else if a
+recent `gh` is signed in, it verifies the build-provenance attestation, from this repository's
+`ci.yaml` and the tag's ref. A failing check stops the install; no tool means a line saying that
 part was not checked. The script installs for the user (`~/.local/bin`, or
 `%LOCALAPPDATA%\Programs\ssoxy`), says how to put the folder on `PATH` and changes nothing else, and
 runs nothing but the download tools and the checks. It does not run the program it installed.
@@ -73,8 +75,9 @@ The fingerprint is in the scripts and in SECURITY.md, and a test fails when they
 **crates.io.** The `ssoxy` crate gets a README, a `homepage` and a
 `[package.metadata.binstall]` block that points `cargo binstall` at the release archives, so
 `cargo binstall ssoxy` downloads the release's binary and `cargo install ssoxy` builds it. The
-workspace's crates pin each other with `version = "=<the release>"`, which the release job stamps
-as it stamps the workspace version, and the files outside `ssoxy-webtools` and `ssoxy-tui` are
+workspace's crates name each other through the root manifest's `[workspace.dependencies]`, one
+`version = "=<the release>"` pin each, which the release job stamps as it stamps the workspace
+version (a test fails on a path left in a crate's `[dependencies]`), and the files outside `ssoxy-webtools` and `ssoxy-tui` are
 copied into a `vendored/` folder in each, which `build.rs` takes in place of the originals when
 the repository's root isn't there, and a test keeps equal to them. The release publishes nothing
 to crates.io; the owner does, in the order `packaging/README.md` gives.
@@ -101,6 +104,11 @@ to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, wh
   `--ignore-scripts` and runs code at install time. The platform packages need no script.
 - *Replacing the launcher with the program at install time*, as esbuild does, to save the 40 ms:
   that needs the install script above.
+- *One source for the docs pages the skill carries.* Moving them into `crates/webtools/` would make
+  the `vendored/` copies unnecessary, but AGENTS.md puts user docs in `site/src/content/docs/`, and
+  the site's pages would then have to read from a crate. A symlink from the crate into `site/` is
+  checked out as a text file by git on Windows unless the developer enables symlinks. The copies
+  cost about 2,000 lines and two sync tests.
 
 ## Consequences
 
@@ -115,5 +123,16 @@ to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, wh
 - Editing a docs page that the skill carries, `skills/ssoxy-connect/SKILL.md`, the icon or the
   config schema leaves a stale copy in `vendored/` until the test that names the command is run.
   In a checkout the build embeds the originals, so a binary is never built from a stale copy.
-- The macOS branches of `install.sh` (Rosetta detection, `shasum`) were read and shellchecked, not
-  run: no macOS machine was at hand.
+- The install scripts are run by CI on Linux, macOS and Windows, against v0.16.0 and with the job's
+  `gh` token, so the unpack, checksum and provenance paths are exercised there. That step needs
+  v0.16.0's assets to stay on the releases page, and a `gh` that has `--source-ref`.
+- The release does not publish to crates.io, npm or the registry, so each release leaves them
+  behind until the owner publishes by hand. A job with trusted publishing would close that.
+- `cargo install ssoxy` builds with Cargo's default settings, not the release's: neither the
+  workspace's `[profile.release]` (size-optimized, `panic = "abort"`) nor `.cargo/config.toml`
+  (the static C runtime and an 8 MB stack on Windows) reaches a crate built from crates.io. The
+  crate's README says to use `cargo binstall` for the release's binary. Not tested: whether the
+  default build starts on Windows.
+- No macOS machine was at hand: the macOS branches of `install.sh` were shellchecked and read, and
+  CI's macOS runner (Apple silicon) runs the script. The Rosetta detection, for an x86_64 shell on
+  that hardware, is only read.

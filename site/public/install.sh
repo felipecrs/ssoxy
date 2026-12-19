@@ -49,7 +49,8 @@ main() {
   if [ "$os" = apple-darwin ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
     arch=aarch64
   fi
-  # The Linux builds link glibc (2.28 or later).
+  # The Linux builds link glibc 2.28 or later. An older glibc is not detected here: the program then
+  # names the symbol it lacks.
   if [ "$os" = unknown-linux-gnu ] && command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
     fail "the Linux builds need glibc, and this system uses musl: build ssoxy from source instead ($docs)"
   fi
@@ -101,9 +102,8 @@ main() {
   [ "$actual" = "$expected" ] || fail "the SHA-256 of $archive is $actual, not the $expected the release lists. Nothing was installed."
   say "checked: SHA-256 matches the release's SHA256SUMS"
 
-  # Who built it. Either tool proves the archive came from this repository's release workflow; a
-  # failure stops the install, a missing or broken tool (a mise shim with no version set) only
-  # says so.
+  # Who built it, and that the signature is for this release and not an older signed one. A failure
+  # stops the install; a missing or broken tool (a mise shim with no version set) only says so.
   if command -v packslip >/dev/null 2>&1 && packslip --version >/dev/null 2>&1 </dev/null; then
     curl -fsSL --retry 2 -o "$tmp/packslip.sigstore.json" "$url/packslip.sigstore.json" ||
       fail "could not download $url/packslip.sigstore.json"
@@ -111,13 +111,15 @@ main() {
       cat "$tmp/verify.out" >&2
       fail "packslip could not verify $archive. Nothing was installed. The plain commands at $docs skip this check."
     fi
-    say "checked: signed packslip, pinned to this repository (packslip verify)"
-  elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 </dev/null; then
-    if ! gh attestation verify "$tmp/$archive" -R "$repo" >"$tmp/verify.out" 2>&1 </dev/null; then
+    grep -q "^ok: github.com/$repo ${tag#v} " "$tmp/verify.out" ||
+      fail "the signature is for another release than $tag. Nothing was installed."
+    say "checked: signed packslip, pinned to this repository and to $tag (packslip verify)"
+  elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 </dev/null && gh attestation verify --help 2>&1 | grep -q -- --source-ref; then
+    if ! gh attestation verify "$tmp/$archive" -R "$repo" --signer-workflow "$repo/.github/workflows/ci.yaml" --source-ref "refs/tags/$tag" >"$tmp/verify.out" 2>&1 </dev/null; then
       cat "$tmp/verify.out" >&2
       fail "gh could not verify the build provenance of $archive. Nothing was installed. The plain commands at $docs skip this check."
     fi
-    say "checked: build provenance from this repository's workflow (gh attestation verify)"
+    say "checked: build provenance from this repository's release workflow and $tag (gh attestation verify)"
   else
     say "not checked: who built it. Install packslip, or sign in to gh, to check that too."
   fi

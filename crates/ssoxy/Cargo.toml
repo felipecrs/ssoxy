@@ -30,14 +30,14 @@ name = "ssoxy"
 path = "src/main.rs"
 
 [dependencies]
-ssoxy-core = { path = "../core", version = "=0.0.0-development" }
-ssoxy-cookies = { path = "../cookies", version = "=0.0.0-development" }
-ssoxy-extension = { path = "../extension", version = "=0.0.0-development" }
-ssoxy-capture = { path = "../capture", version = "=0.0.0-development" }
-ssoxy-webtools = { path = "../webtools", version = "=0.0.0-development" }
-ssoxy-tui = { path = "../tui", version = "=0.0.0-development" }
+ssoxy-core = { workspace = true }
+ssoxy-cookies = { workspace = true }
+ssoxy-extension = { workspace = true }
+ssoxy-capture = { workspace = true }
+ssoxy-webtools = { workspace = true }
+ssoxy-tui = { workspace = true }
 # `ssoxy overlay`, the process that draws the cards (ADR 0057).
-ssoxy-overlay = { path = "../overlay", version = "=0.0.0-development" }
+ssoxy-overlay = { workspace = true }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"

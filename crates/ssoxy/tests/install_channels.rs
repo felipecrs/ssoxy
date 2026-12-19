@@ -1,4 +1,4 @@
-//! The install channels (ADR 0086) each name the release's targets, repository and signer in a
+//! The install channels (ADR 0088) each name the release's targets, repository and signer in a
 //! file of their own: the install scripts, the npm package, the binstall metadata and the MCP
 //! Registry name. This fails when one drifts from the release workflow or from SECURITY.md.
 use std::collections::BTreeSet;
@@ -138,4 +138,32 @@ fn the_mcp_registry_name_is_the_same_in_the_npm_package_and_the_crate_readme() {
         .next(),
         npm.into_iter().next()
     );
+}
+
+#[test]
+fn the_crates_name_each_other_through_the_workspace_pin_that_the_release_stamps() {
+    // crates.io refuses a dependency with no version, and the release stamps that of the root's
+    // `[workspace.dependencies]`; a path in a crate's own `[dependencies]` would not get one.
+    let root = read("Cargo.toml");
+    let pins = root.split("[workspace.dependencies]").nth(1).unwrap();
+    let pins = &pins[..pins.find("\n[").unwrap_or(pins.len())];
+    let published: Vec<&str> = pins.lines().filter(|l| l.starts_with("ssoxy-")).collect();
+    assert_eq!(published.len(), 10, "{pins}");
+    for line in &published {
+        assert!(line.contains("version = \"=0.0.0-development\""), "{line}");
+    }
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let manifest = read(&format!("crates/{name}/Cargo.toml"));
+        for section in ["[dependencies]", "[build-dependencies]"] {
+            let Some((_, rest)) = manifest.split_once(&format!("\n{section}\n")) else {
+                continue;
+            };
+            let body = &rest[..rest.find("\n[").unwrap_or(rest.len())];
+            assert!(
+                !body.contains("path ="),
+                "crates/{name}/Cargo.toml: a path in {section}; name the crate with `workspace = true`"
+            );
+        }
+    }
 }

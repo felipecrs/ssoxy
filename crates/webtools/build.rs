@@ -1,8 +1,9 @@
 //! Puts the files the crate embeds from outside its folder where `src/` includes them: the skill's
 //! `SKILL.md`, the docs pages it is made from, and the server's icon. A checkout has them at the
-//! repository's root; a crate downloaded from crates.io has only the copies in `vendored/`, which
-//! `tests/vendored.rs` keeps equal to the originals (ADR 0086). Each copy under `vendored/` has its
-//! original at `source`, and the same path under OUT_DIR.
+//! repository's root, where the pages are the ones `src/skills.rs` lists as `page!`; a crate
+//! downloaded from crates.io has only the copies in `vendored/`, which `tests/vendored.rs` keeps
+//! equal to the originals (ADR 0088). Each file has its original at `source`, and its copy at the
+//! same path under OUT_DIR.
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
@@ -42,7 +43,20 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let vendored = manifest.join("vendored");
     let mut names = Vec::new();
-    files(&vendored, &vendored, &mut names);
+    match checkout {
+        // Read the list from `src/`, so that a page just added there builds before it has a copy.
+        true => {
+            let skills = manifest.join("src/skills.rs");
+            println!("cargo:rerun-if-changed={}", skills.display());
+            let text = fs::read_to_string(skills).unwrap();
+            names.extend(["SKILL.md".to_owned(), "icon.svg".to_owned()]);
+            for (at, m) in text.match_indices("page!(\"") {
+                let rest = &text[at + m.len()..];
+                names.push(format!("docs/{}", &rest[..rest.find('"').unwrap()]));
+            }
+        }
+        false => files(&vendored, &vendored, &mut names),
+    }
     for name in names {
         let from = match checkout {
             true => root.join(source(&name)),

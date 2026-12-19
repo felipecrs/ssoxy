@@ -196,6 +196,21 @@ describe('launcher', () => {
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the program is gone');
   });
 
+  test("leaves a Ctrl-C to the program: the launcher waits for it and does not signal it again", { skip: process.platform === 'win32' }, async () => {
+    // A terminal signals launcher and program alike, so the launcher only has to stay alive.
+    const log = join(scratch, 'sigint-log');
+    const script = install('sigint', (file) => {
+      writeFileSync(file, `#!/bin/sh\ntrap 'echo int >> "${log}"' INT\ni=0\nwhile [ $i -lt 15 ]; do sleep 0.1; i=$((i+1)); done\n`);
+      chmodSync(file, 0o755);
+    });
+    const launched = spawn(process.execPath, [script], { stdio: 'ignore' });
+    const ended = new Promise((resolve) => launched.on('exit', (code, signal) => resolve({ code, signal })));
+    await new Promise((r) => setTimeout(r, 500));
+    launched.kill('SIGINT');
+    assert.deepEqual(await ended, { code: 0, signal: null });
+    assert.equal(existsSync(log), false, 'the program was not signalled');
+  });
+
   test('without the platform package it says where to install ssoxy instead', () => {
     const script = install('missing-platform');
     const result = spawnSync(process.execPath, [script, '--version'], { encoding: 'utf8' });

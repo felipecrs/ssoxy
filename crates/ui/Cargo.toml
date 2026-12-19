@@ -13,7 +13,7 @@ name = "ssoxy_ui"
 path = "src/lib.rs"
 
 [dependencies]
-ssoxy-core = { path = "../core", version = "=0.0.0-development" }
+ssoxy-core = { workspace = true }
 anyhow = "1.0.105"
 
 # On Windows, `enigo` types into the address bar (built-in SendInput backend, so no X11 default

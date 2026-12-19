@@ -12,7 +12,7 @@ keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 anyhow = "1.0.105"
 # The overlay card that tells you what ssoxy waits for or needs (src/overlay.rs, ADR 0057): core is
 # its client. The window and its process are in the crate, started as `ssoxy overlay`.
-ssoxy-overlay = { path = "../overlay", version = "=0.0.0-development" }
+ssoxy-overlay = { workspace = true }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
 hyper = { version = "1.13.1", features = ["http1", "http2", "server"] }

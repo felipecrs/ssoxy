@@ -36,9 +36,12 @@ if (process.platform !== 'win32') {
 
 const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' });
 // An MCP host stops a server by signalling the process it started, which is this one.
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+for (const signal of ['SIGTERM', 'SIGHUP']) {
   process.on(signal, () => child.kill(signal));
 }
+// A terminal's Ctrl-C reaches the program on its own, and its handling of it is its own: stay
+// alive until it ends instead of passing the signal on a second time (on Windows, kill is a hard stop).
+process.on('SIGINT', () => {});
 child.on('error', (error) => fail(`could not start ${binary}: ${error.message}`));
 child.on('exit', (code, signal) => {
   if (signal) {
