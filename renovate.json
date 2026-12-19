@@ -95,6 +95,12 @@
       "minimumReleaseAge": null
     },
     {
+      "description": "The demo's vhs image (demo/tape/Dockerfile) comes from GHCR, whose tags Renovate reads with no date, so the rule above would hold it for ever. It updates the day it is released",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/charmbracelet/vhs"],
+      "minimumReleaseAge": null
+    },
+    {
       "description": "TODO: remove once https://github.com/DGriffin91/egui_software_backend/pull/26 is merged and released: egui_software_backend 0.0.3 (the overlay's renderer) needs egui ^0.34, and two eguis in the build make its types not match",
       "matchPackageNames": ["egui"],
       "allowedVersions": "<0.35"

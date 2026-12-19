@@ -3,8 +3,9 @@
 #
 #   SSOXY_BIN=/path/to/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --rm tape
 #
-# It writes demo.gif and demo.mp4 to demo/out. `run --rm tape check` signs in, makes one call through
-# ssoxy and says how long that took. Takes the lab down afterwards with `down --volumes`.
+# It writes demo.mp4 to demo/out. `run --rm tape check` signs in, makes one call through ssoxy and says
+# how long that took. The lab stays up: take it down with `docker compose -f demo/compose.yaml down
+# --volumes`, which needs no SSOXY_BIN.
 services:
   tape:
     build: ./tape

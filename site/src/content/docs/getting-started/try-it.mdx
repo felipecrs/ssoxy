@@ -13,7 +13,7 @@ browser, and `mcp-grafana`, Grafana's official MCP server, reads its dashboards 
 and no API token. Without ssoxy, Grafana refuses it.
 
 You need [ssoxy installed and its extension set up](/getting-started/extension/), Docker with
-Compose, and Git. `mcp-grafana` goes on once like [any tool ssoxy runs](/guides/install-tools/):
+Compose (tested with 5.8.1; the file needs 2.23.1 or later) and Git. `mcp-grafana` goes on once like [any tool ssoxy runs](/guides/install-tools/):
 
 ```sh
 mise use -g github:grafana/mcp-grafana
@@ -30,7 +30,13 @@ mise use -g github:grafana/mcp-grafana
 
    It publishes two ports on `127.0.0.1` only: Grafana on 3000 and Dex, its identity provider, on
    5556. Nothing else on your network can reach them. If Compose says a port is allocated, stop what
-   uses it, or `down` the lab and start it again.
+   uses it, or `down` the lab and start it again. If your Compose can't read a Git URL, clone the
+   repository and use `-f ssoxy/demo/compose.yaml`:
+
+   ```sh
+   git clone --depth 1 https://github.com/felipecrs/ssoxy.git
+   docker compose -f ssoxy/demo/compose.yaml up -d --wait
+   ```
 
 2. Sign in. Open `http://localhost:3000` in the browser that has the ssoxy
    extension. Grafana sends you to Dex: the user is `lab@lab.test` and the password is `password`.
@@ -93,8 +99,8 @@ Read https://ssoxy.felipecrs.com/llms-full.txt, then set up ssoxy so that mcp-gr
 ```
 
 The file holds everything the docs say about ssoxy, so the agent can write the entry above. When
-ssoxy refuses `localhost`, it tells the agent to ask you to run `ssoxy allow add localhost`: only you
-change what ssoxy may use.
+ssoxy refuses `localhost`, its message tells the agent to ask you to run `ssoxy allow add localhost`
+and not to change the config itself. An agent with a shell could run the command anyway, so keep step 3 for yourself and tell the agent so.
 
 ## What happened
 
@@ -105,9 +111,9 @@ the server made on to Grafana with your session. `mcp-grafana` never saw a cooki
 on your machine can't use the proxy without that token.
 
 Grafana rotates its session every 10 minutes by default, and the lab sets 2 so you can watch ssoxy
-renew it. Leave the agent idle for 2 minutes and ask again: ssoxy rotates the session as Grafana's
-own page does, and the call finishes
-([details](/recipes/mcp-servers/grafana/#session-token-rotation)).
+renew it. Close the Grafana tab, leave the agent idle for 2 minutes and ask again: ssoxy rotates the
+session as Grafana's own page does, and the call finishes. With the tab open, the tab and ssoxy take
+turns ([details](/recipes/mcp-servers/grafana/#session-token-rotation)).
 
 ## When you are done
 

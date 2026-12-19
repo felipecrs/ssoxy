@@ -32,8 +32,14 @@ finishes. It runs in a container, never on a desktop:
 SSOXY_BIN=/path/to/a/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --rm tape
 ```
 
-It writes `demo/out/demo.mp4`. `SSOXY_BIN` is a Linux `ssoxy`, such as the one in a release's
-`ssoxy-x86_64-unknown-linux-gnu.tar.gz`, mounted read-only. The container is a user's machine: Chromium signs in to Grafana through Dex
+It writes `demo/out/demo.mp4`. `SSOXY_BIN` is a Linux `ssoxy` for the machine's architecture, such as
+the one in a release's `ssoxy-x86_64-unknown-linux-gnu.tar.gz` or `ssoxy-aarch64-unknown-linux-gnu.tar.gz`,
+mounted read-only. `docker compose -f demo/compose.yaml down --volumes` takes the lab down and needs no
+`SSOXY_BIN`.
+
+The config line that changes in the recording is the short form, `ssoxy run grafana --mcp -- mcp-grafana`.
+It names a site of ssoxy's config file, which `tape/entrypoint.sh` writes with Grafana's address and the two
+variables; the walkthrough's page gives the entry with the address spelled out. The container is a user's machine: Chromium signs in to Grafana through Dex
 (`tape/login.mjs`), ssoxy reads its cookie store (the `cookies` method, since the extension method needs a
 desktop browser), and `agent` (`tape/agent.mjs`) stands in for the AI agent, with no model, so that every
 recording is the same. Hide and Show in the tape cut the 2 minutes Grafana waits before it rotates a

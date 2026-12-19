@@ -30,6 +30,11 @@ static user), with the two ports published on `127.0.0.1` over plain HTTP, and n
   flag, so it works over HTTP.
 - **The site is `http://localhost:3000`.** Dex is at `http://127.0.0.1:5556`, a different cookie host,
   so the session cookie is the only one on `localhost`.
+- **Dex is the only way in.** `GF_AUTH_DISABLE_LOGIN_FORM` only hides the form: on 2026-12-19
+  `curl -u admin:admin http://localhost:3000/api/user` answered 200 as the Grafana admin, on a port
+  that is now published on the host. So the lab also sets `GF_AUTH_BASIC_ENABLED=false` and
+  `GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true`, and Dex's user is a `Viewer`, which is all the
+  read tools of the walkthrough need.
 - **Grafana rotates its session every 2 minutes** (its minimum, `token_rotation_interval_minutes`;
   the default is 10), so a run sees ssoxy renew the session.
 - The walkthrough's agent half is `mcp-grafana` through `ssoxy run`, the recipe of
@@ -53,6 +58,10 @@ from Debian trixie, in Linux containers on Docker 29.10.2 and Compose 5.8.1 (WSL
 | A second call 130 s after the first, one `mcp-grafana` kept running | `ssoxy: rotated Grafana's session token for http://localhost:3000, retrying`, then the data |
 | `http://grafana.localhost:3000`, Chromium signed in | The browser resolves it and signs in. ssoxy reads the cookies, then fails: `dns error: failed to lookup address information: Name or service not known`. glibc without systemd's `nss-myhostname` (Debian's `hosts: files dns`) does not resolve `*.localhost`, and ssoxy resolves the site itself. `getent hosts grafana.localhost` fails the same way; curl resolves it on its own |
 | `[System.Net.Dns]::GetHostAddresses("grafana.localhost")` on Windows 11 | `::1` and `127.0.0.1` |
+| `curl.exe` on Windows to `http://localhost:3000` with Docker in WSL | Reaches Grafana: 401 for `/api/user`, 200 for `/api/health` |
+| `docker compose -f https://github.com/felipecrs/ssoxy.git#try-it-demo:demo/compose.yaml up -d --wait`, then `docker compose -p ssoxy-demo down --volumes` | Up in 32 s; down leaves no container |
+| Time to the first answer, `up -d --wait` then a headless sign-in and one `search_dashboards` through ssoxy | Cold, with both images pulled: 37.1 s, then 4.0 s (41.2 s). Warm, three runs: 17.4 to 20.1 s, then 3.7 to 4.9 s. The call itself: 0.26 to 0.42 s. With Grafana capped at half a CPU, `up --wait` took 30 to 77 s |
+| Disk | Grafana 2.02 GB, Dex 218 MB, as `docker image ls` reports them |
 
 So `*.localhost` works in every browser and on Windows but not on every Linux, and `localhost` works
 everywhere a browser and ssoxy do. The price of `localhost` is that a cookie has no port: `ssoxy allow
@@ -65,5 +74,8 @@ its own would limit that, and ssoxy could resolve `*.localhost` itself as curl a
 
 The extension's Allow button for `localhost` (a browser prompt that a headless run cannot answer: the
 run stands in for it with the manifest's host permission, as `crates/ssoxy/tests/chrome.rs` does);
-ssoxy on macOS and on Windows against the lab (the browsers there sign in and Docker publishes the
-ports, but no signed-in browser of ours was available without driving the owner's desktop); Firefox.
+the rotation with the extension method and a Grafana tab open (the measurement above is the cookies
+method with the browser closed; with a tab open, [the Grafana recipe](../../site/src/content/docs/recipes/mcp-servers/grafana.md)
+says the page and ssoxy take turns);
+ssoxy on macOS and on Windows against the lab (Docker publishes the ports there, but signing in
+with a desktop browser can't be automated without taking over the desktop); Firefox.

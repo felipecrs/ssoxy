@@ -9,9 +9,9 @@
 Output demo.mp4
 
 Set Shell "bash"
-Set FontSize 18
-Set Width 1280
-Set Height 720
+Set FontSize 16
+Set Width 1440
+Set Height 810
 Set Padding 24
 Set TypingSpeed 45ms
 Set Theme "Catppuccin Mocha"
@@ -31,7 +31,9 @@ Type "agent grafana search_dashboards"
 Enter
 Sleep 4s
 
-# 3. One line of the config changes: the server runs through ssoxy.
+# 3. One line of the config changes: the server runs through ssoxy. The short form, `run grafana`, names
+# a site of ssoxy's config file, which entrypoint.sh writes with Grafana's address and the two
+# variables; the walkthrough's page gives the same entry with the address spelled out.
 Type "diff --color=always mcp.json mcp.ssoxy.json"
 Enter
 Sleep 4s
@@ -47,7 +49,7 @@ Enter
 Sleep 6s
 
 # 5. What ssoxy recorded, and what the server holds: a random per-run token, and no cookie.
-Type "ssoxy log --limit 3 | sed -E 's/^[0-9-]{10} //'"
+Type `ssoxy log --event run --limit 1 | sed -E '1s/^(AT \(UTC\)) {11}/\1/; 1!s/^[0-9-]{10} //'`
 Enter
 Sleep 4s
 Type "ssoxy run grafana --no-rewrite -- env 2>/dev/null | grep -E 'GRAFANA|cookie'"

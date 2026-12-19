@@ -12,7 +12,7 @@ FROM ghcr.io/charmbracelet/vhs:v2.0.1@sha256:fa3ee7d3a83ff04336b62cb9071ba81ad6a
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends ca-certificates chromium curl socat \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 /usr/local/bin/node /usr/local/bin/node
+COPY --from=modules /usr/local/bin/node /usr/local/bin/node
 # The official Grafana MCP server, from its image (amd64 and arm64).
 COPY --from=grafana/mcp-grafana:2.7.0@sha256:e01df3c489fd9efcc93c768b0bcc6db7d4884e2b814bd64a7c61f97f8249d67b /app/mcp-grafana /usr/local/bin/mcp-grafana
 WORKDIR /tape
