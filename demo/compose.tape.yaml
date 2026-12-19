@@ -1,0 +1,27 @@
+# The terminal half of the demo, recorded headless: a container that is a user's machine (a signed-in
+# Chromium, ssoxy, mcp-grafana) with vhs on top. Never on a desktop. See tape/demo.tape.
+#
+#   SSOXY_BIN=/path/to/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --rm tape
+#
+# It writes demo.gif and demo.mp4 to demo/out. `run --rm tape check` signs in, makes one call through
+# ssoxy and says how long that took. Takes the lab down afterwards with `down --volumes`.
+services:
+  tape:
+    build: ./tape
+    profiles: [tape]
+    environment:
+      SSOXY_NOTIFY: never
+      SSOXY_ASK: never
+      # Nothing may open a window or a browser tab, here or anywhere else.
+      SSOXY_NO_OPEN: "1"
+      # mcp-grafana's own usage statistics, off in a recording.
+      DO_NOT_TRACK: "1"
+    volumes:
+      - ${SSOXY_BIN:?set SSOXY_BIN to a Linux ssoxy}:/usr/local/bin/ssoxy:ro
+      - ./out:/out
+    shm_size: 256m
+    mem_limit: 1200m
+    cpus: 1
+    depends_on:
+      grafana:
+        condition: service_healthy

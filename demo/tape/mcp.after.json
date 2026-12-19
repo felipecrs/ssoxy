@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "grafana": { "command": "ssoxy", "args": ["run", "grafana", "--mcp", "--", "mcp-grafana"] }
+  }
+}
