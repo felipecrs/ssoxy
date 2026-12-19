@@ -5,7 +5,7 @@ company. The walkthrough is [Try it in 3 minutes](https://ssoxy.felipecrs.com/ge
 [ADR 0087](../docs/adr/0087-the-demo-lab-is-one-file-on-loopback-http.md) says why it is built this way and what was measured.
 
 ```sh
-docker compose -f demo/compose.yaml up --wait     # Grafana on http://localhost:3000, Dex on 127.0.0.1:5556
+docker compose -f demo/compose.yaml up -d --wait     # Grafana on http://localhost:3000, Dex on 127.0.0.1:5556
 docker compose -f demo/compose.yaml down --volumes
 ```
 

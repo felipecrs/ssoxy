@@ -1,11 +1,11 @@
 # The ssoxy demo: Grafana behind single sign-on, on your own machine, with no company behind it.
 # Walkthrough: https://ssoxy.felipecrs.com/getting-started/try-it/
 #
-#   docker compose -f demo/compose.yaml up --wait     # Grafana on http://localhost:3000
+#   docker compose -f demo/compose.yaml up -d --wait     # Grafana on http://localhost:3000
 #   docker compose -f demo/compose.yaml down --volumes
 #
 # This is the whole lab in one file, so Compose can also read it straight from the repository:
-#   docker compose -f https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up --wait
+#   docker compose -f https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up -d --wait
 #
 # Grafana signs users in through Dex, an identity provider with one static user. The browser reaches
 # both over plain HTTP on 127.0.0.1, so signing in needs no certificate and no hosts file, and the

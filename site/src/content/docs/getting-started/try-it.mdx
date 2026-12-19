@@ -25,7 +25,7 @@ mise use -g github:grafana/mcp-grafana
    2 GB on disk) and returns once Grafana is up:
 
    ```sh
-   docker compose -f https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up --wait
+   docker compose -f https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up -d --wait
    ```
 
    It publishes two ports on `127.0.0.1` only: Grafana on 3000 and Dex, its identity provider, on
@@ -79,7 +79,8 @@ mise use -g github:grafana/mcp-grafana
    }
    ```
 
-   Ask the agent for the Orders dashboard. It finds it, and its two panels.
+   Ask the agent what is on the Orders dashboard. It lists the two panels, Orders per minute and
+   Checkout latency.
 
 </Steps>
 
@@ -100,12 +101,12 @@ change what ssoxy may use.
 Grafana signed you in through Dex and set `grafana_session` on `localhost`, as it does for any user.
 `ssoxy run` read that cookie from your browser, started `mcp-grafana` with a random token in
 `GRAFANA_SERVICE_ACCOUNT_TOKEN` and its own proxy's address in `GRAFANA_URL`, and sent each request
-the server made on to Grafana with your session. `mcp-grafana` never saw a cookie, and a program that
-only knows its token can't get past ssoxy.
+the server made on to Grafana with your session. `mcp-grafana` never saw a cookie, and other programs
+on your machine can't use the proxy without that token.
 
-The lab makes Grafana rotate its session every 2 minutes, which it normally does every 10, so you can
-see ssoxy renew it: leave the agent idle for 2 minutes and ask again. ssoxy rotates the session as
-Grafana's own page does and the call finishes
+Grafana rotates its session every 10 minutes by default, and the lab sets 2 so you can watch ssoxy
+renew it. Leave the agent idle for 2 minutes and ask again: ssoxy rotates the session as Grafana's
+own page does, and the call finishes
 ([details](/recipes/mcp-servers/grafana/#session-token-rotation)).
 
 ## When you are done
@@ -115,9 +116,9 @@ docker compose -p ssoxy-demo down --volumes
 ssoxy allow remove localhost
 ```
 
-Remove `localhost` from the allow list too: a browser keeps the same cookies for every port of
-`localhost`, so ssoxy's permission covers whatever else you run there, not only this Grafana. The
-extension's Allow for it goes from the extension's popup.
+A browser keeps one set of cookies for `localhost`, whatever the port, so ssoxy's entry covers every
+app you run there, not only this Grafana. That is why it goes. The extension's Allow for `localhost`
+goes from the extension's popup.
 
 ## If it doesn't work
 

@@ -22,7 +22,7 @@ static user), with the two ports published on `127.0.0.1` over plain HTTP, and n
 
 - **One file.** The three provisioning files and Dex's config are `configs:` with inline `content`,
   so Compose can read the whole lab from the repository (`docker compose -f
-  https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up --wait`, the form Docker
+  https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up -d --wait`, the form Docker
   documents under "Using a git repository" in `docker compose`'s reference) and a person clones
   nothing. `e2e/sso` stays as it is: CI depends on it, and its TLS, identity-aware proxy, Argo CD and
   Vault are what a first try does not need.
