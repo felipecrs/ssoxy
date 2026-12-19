@@ -35,8 +35,10 @@ static user), with the two ports published on `127.0.0.1` over plain HTTP, and n
   that is now published on the host. So the lab also sets `GF_AUTH_BASIC_ENABLED=false` and
   `GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true`, and Dex's user is a `Viewer`, which is all the
   read tools of the walkthrough need.
-- **Grafana rotates its session every 2 minutes** (its minimum, `token_rotation_interval_minutes`;
-  the default is 10), so a run sees ssoxy renew the session.
+- **Grafana keeps its default rotation of 10 minutes** (`token_rotation_interval_minutes`). Only the
+  recording sets the minimum, 2, in `compose.tape.yaml`, so that ssoxy renews the session within the
+  video. The walkthrough's path, the extension method with a Grafana tab open, was not measured with a
+  rotation (see below), so the lab doesn't make it happen more often than Grafana does.
 - The walkthrough's agent half is `mcp-grafana` through `ssoxy run`, the recipe of
   `site/src/content/docs/recipes/mcp-servers/grafana.md` with no service account.
 
@@ -55,11 +57,11 @@ from Debian trixie, in Linux containers on Docker 29.10.2 and Compose 5.8.1 (WSL
 | `mcp-grafana` with no token, at `http://localhost:3000` | `[GET /search][401] searchUnauthorized {"message":"Unauthorized"}` |
 | The cookies method, Chromium signed in through Dex | ssoxy sends `grafana_session` and `grafana_session_expiry` from `/root/.config/chromium/Default`; `search_dashboards` and `get_dashboard_summary` return the Orders dashboard |
 | The extension method, the extension loaded unpacked in a running headless Chromium with `http://localhost/*` granted | `ssoxy cookies http://localhost:3000 --method extension` lists the same two names; `ssoxy run … -- curl /api/user` answers 200 as `lab@lab.test` |
-| A second call 130 s after the first, one `mcp-grafana` kept running | `ssoxy: rotated Grafana's session token for http://localhost:3000, retrying`, then the data |
+| A second call 130 s after the first, one `mcp-grafana` kept running, with the rotation interval at 2 minutes as the recording sets it | `ssoxy: rotated Grafana's session token for http://localhost:3000, retrying`, then the data |
 | `http://grafana.localhost:3000`, Chromium signed in | The browser resolves it and signs in. ssoxy reads the cookies, then fails: `dns error: failed to lookup address information: Name or service not known`. glibc without systemd's `nss-myhostname` (Debian's `hosts: files dns`) does not resolve `*.localhost`, and ssoxy resolves the site itself. `getent hosts grafana.localhost` fails the same way; curl resolves it on its own |
 | `[System.Net.Dns]::GetHostAddresses("grafana.localhost")` on Windows 11 | `::1` and `127.0.0.1` |
 | `curl.exe` on Windows to `http://localhost:3000` with Docker in WSL | Reaches Grafana: 401 for `/api/user`, 200 for `/api/health` |
-| `docker compose -f https://github.com/felipecrs/ssoxy.git#try-it-demo:demo/compose.yaml up -d --wait`, then `docker compose -p ssoxy-demo down --volumes` | Up in 32 s; down leaves no container |
+| `docker compose -f https://github.com/felipecrs/ssoxy.git#try-it-demo:demo/compose.yaml up -d --wait`, then `docker compose -p ssoxy-demo down` | Up in 32 s; down leaves no container |
 | Time to the first answer, `up -d --wait` then a headless sign-in and one `search_dashboards` through ssoxy | Cold, with both images pulled: 37.1 s, then 4.0 s (41.2 s). Warm, three runs: 17.4 to 20.1 s, then 3.7 to 4.9 s. The call itself: 0.26 to 0.42 s. With Grafana capped at half a CPU, `up --wait` took 30 to 77 s |
 | Disk | Grafana 2.02 GB, Dex 218 MB, as `docker image ls` reports them |
 

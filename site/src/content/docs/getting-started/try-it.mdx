@@ -13,7 +13,9 @@ browser, and `mcp-grafana`, Grafana's official MCP server, reads its dashboards 
 and no API token. Without ssoxy, Grafana refuses it.
 
 You need [ssoxy installed and its extension set up](/getting-started/extension/), Docker with
-Compose (tested with 5.8.1; the file needs 2.23.1 or later) and Git. `mcp-grafana` goes on once like [any tool ssoxy runs](/guides/install-tools/):
+Compose (tested with 5.8.1; the file needs 2.23.1 or later) and Git. `mcp-grafana` goes on once, like
+[any tool ssoxy runs](/guides/install-tools/). Add `@2.7.0` to pin the version this page was tried
+with, or see the project's [README](https://github.com/grafana/mcp-grafana#readme) for other ways:
 
 ```sh
 mise use -g github:grafana/mcp-grafana
@@ -21,8 +23,9 @@ mise use -g github:grafana/mcp-grafana
 
 <Steps>
 
-1. Start the lab. Compose reads its file from the repository, pulls two images the first time (about
-   2 GB on disk) and returns once Grafana is up:
+1. Start the lab. Compose reads
+   [its file](https://github.com/felipecrs/ssoxy/blob/master/demo/compose.yaml) from the repository,
+   pulls two images the first time (about 2 GB on disk) and returns once Grafana is up:
 
    ```sh
    docker compose -f https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up -d --wait
@@ -47,6 +50,9 @@ mise use -g github:grafana/mcp-grafana
    ```sh
    ssoxy allow add localhost
    ```
+
+   A browser keeps one set of cookies for `localhost`, whatever the port, so this covers every app
+   you run there. [When you are done](#when-you-are-done) takes it back.
 
 4. See what ssoxy would send. It prints the cookie names, never their values:
 
@@ -86,7 +92,9 @@ mise use -g github:grafana/mcp-grafana
    ```
 
    Ask the agent what is on the Orders dashboard. It lists the two panels, Orders per minute and
-   Checkout latency.
+   Checkout latency. `mcp-grafana` reports anonymous usage statistics to Grafana Labs unless you set
+   `DO_NOT_TRACK=1` for it (its [README](https://github.com/grafana/mcp-grafana#anonymous-usage-statistics)
+   says what it sends). Add `"--env", "DO_NOT_TRACK=1",` to `args` to turn that off.
 
 </Steps>
 
@@ -98,9 +106,11 @@ Give a coding agent this, after step 2:
 Read https://ssoxy.felipecrs.com/llms-full.txt, then set up ssoxy so that mcp-grafana reads the Grafana at http://localhost:3000 with my browser session.
 ```
 
-The file holds everything the docs say about ssoxy, so the agent can write the entry above. When
-ssoxy refuses `localhost`, its message tells the agent to ask you to run `ssoxy allow add localhost`
-and not to change the config itself. An agent with a shell could run the command anyway, so keep step 3 for yourself and tell the agent so.
+The file holds everything the docs say about ssoxy, so the agent can write the entry above. It is
+large: if the agent cuts it short, point it at [the Grafana recipe](/recipes/mcp-servers/grafana/)
+instead. Run step 3 yourself and tell the agent not to. ssoxy refuses a site that is not allowed and
+names the command that allows it, and an agent with a shell could run that command for you:
+what ssoxy may use is yours to decide ([why](/guides/connect-a-tool/)).
 
 ## What happened
 
@@ -110,21 +120,19 @@ Grafana signed you in through Dex and set `grafana_session` on `localhost`, as i
 the server made on to Grafana with your session. `mcp-grafana` never saw a cookie, and other programs
 on your machine can't use the proxy without that token.
 
-Grafana rotates its session every 10 minutes by default, and the lab sets 2 so you can watch ssoxy
-renew it. Close the Grafana tab, leave the agent idle for 2 minutes and ask again: ssoxy rotates the
-session as Grafana's own page does, and the call finishes. With the tab open, the tab and ssoxy take
-turns ([details](/recipes/mcp-servers/grafana/#session-token-rotation)).
+Grafana rotates its session token every 10 minutes by default. When a call arrives after that,
+ssoxy rotates the session as Grafana's own page does and the call finishes. With the Grafana tab
+open, the tab and ssoxy take turns ([details](/recipes/mcp-servers/grafana/#session-token-rotation)).
 
 ## When you are done
 
 ```sh
-docker compose -p ssoxy-demo down --volumes
+docker compose -p ssoxy-demo down
 ssoxy allow remove localhost
 ```
 
-A browser keeps one set of cookies for `localhost`, whatever the port, so ssoxy's entry covers every
-app you run there, not only this Grafana. That is why it goes. The extension's Allow for `localhost`
-goes from the extension's popup.
+The two images stay on disk (about 2.2 GB): `docker image rm` them if you want the space back. The
+extension's Allow for `localhost` goes from the extension's popup.
 
 ## If it doesn't work
 

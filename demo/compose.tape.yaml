@@ -4,9 +4,16 @@
 #   SSOXY_BIN=/path/to/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --rm tape
 #
 # It writes demo.mp4 to demo/out. `run --rm tape check` signs in, makes one call through ssoxy and says
-# how long that took. The lab stays up: take it down with `docker compose -f demo/compose.yaml down
-# --volumes`, which needs no SSOXY_BIN.
+# how long that took. Start from a lab that is down: Grafana's rotation interval above takes effect
+# when the lab starts with this file. The lab stays up afterwards: take it down with
+# `docker compose -f demo/compose.yaml down`, which needs no SSOXY_BIN.
 services:
+  # Grafana rotates its session token every 10 minutes. The recording sets its minimum, 2, so that
+  # ssoxy renews the session within the video.
+  grafana:
+    environment:
+      GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES: "2"
+
   tape:
     build: ./tape
     profiles: [tape]

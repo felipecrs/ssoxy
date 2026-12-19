@@ -123,6 +123,7 @@ version has time to be caught. Renovate (`renovate.json`) works on Monday mornin
 | mise tools (node, rust, zig, cargo-zigbuild, cargo-nextest, cargo-deny, mr-boxington) | nodejs.org, static.rust-lang.org, GitHub | yes |
 | Docker Hub images and digests | the date a tag was last pushed | yes |
 | Quay images (Argo CD, oauth2-proxy) | none: Renovate reads only tag names from Quay | no |
+| GHCR image (the demo's vhs) | none that Renovate reads: its docker datasource documents dates for Docker Hub only | no |
 | git dependencies | none | no, and none exist: `deny.toml` refuses git crates |
 
 Renovate holds an update that has no date for ever, so a rule names a source that gives one and a

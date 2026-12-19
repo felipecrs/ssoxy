@@ -95,7 +95,7 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "The demo's vhs image (demo/tape/Dockerfile) comes from GHCR, whose tags Renovate reads with no date, so the rule above would hold it for ever. It updates the day it is released",
+      "description": "The demo's vhs image (demo/tape/Dockerfile) comes from GHCR, from which Renovate's docker datasource documents release dates for Docker Hub only, so the rule above would hold it for ever. It updates the day it is released",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["ghcr.io/charmbracelet/vhs"],
       "minimumReleaseAge": null

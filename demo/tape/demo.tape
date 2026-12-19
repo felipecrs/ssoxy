@@ -5,11 +5,13 @@
 # calls the tools it is given. The container's Chromium is signed in to the lab's Grafana, and
 # ssoxy reads its cookie store (the `cookies` method, which needs no desktop browser).
 #
-# Hide and Show cut the 2 minutes Grafana waits before it rotates a session out of the video.
+# Hide and Show cut the 2 minutes Grafana waits before it rotates a session out of the video: the
+# recording needs the lab started with compose.tape.yaml, which sets Grafana's rotation to 2 minutes.
+# Wait lines make each step wait for its output instead of for a guessed time.
 Output demo.mp4
 
 Set Shell "bash"
-Set FontSize 16
+Set FontSize 14
 Set Width 1440
 Set Height 810
 Set Padding 24
@@ -29,7 +31,8 @@ Sleep 3s
 # 2. The agent asks about the Orders dashboard. Grafana wants a sign-in, and the server has no token.
 Type "agent grafana search_dashboards"
 Enter
-Sleep 4s
+Wait+Screen@30s /searchUnauthorized/
+Sleep 3s
 
 # 3. One line of the config changes: the server runs through ssoxy. The short form, `run grafana`, names
 # a site of ssoxy's config file, which entrypoint.sh writes with Grafana's address and the two
@@ -46,14 +49,18 @@ Type "clear"
 Enter
 Type `agent grafana search_dashboards get_dashboard_summary='{"uid":"orders"}'`
 Enter
-Sleep 6s
+Wait+Screen@60s /panelCount/
+Sleep 5s
 
-# 5. What ssoxy recorded, and what the server holds: a random per-run token, and no cookie.
+# 5. What ssoxy recorded (one row for the run, which is all `ssoxy log` keeps), and what a server's
+# environment holds: a second `ssoxy run`, of `env`, shows a random per-run token and no cookie.
 Type `ssoxy log --event run --limit 1 | sed -E '1s/^(AT \(UTC\)) {11}/\1/; 1!s/^[0-9-]{10} //'`
 Enter
+Wait+Screen@30s /localhost +done/
 Sleep 4s
 Type "ssoxy run grafana --no-rewrite -- env 2>/dev/null | grep -E 'GRAFANA|cookie'"
 Enter
+Wait+Screen@30s /GRAFANA_URL=/
 Sleep 5s
 
 # 6. Grafana rotates the session every 2 minutes and lets the client do it. The agent keeps its server
@@ -62,8 +69,9 @@ Type "clear"
 Enter
 Type `agent grafana get_dashboard_summary='{"uid":"orders"}' wait=125 get_dashboard_summary='{"uid":"orders"}'`
 Enter
-Sleep 4s
+Wait+Screen@60s /panelCount/
+Sleep 3s
 Hide
-Sleep 125s
+Wait+Screen@240s /rotated/
 Show
 Sleep 6s
