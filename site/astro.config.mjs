@@ -9,9 +9,9 @@ const repo = 'https://github.com/felipecrs/ssoxy';
 const site = 'https://ssoxy.felipecrs.com';
 
 // The token of this site in Cloudflare Web Analytics (Cloudflare dashboard > Analytics & Logs >
-// Web Analytics > Add a site). Empty loads nothing. The beacon sets no cookie and keeps nothing in
-// the browser; Cloudflare still receives each visit's address, user agent and referrer. ssoxy and
-// its extension have no part in it (docs/adr/0086).
+// Web Analytics > Add a site). Empty loads nothing. Cloudflare says its beacon uses no cookie or
+// localStorage, and it still receives each visit's address, user agent and referrer. ssoxy and its
+// extension have no part in it (docs/adr/0086).
 const cloudflareAnalyticsToken = '';
 
 // A link preview shows this image: Starlight writes the other Open Graph and Twitter tags. It is
