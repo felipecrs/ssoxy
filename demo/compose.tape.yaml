@@ -1,9 +1,9 @@
 # The terminal half of the demo, recorded headless: a container that is a user's machine (a signed-in
 # Chromium, ssoxy, mcp-grafana) with vhs on top. Never on a desktop. See tape/demo.tape.
 #
-#   SSOXY_BIN=/path/to/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --rm tape
+#   SSOXY_BIN=/path/to/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --build --rm tape
 #
-# It writes demo.mp4 to demo/out. `run --rm tape check` signs in, makes one call through ssoxy and says
+# It writes demo.mp4 to demo/out. `run --build --rm tape check` signs in, makes one call through ssoxy and says
 # how long that took. Start from a lab that is down: Grafana's rotation interval above takes effect
 # when the lab starts with this file. The lab stays up afterwards: take it down with
 # `docker compose -f demo/compose.yaml down`, which needs no SSOXY_BIN.

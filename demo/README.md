@@ -32,7 +32,7 @@ needs a lab that starts with that file, so take the lab down first. It runs in a
 desktop:
 
 ```sh
-SSOXY_BIN=/path/to/a/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --rm tape
+SSOXY_BIN=/path/to/a/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --build --rm tape
 ```
 
 It writes `demo/out/demo.mp4`. `SSOXY_BIN` is a Linux `ssoxy` for the machine's architecture, such as
@@ -46,5 +46,5 @@ variables; the walkthrough's page gives the entry with the address spelled out. 
 (`tape/login.mjs`), ssoxy reads its cookie store (the `cookies` method, since the extension method needs a
 desktop browser), and `agent` (`tape/agent.mjs`) stands in for the AI agent, with no model, so that every
 recording is the same. Hide and Show in the tape cut the 2 minutes Grafana waits before it rotates a
-session. Run `run --rm tape check` instead to sign in and make one call through ssoxy, and see how long
+session. Run `run --build --rm tape check` instead to sign in and make one call through ssoxy, and see how long
 that takes.

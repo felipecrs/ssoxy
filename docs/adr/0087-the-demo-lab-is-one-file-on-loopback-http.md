@@ -29,7 +29,7 @@ static user), with the two ports published on `127.0.0.1` over plain HTTP, and n
 - **Plain HTTP.** The browser trusts no CA and edits no hosts file. Grafana's cookie has no `Secure`
   flag, so it works over HTTP.
 - **The site is `http://localhost:3000`.** Dex is at `http://127.0.0.1:5556`, a different cookie host,
-  so the session cookie is the only one on `localhost`.
+  so `localhost` holds Grafana's cookies and none of Dex's.
 - **Dex is the only way in.** `GF_AUTH_DISABLE_LOGIN_FORM` only hides the form: on 2026-12-19
   `curl -u admin:admin http://localhost:3000/api/user` answered 200 as the Grafana admin, on a port
   that is now published on the host. So the lab also sets `GF_AUTH_BASIC_ENABLED=false` and

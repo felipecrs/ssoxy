@@ -14,8 +14,8 @@ and no API token. Without ssoxy, Grafana refuses it.
 
 You need [ssoxy installed and its extension set up](/getting-started/extension/), Docker with
 Compose (tested with 5.8.1; the file needs 2.23.1 or later) and Git. `mcp-grafana` goes on once, like
-[any tool ssoxy runs](/guides/install-tools/). Add `@2.7.0` to pin the version this page was tried
-with, or see the project's [README](https://github.com/grafana/mcp-grafana#readme) for other ways:
+[any tool ssoxy runs](/guides/install-tools/). Add `@2.7.0` to pin the version the demo's recording
+uses, or see the project's [README](https://github.com/grafana/mcp-grafana#readme) for other ways:
 
 ```sh
 mise use -g github:grafana/mcp-grafana
@@ -103,7 +103,7 @@ mise use -g github:grafana/mcp-grafana
 Give a coding agent this, after step 2:
 
 ```text
-Read https://ssoxy.felipecrs.com/llms-full.txt, then set up ssoxy so that mcp-grafana reads the Grafana at http://localhost:3000 with my browser session.
+Read https://ssoxy.felipecrs.com/llms-full.txt, then set up ssoxy so that mcp-grafana reads the Grafana at http://localhost:3000 with my browser session. Don't run `ssoxy allow add` yourself: I will.
 ```
 
 The file holds everything the docs say about ssoxy, so the agent can write the entry above. It is

@@ -1,6 +1,6 @@
 # The demo's terminal half, headless: a user's machine (Chromium signed in to the demo's Grafana,
 # ssoxy, mcp-grafana) with charmbracelet/vhs on top, which records tape/demo.tape into a video.
-# ssoxy itself is mounted in at run time (see compose.yaml).
+# ssoxy itself is mounted in at run time (see compose.tape.yaml).
 FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS modules
 WORKDIR /tape
 COPY package.json package-lock.json ./
