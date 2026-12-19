@@ -42,8 +42,10 @@ read 2026-12-19). `ssoxy web mcp` is the server to list.
   separate `-musl` ones; esbuild keeps a `postinstall` that npm doesn't need to run for this to work.
 - **The npm launcher costs about 40 ms.** On Windows 11 with Node 26.15.1, `ssoxy --version` took
   18 ms run directly and 60 ms through `bin/ssoxy.js` (mean of 30 runs each). Node alone took 38 ms.
-  The launcher forwards SIGINT, SIGTERM and SIGHUP and exits with the program's code or signal
-  (tested on Linux with a program that waits).
+  The launcher forwards SIGTERM and SIGHUP, which is how an MCP host stops a server, and exits with
+  the program's code or signal (tested on Linux with a program that waits). It does not forward
+  SIGINT: a terminal's Ctrl-C reaches the program on its own, and a second one, or on Windows a
+  hard stop, would cut its handling short. A SIGINT sent to the launcher alone is lost.
 - **The release archives need no change.** Their names carry no version, and each holds `ssoxy` at
   its root (and `Inter-LICENSE.txt`). `cargo binstall --manifest-path … --dry-run` found and
   downloaded the v0.16.0 archive for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,

@@ -94,6 +94,9 @@ jobs:
       # provenance check with the job's token. A later release can't change what this step tests.
       - if: runner.os == 'Linux'
         run: shellcheck -s sh site/public/install.sh
+      - name: Test install.sh's checks
+        if: runner.os != 'Windows'
+        run: sh packaging/test/install-sh.sh
       - name: Run install.sh
         if: runner.os != 'Windows'
         env:
@@ -117,9 +120,8 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile("$PWD\site\public\install.ps1", [ref]$null, [ref]$errors) | Out-Null
           if ($errors) { $errors; exit 1 }
           $env:SSOXY_INSTALL_DIR = "$env:RUNNER_TEMP\install-ps1"
-          $out = & { Get-Content -Raw site\public\install.ps1 | Invoke-Expression } 6>&1 | Out-String
-          $out
-          if ($out -notmatch 'checked: build provenance') { exit 1 }
+          & { Get-Content -Raw site\public\install.ps1 | Invoke-Expression } 6>&1 | Tee-Object -Variable out
+          if (($out | Out-String) -notmatch 'checked: build provenance') { exit 1 }
           & "$env:SSOXY_INSTALL_DIR\ssoxy.exe" --version
       - run: node --test packaging/npm/test/npm.test.mjs
       # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
@@ -661,7 +663,8 @@ jobs:
           perl -pi -e "s/version = \"=0\.0\.0-development\"/version = \"=${version}\"/" Cargo.toml
           grep -q "^ssoxy-core = .*version = \"=${version}\"" Cargo.toml
           # Fail if any crate kept the development version, so a missed rewrite can't ship silently.
-          ! grep -q "0\.0\.0-development" Cargo.toml Cargo.lock crates/*/Cargo.toml
+          # (`! grep` would not stop the step: `bash -e` ignores a negated command.)
+          if grep -n "0\.0\.0-development" Cargo.toml Cargo.lock crates/*/Cargo.toml; then exit 1; fi
           # The extension built into the binary gets the version the extension job gives the stores'.
           extension=$(bash .github/extension-version.sh)
           manifest=crates/extension/extension/manifest.json

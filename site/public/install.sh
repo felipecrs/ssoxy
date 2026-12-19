@@ -121,7 +121,7 @@ main() {
     fi
     say "checked: build provenance from this repository's release workflow and $tag (gh attestation verify)"
   else
-    say "not checked: who built it. Install packslip, or sign in to gh, to check that too."
+    say "not checked: who built it. Install packslip, or sign in to a recent gh, to check that too."
   fi
 
   mkdir -p "$dir" || fail "could not create $dir"

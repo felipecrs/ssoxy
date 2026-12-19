@@ -103,7 +103,7 @@
             }
             Write-Host "checked: build provenance from this repository's release workflow and $tag (gh attestation verify)"
         } else {
-            Write-Host 'not checked: who built it. Install packslip, or sign in to gh, to check that too.'
+            Write-Host 'not checked: who built it. Install packslip, or sign in to a recent gh, to check that too.'
         }
 
         New-Item -ItemType Directory -Force $dir | Out-Null

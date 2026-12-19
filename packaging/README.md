@@ -27,6 +27,9 @@ Tested on 2026-12-19 against v0.16.0, with `SSOXY_NO_OPEN=1`, installing into a 
   one still runs (stops, leaves the program in place), and the same two replaced archives as above.
 - `shellcheck -s sh` is clean, and CI runs it. CI also runs both scripts against v0.16.0 on its
   Linux, macOS and Windows runners (the first run of the macOS one is that PR's own CI).
+- `packaging/test/install-sh.sh` runs `install.sh` against stand-ins for `curl`, `packslip` and `gh`,
+  offline, and CI runs it on Linux and macOS: a changed archive, a failed check, a signature for
+  another release, the pin and the flags `gh` is given. `install.ps1` has no such test.
 - Not run by hand: macOS. Its runner is Apple silicon, so the Rosetta check
   (`sysctl -n hw.optional.arm64`, for an x86_64 shell on that hardware) was read, not run. Not run
   either: a musl system (Alpine), where the script stops with a message.
@@ -142,10 +145,11 @@ that live outside `crates/` are copied into `crates/webtools/vendored/` and
 is published by a job. Check what would be, without uploading, from a checkout of the release tag:
 
 ```sh
-# The release workflow's stamp (the `build` job): set the version, and the crates' pins on each other.
+# The release workflow's stamp (the `build` job): set the version, and the crates' pins on each other
+# (the root manifest's `[workspace.dependencies]`).
 version=0.17.0
 perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"$version\"/" Cargo.toml Cargo.lock
-perl -pi -e "s/version = \"=0\.0\.0-development\"/version = \"=$version\"/" crates/*/Cargo.toml
+perl -pi -e "s/version = \"=0\.0\.0-development\"/version = \"=$version\"/" Cargo.toml
 cargo package --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy-core -p ssoxy-cdp \
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```

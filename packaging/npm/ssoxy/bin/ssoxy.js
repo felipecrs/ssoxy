@@ -41,6 +41,8 @@ for (const signal of ['SIGTERM', 'SIGHUP']) {
 }
 // A terminal's Ctrl-C reaches the program on its own, and its handling of it is its own: stay
 // alive until it ends instead of passing the signal on a second time (on Windows, kill is a hard stop).
+// shortcut: a SIGINT sent to this process alone is lost, forward it when stdin is not a terminal if
+// a host ever stops a server that way.
 process.on('SIGINT', () => {});
 child.on('error', (error) => fail(`could not start ${binary}: ${error.message}`));
 child.on('exit', (code, signal) => {
