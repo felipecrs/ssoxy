@@ -49,11 +49,13 @@ read 2026-12-19). `ssoxy web mcp` is the server to list.
   downloaded the v0.16.0 archive for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
   `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` from the `[package.metadata.binstall]`
   block, and a real install to a temporary root ran `ssoxy --version`.
-- **A crates.io package of the whole workspace builds once three files are inside their crates.**
-  `cargo package` of all eleven crates failed to build only where a crate embeds a file outside
-  its own folder: the docs pages, `SKILL.md` and the icon in `ssoxy-webtools`, and
-  `schema/config.schema.json` in `ssoxy-tui`. Packages are 9 KiB to 3.6 MiB, under crates.io's
-  10 MiB limit.
+- **The workspace builds from its packages once three files are inside their crates.** In the
+  unpacked packages, the `include_str!` of `ssoxy-webtools` (the docs pages, `SKILL.md`, the icon)
+  named files that the package doesn't hold, and so did `ssoxy-tui`'s (`schema/config.schema.json`).
+  No other crate embeds a file from outside itself, except in tests. After the change, with the release
+  workflow's stamp applied (version 0.16.1, in a copy of the tree), all eleven crates built from
+  their `.crate` files on Windows, `cargo package` exiting 0. The packages are 9 KiB to 3.7 MiB,
+  under crates.io's 10 MiB limit.
 
 ## Decision
 

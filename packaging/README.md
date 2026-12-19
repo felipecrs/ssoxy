@@ -164,6 +164,10 @@ add each crate's [trusted publisher](https://crates.io/docs/trusted-publishing) 
 `felipecrs/ssoxy`, workflow `ci.yaml`, an environment) once the crate exists, and a job that uses
 `rust-lang/crates-io-auth-action`. That job isn't written.
 
+Checked on 2026-12-19: the command above, with the stamp applied to a copy of the tree (version
+0.16.1), built all eleven crates from their packages on Windows 11 (exit 0), and the crates'
+packages are 9 KiB to 3.7 MiB. Not checked: a build from the registry's copies on Linux or macOS.
+
 Then add this to the install page, before "From source" (and drop `--git` there):
 
 ````md
