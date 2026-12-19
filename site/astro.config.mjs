@@ -10,10 +10,12 @@ const site = 'https://ssoxy.felipecrs.com';
 
 // The token of this site in Cloudflare Web Analytics (Cloudflare dashboard > Analytics & Logs >
 // Web Analytics > Add a site). Empty loads nothing. The beacon sets no cookie and keeps nothing in
-// the browser, so the pages need no consent banner. ssoxy and its extension have no part in it.
+// the browser; Cloudflare still receives each visit's address, user agent and referrer. ssoxy and
+// its extension have no part in it (docs/adr/0086).
 const cloudflareAnalyticsToken = '';
 
-// A link preview shows this image: Starlight writes the other Open Graph and Twitter tags.
+// A link preview shows this image: Starlight writes the other Open Graph and Twitter tags. It is
+// the same file as docs/social-preview.png, the one to upload at Settings > Social preview.
 const previewImage = `${site}/social-preview.png`;
 const previewAlt = 'ssoxy: No API token? Your signed-in browser is the credential.';
 

@@ -14,7 +14,7 @@ body:
     attributes:
       label: Site
       description: Its name and address.
-      placeholder: KaBuM!, https://www.kabum.com.br
+      placeholder: Example Shop, https://shop.example
     validations:
       required: true
   - type: dropdown

@@ -73,7 +73,7 @@ description = "Write the tree of the felipecrs/agent-plugins repository (the age
 run = "cargo xtask plugins"
 
 [tasks."traffic:snapshot"]
-description = "Append one JSON line of the repository's GitHub traffic (views, clones, referrers, paths) to the file SSOXY_TRAFFIC_LOG names, which must lie outside the repo. GitHub keeps only 14 days of it: run this at least every two weeks. Needs gh signed in with push access."
+description = "Append one JSON line of the repository's GitHub traffic (views, clones, referrers, paths) to the file SSOXY_TRAFFIC_LOG names, which must lie outside the repo. GitHub keeps only 14 days of it: run this at least once a week. Needs gh signed in with push access."
 run = "cargo xtask traffic"
 
 [tasks."e2e:sso"]
