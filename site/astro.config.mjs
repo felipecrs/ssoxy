@@ -6,9 +6,19 @@ import starlightLinksValidator from 'starlight-links-validator';
 import starlightLlmsTxt from 'starlight-llms-txt';
 
 const repo = 'https://github.com/felipecrs/ssoxy';
+const site = 'https://ssoxy.felipecrs.com';
+
+// The token of this site in Cloudflare Web Analytics (Cloudflare dashboard > Analytics & Logs >
+// Web Analytics > Add a site). Empty loads nothing. The beacon sets no cookie and keeps nothing in
+// the browser, so the pages need no consent banner. ssoxy and its extension have no part in it.
+const cloudflareAnalyticsToken = '';
+
+// A link preview shows this image: Starlight writes the other Open Graph and Twitter tags.
+const previewImage = `${site}/social-preview.png`;
+const previewAlt = 'ssoxy: No API token? Your signed-in browser is the credential.';
 
 export default defineConfig({
-  site: 'https://ssoxy.felipecrs.com',
+  site,
   integrations: [
     // Before Starlight, so it sees the mermaid code blocks before Expressive Code does.
     mermaid({ autoTheme: true }),
@@ -19,6 +29,26 @@ export default defineConfig({
       favicon: '/favicon.svg',
       customCss: ['./src/styles/motion.css'],
       logo: { src: './public/favicon.svg' },
+      head: [
+        { tag: 'meta', attrs: { property: 'og:image', content: previewImage } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1280' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '640' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: previewAlt } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: previewImage } },
+        { tag: 'meta', attrs: { name: 'twitter:image:alt', content: previewAlt } },
+        ...(cloudflareAnalyticsToken
+          ? [
+              {
+                tag: 'script',
+                attrs: {
+                  defer: true,
+                  src: 'https://static.cloudflareinsights.com/beacon.min.js',
+                  'data-cf-beacon': JSON.stringify({ token: cloudflareAnalyticsToken }),
+                },
+              },
+            ]
+          : []),
+      ],
       social: [
         { icon: 'github', label: 'GitHub', href: repo },
         { icon: 'heart', label: 'Sponsor', href: 'https://github.com/sponsors/felipecrs' },
