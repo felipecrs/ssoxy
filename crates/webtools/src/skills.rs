@@ -25,14 +25,14 @@ pub const CONNECT_URI: &str = "skill://ssoxy-connect/SKILL.md";
 
 const SITE: &str = "https://ssoxy.felipecrs.com";
 const MARKDOWN: &str = "text/markdown";
-const SKILL_MD: &str = include_str!("../../../skills/ssoxy-connect/SKILL.md");
+const SKILL_MD: &str = include_str!(concat!(env!("OUT_DIR"), "/SKILL.md"));
 
 /// A page of the docs site, and where the skill keeps its copy.
 macro_rules! page {
     ($page:literal => $copy:literal) => {
         (
             $page,
-            include_str!(concat!("../../../site/src/content/docs/", $page)),
+            include_str!(concat!(env!("OUT_DIR"), "/docs/", $page)),
             $copy,
         )
     };

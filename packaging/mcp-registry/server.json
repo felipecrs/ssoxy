@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.felipecrs/ssoxy",
+  "title": "ssoxy web",
+  "description": "Web search, pages as Markdown and shopping search for agents, loaded by your own browser.",
+  "version": "0.0.0-development",
+  "websiteUrl": "https://ssoxy.felipecrs.com",
+  "repository": {
+    "url": "https://github.com/felipecrs/ssoxy",
+    "source": "github",
+    "id": "1475058242"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "ssoxy",
+      "version": "0.0.0-development",
+      "runtimeHint": "npx",
+      "packageArguments": [
+        { "type": "positional", "value": "web" },
+        { "type": "positional", "value": "mcp" }
+      ],
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

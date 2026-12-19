@@ -1,0 +1,117 @@
+# ADR 0086: Install channels: one-line scripts, crates.io and npm
+
+Status: accepted (2026-12-19). Builds on [ADR 0072](0072-no-winget-manifests-in-the-repository.md),
+which kept the install page to the ways that work today. [ADR 0035](0035-start-cmd-scripts-by-name.md)
+and [AGENTS.md](../../AGENTS.md) have the docs call tools by name and avoid `npx` in examples; this
+ADR is about how ssoxy itself is installed, a separate question.
+
+## Context
+
+Until now the install page offered mise 2026.9.16 or later with its `packslip:` backend, a Homebrew
+tap that needs its URL, the per-platform archives, and `cargo install --git`. The winget package is
+[microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636), open on
+2026-12-19. There was no one-line installer for any OS, and ssoxy was on neither crates.io nor npm.
+
+The official MCP Registry lists a server through a package on npm, PyPI, NuGet, crates.io, an OCI
+registry or an MCPB bundle, and checks an ownership marker in it
+([package types](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/package-types.mdx),
+read 2026-12-19). `ssoxy web mcp` is the server to list.
+
+## Evidence
+
+- **The names are free** (2026-12-19, `curl` against each registry's API): `ssoxy` on crates.io,
+  npm and PyPI all answered 404, and so did the ten crates it needs (`ssoxy-core`, `ssoxy-overlay`,
+  `ssoxy-endpoint`, `ssoxy-cdp`, `ssoxy-extension`, `ssoxy-cookies`, `ssoxy-ui`, `ssoxy-capture`,
+  `ssoxy-webtools`, `ssoxy-tui`), `@ssoxy/linux-x64`, `@ssoxy/win32-x64` and `ssoxy-linux-x64`. The
+  `@ssoxy` scope itself can't be checked without an account: npmjs.com answers 403 to a script.
+- **The registry accepts each type, with its own check.** npm: `mcpName` in `package.json`. PyPI and
+  NuGet: `mcp-name:` in the README. crates.io: the same token, as visible text, since crates.io
+  strips HTML comments. OCI: an image label. MCPB: a file on GitHub Releases and its SHA-256. For
+  Rust, the registry says authors choose between crates.io (source, so a toolchain on the user's
+  machine) and MCPB (a prebuilt binary, no toolchain).
+- **A build from source is the slow way in.** The v0.16.0 release's six `build` jobs took 359 to 976
+  seconds (run [50221735498](https://github.com/felipecrs/ssoxy/actions/runs/50221735498)), with
+  BoringSSL compiled from source and CMake, a C++ compiler, `libclang` and, on Windows x86_64, NASM
+  needed on the machine (the install page's note). A client that follows a `cargo` registry entry
+  runs `cargo install ssoxy`, which does that on the user's machine.
+- **Biome and esbuild ship a Rust or Go binary through npm without a toolchain.** Both put the
+  binary in one package per platform with `os` and `cpu` fields, and list them as
+  `optionalDependencies` of the package people install (`@biomejs/biome` 2.6.11 lists ten,
+  `esbuild` 0.28.2 twenty-six, read from `registry.npmjs.org`). npm installs only the one that
+  fits. Biome has no install script and sets `"libc": ["glibc"]` on its glibc Linux packages with
+  separate `-musl` ones; esbuild keeps a `postinstall` that npm doesn't need to run for this to work.
+- **The npm launcher costs about 40 ms.** On Windows 11 with Node 26.15.1, `ssoxy --version` took
+  18 ms run directly and 60 ms through `bin/ssoxy.js` (mean of 30 runs each). Node alone took 38 ms.
+  The launcher forwards SIGINT, SIGTERM and SIGHUP and exits with the program's code or signal
+  (tested on Linux with a program that waits).
+- **The release archives need no change.** Their names carry no version, and each holds `ssoxy` at
+  its root (and `Inter-LICENSE.txt`). `cargo binstall --manifest-path … --dry-run` found and
+  downloaded the v0.16.0 archive for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
+  `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` from the `[package.metadata.binstall]`
+  block, and a real install to a temporary root ran `ssoxy --version`.
+- **A crates.io package of the whole workspace builds once three files are inside their crates.**
+  `cargo package` of all eleven crates failed to build only where a crate embeds a file outside
+  its own folder: the docs pages, `SKILL.md` and the icon in `ssoxy-webtools`, and
+  `schema/config.schema.json` in `ssoxy-tui`. Packages are 9 KiB to 3.6 MiB, under crates.io's
+  10 MiB limit.
+
+## Decision
+
+**One-line installers.** `site/public/install.sh` (POSIX `sh`, Linux and macOS) and
+`site/public/install.ps1` (Windows PowerShell 5.1 and 7) are served from the docs site. Each
+resolves the latest release once (or takes `SSOXY_VERSION`), downloads the archive for the platform
+and `SHA256SUMS`, and compares them. If `packslip` runs, it verifies the release's signed packslip
+against this repository's pinned fingerprint; else if `gh` is signed in, it verifies the
+build-provenance attestation. A failing check stops the install; no tool means a line saying that
+part was not checked. The script installs for the user (`~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\ssoxy`), says how to put the folder on `PATH` and changes nothing else, and
+runs nothing but the download tools and the checks. It does not run the program it installed.
+The fingerprint is in the scripts and in SECURITY.md, and a test fails when they differ.
+
+**crates.io.** The `ssoxy` crate gets a README, a `homepage` and a
+`[package.metadata.binstall]` block that points `cargo binstall` at the release archives, so
+`cargo binstall ssoxy` downloads the release's binary and `cargo install ssoxy` builds it. The
+workspace's crates pin each other with `version = "=<the release>"`, which the release job stamps
+as it stamps the workspace version, and the files outside `ssoxy-webtools` and `ssoxy-tui` are
+copied into a `vendored/` folder in each, which `build.rs` takes in place of the originals when
+the repository's root isn't there, and a test keeps equal to them. The release publishes nothing
+to crates.io; the owner does, in the order `packaging/README.md` gives.
+
+**npm.** `packaging/npm/` builds, from the release's archives, one `ssoxy` package with a launcher
+script and `mcpName: io.github.felipecrs/ssoxy`, and six `@ssoxy/<os>-<cpu>` packages that each
+carry one build and `optionalDependencies`-pin to the release's version, as Biome does. The Linux
+packages say `"libc": ["glibc"]`, so a musl system gets no package and the launcher says where else
+to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, which starts
+`ssoxy web mcp` through `npx`. Nothing is published from a pull request or by a job yet.
+
+**Not chosen.**
+
+- *Only the `cargo` registry entry.* It makes every MCP client compile ssoxy, for the 6 to 16
+  minutes above, and needs a toolchain it may not have. The crates.io package stays for
+  `cargo binstall` and for people who build from source, and carries the `mcp-name:` marker so that
+  listing it later needs no change.
+- *An MCPB bundle.* It is one bundle per platform, each with its own hash in `server.json`, for
+  hosts that open `.mcpb` files. The registry lists one file per package entry; the npm packages
+  let one entry serve every platform.
+- *A container image.* ssoxy reads the session of a browser on the user's machine and registers a
+  native-messaging host with it; a container has neither.
+- *One npm package that downloads the binary in a `postinstall` script.* It fails under
+  `--ignore-scripts` and runs code at install time. The platform packages need no script.
+- *Replacing the launcher with the program at install time*, as esbuild does, to save the 40 ms:
+  that needs the install script above.
+
+## Consequences
+
+- The install page lists the one-liners first. crates.io and npm come to it only once the owner has
+  published (the steps are in `packaging/README.md`); until then the page shows only ways that work.
+- `ssoxy setup` registers the path of the program that ran it with the browser (`current_exe`,
+  `crates/extension/src/install.rs`), so it belongs to an install that stays put: `npm install -g
+  ssoxy`, or any other channel. Through `npx`, that path is in npm's cache, which npm may delete.
+  The npm package's README says so. Not tested: it follows from the code.
+- A new release target must be added to the build matrix, to `packaging/npm/build.mjs`, and to the
+  scripts; `crates/ssoxy/tests/install_channels.rs` fails when the lists differ.
+- Editing a docs page that the skill carries, `skills/ssoxy-connect/SKILL.md`, the icon or the
+  config schema leaves a stale copy in `vendored/` until the test that names the command is run.
+  In a checkout the build embeds the originals, so a binary is never built from a stale copy.
+- The macOS branches of `install.sh` (Rosetta detection, `shasum`) were read and shellchecked, not
+  run: no macOS machine was at hand.

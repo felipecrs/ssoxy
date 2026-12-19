@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install ssoxy with mise, Homebrew or a few plain commands, or build it with Cargo, on Linux, macOS or Windows.
+description: Install ssoxy with one command, mise, Homebrew or a few plain commands, or build it with Cargo, on Linux, macOS or Windows.
 sidebar:
   order: 1
 ---
@@ -11,13 +11,57 @@ ssoxy is one program, `ssoxy`. Pick the way that fits you.
 
 | Way | Good for |
 |-----|----------|
+| [One command](#with-one-command) | The quickest. Checks the download, installs for your user alone, needs no other tool. |
 | [mise](#with-mise) | Checks the release's signature before it installs. Updates with `mise upgrade`. |
 | [Homebrew](#with-homebrew) | macOS and Linux. Updates with `brew upgrade`. |
-| [Plain commands](#with-plain-commands) | No tool to adopt first. You see exactly what runs. |
+| [Plain commands](#with-plain-commands) | No script to run. You see exactly what runs. |
 | [Cargo](#from-source) | Building from source. |
 
 After installing, [set up the browser extension](/getting-started/extension/). It is the default
 way ssoxy reads your session.
+
+## With one command
+
+<Tabs syncKey="os">
+  <TabItem label="Linux and macOS">
+    ```sh
+    curl -fsSL https://ssoxy.felipecrs.com/install.sh | sh
+    ```
+  </TabItem>
+  <TabItem label="Windows">
+    ```powershell
+    irm https://ssoxy.felipecrs.com/install.ps1 | iex
+    ```
+  </TabItem>
+</Tabs>
+
+The script finds the latest release and downloads the archive for your OS and CPU from GitHub. It
+checks the archive against the release's `SHA256SUMS`, which catches a damaged or truncated
+download. With [packslip](https://packslip.dev) installed, or `gh` signed in, it also checks who
+built the archive: that it came from this repository's release workflow
+([Release integrity](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#release-integrity)
+says what each check proves). Without either tool, it says that part was not checked. A check that
+fails stops the install before anything is written.
+
+It then copies `ssoxy` into `~/.local/bin` (on Windows, `%LOCALAPPDATA%\Programs\ssoxy`), with no
+`sudo` or administrator rights. It never runs the program it installs, and never changes your
+`PATH` or a shell profile: if the folder isn't on your `PATH`, it prints the line to add.
+
+Read it first if you like, and run it from disk: [`install.sh`](/install.sh) and
+[`install.ps1`](/install.ps1) are single files of about 150 lines. Run it again to update. Two
+variables change what it does:
+
+| Variable | Meaning |
+|----------|---------|
+| `SSOXY_VERSION` | A release to install, such as `0.16.0`. The default is the latest. |
+| `SSOXY_INSTALL_DIR` | Where to put `ssoxy`. |
+
+On Windows, the update renames a running `ssoxy.exe` to `ssoxy.old.exe` first, since Windows can't
+overwrite it while your browser or an MCP host runs it. Delete `ssoxy.old.exe` once they have
+closed.
+
+The Linux builds need glibc 2.28 or later (Debian 10, RHEL 8, Ubuntu 20.04 and newer). On Alpine,
+which uses musl, build from source.
 
 ## With mise
 

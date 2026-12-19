@@ -88,6 +88,18 @@ jobs:
         run: brew install --cask google-chrome
       - run: mise run fmt
       - run: mise run lint
+      # The install scripts and the npm package (docs/adr/0086-install-channels.md). The runner
+      # images carry shellcheck and Node; the install scripts are not run here, since they download
+      # the latest release.
+      - if: runner.os == 'Linux'
+        run: shellcheck -s sh site/public/install.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\site\public\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }
+      - run: node --test packaging/npm/test/npm.test.mjs
       # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
       # DevTools on probed runners and over 30 s in a failed run, against under a second for every
       # start after it. Pay that once here, bounded and timed, so the browser tests never see it.
@@ -623,8 +635,11 @@ jobs:
           perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
           grep -q "^version = \"${version}\"\$" Cargo.toml
           grep -q "^version = \"${version}\"\$" Cargo.lock
+          # The crates' requirements on each other, which crates.io needs (ADR 0086).
+          perl -pi -e "s/version = \"=0\.0\.0-development\"/version = \"=${version}\"/" crates/*/Cargo.toml
+          grep -q "version = \"=${version}\"" crates/ssoxy/Cargo.toml
           # Fail if any crate kept the development version, so a missed rewrite can't ship silently.
-          ! grep -q "0\.0\.0-development" Cargo.toml Cargo.lock
+          ! grep -q "0\.0\.0-development" Cargo.toml Cargo.lock crates/*/Cargo.toml
           # The extension built into the binary gets the version the extension job gives the stores'.
           extension=$(bash .github/extension-version.sh)
           manifest=crates/extension/extension/manifest.json

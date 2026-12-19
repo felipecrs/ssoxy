@@ -1108,8 +1108,10 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
             // The relay of ADR 0084 says so when a swap changed the tools.
             .enable_tool_list_changed()
             .build();
-        let server = rmcp::model::Implementation::new("ssoxy", env!("CARGO_PKG_VERSION"))
-            .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
+        let server =
+            rmcp::model::Implementation::new("ssoxy", env!("CARGO_PKG_VERSION")).with_icons(vec![
+                icon(include_str!(concat!(env!("OUT_DIR"), "/icon.svg"))),
+            ]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)
             .with_instructions(INSTRUCTIONS)

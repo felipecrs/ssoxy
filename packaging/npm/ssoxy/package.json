@@ -1,0 +1,23 @@
+{
+  "name": "ssoxy",
+  "version": "0.0.0-development",
+  "description": "Run CLIs and MCP servers with the session you are already signed in to in your browser, through a loopback proxy",
+  "keywords": ["mcp", "sso", "cookies", "proxy", "browser"],
+  "homepage": "https://ssoxy.felipecrs.com",
+  "bugs": "https://github.com/felipecrs/ssoxy/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/felipecrs/ssoxy.git",
+    "directory": "packaging/npm/ssoxy"
+  },
+  "license": "MIT",
+  "mcpName": "io.github.felipecrs/ssoxy",
+  "bin": {
+    "ssoxy": "bin/ssoxy.js"
+  },
+  "files": ["bin/ssoxy.js", "LICENSE"],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {}
+}

@@ -5,7 +5,7 @@
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
-const SCHEMA: &str = include_str!("../../../schema/config.schema.json");
+const SCHEMA: &str = include_str!(concat!(env!("OUT_DIR"), "/config.schema.json"));
 
 /// Keys the dashboard never draws or edits: their values are secrets or commands (AGENTS.md). An
 /// API tool's setting may be a token.

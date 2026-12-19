@@ -1,0 +1,477 @@
+{
+  "$id": "https://ssoxy.felipecrs.com/schema/v0/config.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Capture": {
+      "additionalProperties": false,
+      "description": "A site's `capture` options: the flags of the capture method, without its prefix (`capture.url` is `--capture-url`, `capture.timeout` is `--capture-timeout`).",
+      "properties": {
+        "attach": {
+          "description": "Use your running browser. See `ssoxy run --help`.",
+          "type": "boolean"
+        },
+        "launch": {
+          "description": "Start the browser instead.",
+          "type": "boolean"
+        },
+        "timeout": {
+          "description": "Seconds to wait for each step.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The page whose request is copied (default: the site's URL).",
+          "type": "string"
+        },
+        "user-data-dir": {
+          "description": "The browser's profile directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Hook": {
+      "additionalProperties": false,
+      "description": "What the agent plugin's hook steers to ssoxy: the host's own page fetch and web search.",
+      "properties": {
+        "fetch": {
+          "description": "Whether the hook stops the host's own page fetch for a host in `allow` or in the catalog, and tells the agent to use `ssoxy web fetch`. Default: `true`. `false` leaves every fetch to the host.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "search": {
+          "description": "Whether the hook also stops the host's own web search and tells the agent to use `ssoxy web search`. Default: `false`: a search names no site, so ssoxy has no reason to take it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LogSettings": {
+      "additionalProperties": false,
+      "description": "The local log's settings: `ssoxy log` shows it.",
+      "properties": {
+        "enabled": {
+          "description": "Whether ssoxy writes to its local log. Default: `true`. `false` stops every line but an action's, which the daily limit of an action counts; lines already written stay until you delete them or `keep-days` ages them out. `ssoxy log` and the dashboard's \"In use now\" have nothing new to show while it is off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "keep-days": {
+          "description": "How many days a line is kept at least, from 1 to 3650. A line goes within three times that: the log is set aside whole once its first line is older, when no file is set aside yet, and the file set aside is deleted once its last line is. Without it the log keeps its newest 4 to 8 MiB, however old.",
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Site": {
+      "additionalProperties": false,
+      "description": "A site: what `run`, `mcp`, `request`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); each subcommand uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike. A key only some methods take (`profile`, `attach`, ...) is an error on a site whose method doesn't take it.",
+      "properties": {
+        "allow-anonymous": {
+          "description": "Pass on requests that carry no `Authorization`, without your session.",
+          "type": "boolean"
+        },
+        "ask": {
+          "description": "Native dialogs for this site; see the top-level `ask`.",
+          "enum": [
+            "auto",
+            "always",
+            "never",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "browser": {
+          "description": "The browser `cookies` reads, `capture` drives, or whose extension `extension` asks.",
+          "enum": [
+            "chrome",
+            "edge",
+            "brave",
+            "brave-origin",
+            "chromium",
+            "vivaldi",
+            "firefox",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capture": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Capture"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `capture` method's options, which no other method takes."
+        },
+        "command": {
+          "description": "The command `run` and the shim run, with its leading arguments (default: the site's name). `run <site>` runs it when no `--` follows. The program is a name to find on `PATH`, a full path, or one under `~/`; another relative path would name another program in each directory the shim runs from.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}` the per-run secret, `{url}` the local proxy's origin, `{proxy}` ssoxy as the command's proxy, for a command that reaches the site at `http://ssoxy.invalid` or, as its HTTPS proxy, at the site's own https:// URL, and `{ca}` the path of the certificate of the CA that ssoxy makes for the run, for that command to trust. Keep the command's own token out of this file: the command reads it from its config or environment.",
+          "propertyNames": {
+            "pattern": "^[^=]+$"
+          },
+          "type": "object"
+        },
+        "login-cookie": {
+          "description": "Names of cookies that are your login. ssoxy says so when none of the cookies it sends to the site looks like one; a name here counts as one, so it stops. Each is `--login-cookie`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "login-url": {
+          "description": "The page to open when you need to log in (default: the URL, or for `mcp` its origin).",
+          "type": "string"
+        },
+        "mcp": {
+          "description": "The command is a stdio MCP server: the site's URLs in what the host sends it go back to the address ssoxy gave it. Without it, the command reads ssoxy's stdin itself.",
+          "type": "boolean"
+        },
+        "method": {
+          "description": "How ssoxy reads your session for this site; see the top-level `method`.",
+          "enum": [
+            "cookies",
+            "extension",
+            "capture",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notify": {
+          "description": "The overlay card for this site; see the top-level `notify`.",
+          "enum": [
+            "auto",
+            "always",
+            "never",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "The local port: of the proxy `run` starts (default: a free one), or of the HTTP endpoint `mcp` serves with it.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "The `cookies` method: the browser profile to read, by directory name (\"Default\", \"Profile 2\"), profile name or full path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quiet": {
+          "description": "Print only errors and what needs you; see the top-level `quiet`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rewrite": {
+          "description": "Rewrite the URLs in what the command reads and writes (default: true). `false` is `--no-rewrite`: give the command ssoxy's own stdin, stdout and stderr, for messages that count their bytes, such as a language server's `Content-Length`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sapisid-origin": {
+          "description": "Sign requests with Google's session header, as the web app at this origin, such as `https://app.example.org`: the site's URL is the API host the app calls. ssoxy adds `Authorization: SAPISIDHASH ...`, which it derives from the session's `SAPISID` cookies, so the command never sees them. Each is `--sapisid-origin`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shim": {
+          "description": "Put a command named after the site in ssoxy's shim directory, which runs the real command through ssoxy. `ssoxy shim sync` makes it.",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "The site's URL: the web app for `run`, such as https://app.example.org, or the remote MCP server's endpoint for `mcp`, such as https://mcp.example.org/mcp.",
+          "type": "string"
+        },
+        "xhr-header": {
+          "description": "Add `X-Requested-With: XMLHttpRequest` to upstream requests (default: true). `false` is `--no-xhr-header`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "Web": {
+      "additionalProperties": false,
+      "description": "`ssoxy web`'s own `method`, `browser`, `render` and `quiet` (ADR 0050, ADR 0068), the `extensions` of its own browser (ADR 0078) and the `settings` of API tools (ADR 0076).",
+      "properties": {
+        "browser": {
+          "description": "The browser your session is in, for `ssoxy web`; see the top-level `browser`. Default: the top-level one.",
+          "enum": [
+            "chrome",
+            "edge",
+            "brave",
+            "brave-origin",
+            "chromium",
+            "vivaldi",
+            "firefox",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extensions": {
+          "description": "Folders of unpacked browser extensions that ssoxy loads into its own browser, the one it starts without a window (see `render`): `[\"~/ssoxy/ublock-origin-lite\"]`. Each is a full path, or one under `~/`, to a folder with a `manifest.json`. An extension reads what the browser holds: every page it loads, and the session ssoxy copies into it for the hosts in `allow`. List only extensions you trust. ssoxy loads nothing you did not list and downloads nothing. A folder that is missing or that the browser refuses is left out, and the answer says so in `warnings`. Your own browser, under `extension` with no `render`, keeps the extensions it has and gets none from here; `screenshot` starts a browser of ssoxy's own there, which does. Only Chromium-based browsers load them. Chrome 139 and later does not load extensions that still use Manifest V2; other browsers may differ.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "method": {
+          "description": "Where `ssoxy web` gets your session from; see the top-level `method`. Default: the top-level one.",
+          "enum": [
+            "cookies",
+            "extension",
+            "capture",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quiet": {
+          "description": "Whether a page whose content is in the first response is fetched with a plain HTTP request that has Chrome's TLS and HTTP/2 fingerprint. Default: `true`. Under the `cookies` and `capture` methods it comes before ssoxy's own browser is started, which still loads a page that came back without its content because it needs its scripts, and a page the request couldn't reach (a proxy that only the browser gets through, or a TLS inspection whose root is only in the browser: turn it off there; a root in the system's certificate store is trusted). Under `extension` with no `render` it loads, with no session, a page of a site you haven't allowed in the extension; a page that needs your session or its scripts waits for you to allow the site. A captcha, a sign-in or a consent page is never loaded again another way.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "render": {
+          "description": "The browser ssoxy starts, without a window, to load the pages of `ssoxy web`, with your session copied in: `{\"method\": \"cookies\", \"browser\": \"chrome\", \"render\": \"brave\"}` reads Chrome's cookie store and loads the pages in Brave. Under `cookies` and `capture`, not set, it is the `browser` when that is Chromium-based, and else the first of Chrome, Edge, Brave, Brave Origin, Chromium and Vivaldi that is installed. Under `extension`, not set, your own browser loads the pages and keeps the session; set, ssoxy asks the extension for the session of each site you allowed there and loads the pages in this browser. Set it where a policy of your organization stops ssoxy from starting the browser your session is in (`chrome://policy`).",
+          "enum": [
+            "chrome",
+            "edge",
+            "brave",
+            "brave-origin",
+            "chromium",
+            "vivaldi",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "description": "The values the API tools of a catalog entry need (ADR 0076), by the entry's id and the setting's name: `{\"google-home\": {\"key\": \"AIza...\"}}`. The entry says what each one is and where to find it. `ssoxy web mcp` reads them at each call, so a tool that fails for want of one works as soon as the file has it. The dashboard never shows them.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in place of the URL. The other keys are defaults for every site and every run; a site's own value, an environment variable and a command-line flag override them, in that order.\n\nA key this version doesn't know is skipped with a warning, not refused: machines that share the file may run different versions. The schema still refuses it, so editors flag a typo.",
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema that editors check this file against.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "allow": {
+      "description": "The hosts whose pages may use your session: the one answer to \"may this site use my session\", read by `run`, `mcp`, `request`, `cookies` and `web` for every method. A host is written as a URL writes it, `www.example.com` or `*.example.com` for a domain and its subdomains; `*` allows every host, and no command adds it: write it yourself. `ssoxy allow add` and **Always allow** in `ssoxy web` write the list. A catalog entry's `session` hosts never give it your session. A host that isn't allowed fails with `site_not_allowed`, except in `ssoxy web`, where its page loads in a private browser context with no cookies, or, with the `extension` method, in your running browser if you allowed its site in the extension, and else, when it needs no session, in ssoxy's quiet fetch with none. Read when a command starts. A host is a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`, with no port; `ssoxy` refuses an entry with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form, and also one with an empty label (a trailing dot) or a wildcard on an IP address, a public suffix (`*.com`, `*.com.br`) or a domain with some under it (`*.kawasaki.jp`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ask": {
+      "description": "Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing in. `auto` turns them off when `CI` is set or no dialog can show. `SSOXY_ASK` overrides it.",
+      "enum": [
+        "auto",
+        "always",
+        "never",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "browser": {
+      "description": "The browser your session is in, for every site that doesn't name its own: the one `cookies` reads and `capture` drives, and the one whose extension `extension` asks when it runs in more than one. Also the one for `ssoxy web` unless `web` names another. It says where the session is, not which browser loads the pages: see `web.render`.",
+      "enum": [
+        "chrome",
+        "edge",
+        "brave",
+        "brave-origin",
+        "chromium",
+        "vivaldi",
+        "firefox",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hook": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Hook"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What `ssoxy hook` does for the agent plugin (ADR 0046)."
+    },
+    "lang": {
+      "description": "The language ssoxy's own browser asks sites for in `ssoxy web`, such as `pt-BR` or `en-US,en`. Default: the browser's own, from the system.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "log": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/LogSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What ssoxy keeps in its local log, `log.jsonl` in its data folder (ADR 0042, ADR 0044)."
+    },
+    "method": {
+      "description": "Where ssoxy gets your session from, for the sites without a `method` of their own and for `ssoxy web` unless `web` names another: `extension` when not set. In `ssoxy web`, `extension` also loads the pages in your own browser, which keeps the session, unless `web.render` names a browser for ssoxy to start; `cookies` and `capture` always copy the session into a browser of ssoxy's own, which `web.render` can name.",
+      "enum": [
+        "cookies",
+        "extension",
+        "capture",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "notify": {
+      "description": "The overlay card that shows what ssoxy waits for. `auto` turns it off when `CI` is set or there is no desktop. `SSOXY_NOTIFY` overrides it.",
+      "enum": [
+        "auto",
+        "always",
+        "never",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "points-value": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "What 1,000 points or miles of each program are worth in reais, as Brazil quotes them, by the program's name as the cashback site writes it: `{\"Livelo\": 35, \"Smiles\": 18}`. `ssoxy web` counts a points offer at this value when it prices results with `cashback`; a program not listed here counts for nothing.",
+      "type": "object"
+    },
+    "quiet": {
+      "description": "Print only errors and what needs you. Shims are quiet unless this or `SSOXY_QUIET` says otherwise.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "reload": {
+      "description": "Whether a running `ssoxy web mcp` or `ssoxy mcp` takes up a change to this file, or a new ssoxy on disk, without its MCP host restarting it (ADR 0084). Default: `true`. `false` leaves them as they started until the host restarts them. Read when the server starts, so `true` only takes effect at the next start; `false` stops the swaps at once. `SSOXY_RELOAD=0` turns it off for one host's entry.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sites": {
+      "additionalProperties": {
+        "$ref": "#/definitions/Site"
+      },
+      "description": "Sites by name. The name stands in for the URL: `ssoxy mcp atlassian`, `ssoxy run grafana -- grafanactl ...`. A site with `\"shim\": true` is also a command of that name.",
+      "propertyNames": {
+        "pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"
+      },
+      "type": "object"
+    },
+    "web": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Web"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The `method`, `browser` and `render` of `ssoxy web`, apart from the sites: `{\"method\": \"extension\", \"browser\": \"brave\"}` reads your session through the extension in Brave while `run`, `mcp` and the shims keep the top-level values. A key left out takes the top-level one, where there is one. `--method`, `--browser` and `--render` on a `web` command override it."
+    }
+  },
+  "title": "ssoxy config file",
+  "type": "object"
+}
