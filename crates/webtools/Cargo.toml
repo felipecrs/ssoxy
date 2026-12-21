@@ -23,15 +23,15 @@ ssoxy-cookies = { workspace = true }
 ssoxy-capture = { workspace = true }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "net", "signal"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "net", "signal"] }
 # Cancelling an action run: the MCP request's own token.
 tokio-util = "0.7.20"
 url = { version = "2.5.9", features = ["serde"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 futures-util = { version = "0.3.34", default-features = false }
 # The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
-rmcp = { version = "3.13.0", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
 schemars = "1.2.3"
 # CSS selectors over the rendered page, for site definitions; dom_smoothie's own DOM.
 dom_query = "0.30.0"
@@ -95,14 +95,14 @@ ssoxy-core = { path = "../core", features = ["schema", "testkit"] }
 # Tests point the extension method at a host of their own with `SSOXY_ENDPOINT`.
 ssoxy-extension = { path = "../extension", features = ["test-hooks"] }
 # A host for `run_action`'s confirmation tests, over an in-memory stream.
-rmcp = { version = "3.13.0", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
 # A paused clock, for the five-minute wait for the user.
-tokio = { version = "1.54.1", features = ["test-util", "io-util"] }
+tokio = { version = "1.54.2", features = ["test-util", "io-util"] }
 # What the quiet tier sends is measured against a local TLS server that records the bytes (ADR 0058):
 # a certificate and a TLS server (the versions core serves its proxy's pages with), the HTTP/2
 # header block's decoder, and the hashes of JA3 and JA4.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 fluke-hpack = "0.3.1"
 sha2 = "0.11.3"

@@ -44,7 +44,7 @@ url = "2.5.9"
 # `ssoxy schema` prints what each command answers as JSON Schema; both are in the binary already,
 # through ssoxy-webtools.
 schemars = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 [features]
