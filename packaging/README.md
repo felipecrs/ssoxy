@@ -87,10 +87,13 @@ Setup, already done for `felipecrs/agent-plugins`:
 This repository keeps no winget manifest ([ADR 0072](../docs/adr/0072-no-winget-manifests-in-the-repository.md)).
 The package is `FelipeSantos.Ssoxy` (publisher "Felipe Santos"), a portable package from the Windows
 zips: `InstallerType: zip`, `NestedInstallerType: portable`, `ssoxy.exe` with the alias `ssoxy`. Its
-first version, 0.12.3, is [microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636),
-from the branch `FelipeSantos.Ssoxy-0.12.2` of the maintainer's fork, which holds the manifests. It
-was still open on 2026-12-16, so the install page doesn't list winget yet. On 2026-12-14,
-`winget install --manifest` of 0.12.3 installed it, and `winget uninstall` removed it again.
+first version is [microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636),
+from the branch `FelipeSantos.Ssoxy-0.12.2` of the maintainer's fork, which holds the manifests. The
+pull request has been moved to each release since it opened, and it was at 0.17.0 on 2026-12-21,
+still waiting for a moderator, so the install page doesn't list winget yet. On 2026-12-21,
+`winget install --manifest` of 0.17.0 (winget 1.30.320, Windows 11 x64) checked the hash, added the
+`ssoxy` alias, and `ssoxy --version` printed 0.17.0 and exited with code 0. `winget uninstall` removed
+the package and the alias. The arm64 zip was not installed.
 
 winget-pkgs' validation runs `ssoxy.exe` with no argument after the install, and ssoxy prints its usage
 and exits with code 2, so the first pull request got `Validation-Executable-Error`. The
@@ -114,8 +117,8 @@ A moderator removed the same label by hand from both kjanat.actionlint pull requ
 for a manual validation with `ssoxy.exe --version`.
 
 The zip also holds `Inter-LICENSE.txt`, the notice of the overlay's font (SIL Open Font License). The
-Homebrew formula installs it into the keg; whether winget keeps it next to `ssoxy.exe` was not
-checked.
+Homebrew formula installs it into the keg, and winget keeps it next to `ssoxy.exe` (checked on
+2026-12-21 with 0.17.0).
 
 Once the first version is in, send each new version with a tool made for it, which takes the
 previous manifest from winget-pkgs and fills in the new URLs and hashes:
@@ -179,18 +182,7 @@ Checked on 2026-12-19: the command above, with the stamp applied to a copy of th
 0.16.1), built all eleven crates from their packages on Windows 11 (exit 0), and the crates'
 packages are 9 KiB to 3.7 MiB. Not checked: a build from the registry's copies on Linux or macOS.
 
-Then add this to the install page, before "From source" (and drop `--git` there):
-
-````md
-## With Cargo
-
-```sh
-cargo binstall ssoxy
-```
-
-This downloads the release's build, as the plain commands do. `cargo install --locked ssoxy`
-builds it from source instead.
-````
+The install page has the commands.
 
 Tested: `cargo binstall --manifest-path` (dry run) against the four targets whose archives
 cargo-binstall 1.26.1 can fetch from a Linux host, and a real install of the Linux x86_64 one,
@@ -234,24 +226,14 @@ The first publish is the owner's:
    each of the seven packages has the repository `felipecrs/ssoxy` and the workflow `ci.yaml`
    configured. That job isn't written.
 
-Then add this to the install page:
-
-````md
-## With npm
-
-```sh
-npm install -g ssoxy
-```
-
-npm installs the build for your system (`@ssoxy/<os>-<cpu>`) beside it, so don't pass
-`--omit=optional`. Linux needs glibc.
-````
+The install page has the commands.
 
 Tested on Linux (WSL, Node 26.15.1) and Windows 11 with the real v0.16.0 archives: the build, the
 packs (`bin/ssoxy` keeps mode 755 when built on Linux), `npm install` of the packed `ssoxy` and the
 platform tarball into an empty project, `npx --no-install ssoxy --version`, and the exit code of a
-usage error (2). Not tested: macOS and arm64 builds (the build step unpacked every archive, but
-nothing ran them), and a publish to the registry.
+usage error (2). Published on 2026-12-21 (0.17.0), and `npx -y ssoxy --version` printed the version
+on Windows and in WSL. Not tested: macOS and arm64 builds (the build step unpacked every archive, but
+nothing ran them).
 
 ## MCP Registry
 

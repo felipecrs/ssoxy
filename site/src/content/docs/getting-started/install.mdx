@@ -260,10 +260,28 @@ ssoxy uninstall --browser chrome
 Run that once for each browser you installed it in. Then delete `~/.local/bin/ssoxy`, or the
 `%LOCALAPPDATA%\Programs\ssoxy` folder and its `PATH` entry on Windows.
 
+## With Cargo
+
+```sh
+cargo binstall ssoxy
+```
+
+This downloads the release's build, as the plain commands do. `cargo install --locked ssoxy`
+builds it from source instead.
+
+## With npm
+
+```sh
+npm install -g ssoxy
+```
+
+npm installs the build for your system (`@ssoxy/<os>-<cpu>`) beside it, so don't pass
+`--omit=optional`. Linux needs glibc.
+
 ## From source
 
 ```sh
-cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy
+cargo install --locked ssoxy
 ```
 
 :::note[The quiet fetch's TLS]
