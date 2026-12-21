@@ -88,6 +88,42 @@ jobs:
         run: brew install --cask google-chrome
       - run: mise run fmt
       - run: mise run lint
+      # The install scripts and the npm package (docs/adr/0088-install-channels.md). The runner
+      # images carry shellcheck, gh and Node. Each script installs a release it names, v0.16.0, into
+      # a throwaway folder: the download, checksum, unpack and install on all three systems, and gh's
+      # provenance check with the job's token. A later release can't change what this step tests.
+      - if: runner.os == 'Linux'
+        run: shellcheck -s sh site/public/install.sh
+      - name: Test install.sh's checks
+        if: runner.os != 'Windows'
+        run: sh packaging/test/install-sh.sh
+      - name: Run install.sh
+        if: runner.os != 'Windows'
+        env:
+          SSOXY_VERSION: "0.16.0"
+          SSOXY_NO_OPEN: "1"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export SSOXY_INSTALL_DIR="$RUNNER_TEMP/install-sh"
+          sh site/public/install.sh | tee "$RUNNER_TEMP/install.out"
+          grep -q "checked: build provenance" "$RUNNER_TEMP/install.out"
+          "$SSOXY_INSTALL_DIR/ssoxy" --version
+      - name: Run install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SSOXY_VERSION: "0.16.0"
+          SSOXY_NO_OPEN: "1"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\site\public\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }
+          $env:SSOXY_INSTALL_DIR = "$env:RUNNER_TEMP\install-ps1"
+          & { Get-Content -Raw site\public\install.ps1 | Invoke-Expression } 6>&1 | Tee-Object -Variable out
+          if (($out | Out-String) -notmatch 'checked: build provenance') { exit 1 }
+          & "$env:SSOXY_INSTALL_DIR\ssoxy.exe" --version
+      - run: node --test packaging/npm/test/npm.test.mjs
       # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
       # DevTools on probed runners and over 30 s in a failed run, against under a second for every
       # start after it. Pay that once here, bounded and timed, so the browser tests never see it.
@@ -623,8 +659,12 @@ jobs:
           perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
           grep -q "^version = \"${version}\"\$" Cargo.toml
           grep -q "^version = \"${version}\"\$" Cargo.lock
+          # The crates' requirements on each other, which crates.io needs (ADR 0088).
+          perl -pi -e "s/version = \"=0\.0\.0-development\"/version = \"=${version}\"/" Cargo.toml
+          grep -q "^ssoxy-core = .*version = \"=${version}\"" Cargo.toml
           # Fail if any crate kept the development version, so a missed rewrite can't ship silently.
-          ! grep -q "0\.0\.0-development" Cargo.toml Cargo.lock
+          # (`! grep` would not stop the step: `bash -e` ignores a negated command.)
+          if grep -n "0\.0\.0-development" Cargo.toml Cargo.lock crates/*/Cargo.toml; then exit 1; fi
           # The extension built into the binary gets the version the extension job gives the stores'.
           extension=$(bash .github/extension-version.sh)
           manifest=crates/extension/extension/manifest.json

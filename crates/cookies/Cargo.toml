@@ -13,7 +13,7 @@ name = "ssoxy_cookies"
 path = "src/lib.rs"
 
 [dependencies]
-ssoxy-core = { path = "../core" }
+ssoxy-core = { workspace = true }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 # Brave Origin's `Local State`, which lists its profiles (src/origin.rs).

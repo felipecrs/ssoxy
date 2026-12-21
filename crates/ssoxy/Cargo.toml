@@ -5,22 +5,39 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Run CLIs and MCP servers with the session you are already signed in to in your browser, through a loopback proxy"
+homepage = "https://ssoxy.felipecrs.com"
+readme = "README.md"
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
+
+# `cargo binstall ssoxy` takes the release's archive for the platform instead of building it. The
+# archive's name carries no version and holds `ssoxy` at its root (.github/workflows/ci.yaml, the
+# `build` job). Windows gets a zip, every other target a tar.gz.
+# https://github.com/cargo-bins/cargo-binstall/blob/main/SUPPORT.md
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.{ archive-format }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [[bin]]
 name = "ssoxy"
 path = "src/main.rs"
 
 [dependencies]
-ssoxy-core = { path = "../core" }
-ssoxy-cookies = { path = "../cookies" }
-ssoxy-extension = { path = "../extension" }
-ssoxy-capture = { path = "../capture" }
-ssoxy-webtools = { path = "../webtools" }
-ssoxy-tui = { path = "../tui" }
+ssoxy-core = { workspace = true }
+ssoxy-cookies = { workspace = true }
+ssoxy-extension = { workspace = true }
+ssoxy-capture = { workspace = true }
+ssoxy-webtools = { workspace = true }
+ssoxy-tui = { workspace = true }
 # `ssoxy overlay`, the process that draws the cards (ADR 0057).
-ssoxy-overlay = { path = "../overlay" }
+ssoxy-overlay = { workspace = true }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"

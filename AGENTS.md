@@ -10,10 +10,13 @@ build, test and release details for everyone.
 - Regenerate what a test reports as stale: `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-core schema`
   for `schema/config.schema.json`, `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-webtools schema` for
   `schema/catalog-entry.schema.json` (the docs build publishes both at `/schema/v0/`),
+  `SSOXY_WRITE_SCHEMA=1 cargo test -p ssoxy-tui vendored` for the dashboard's copy of the config
+  schema (ADR 0088),
   `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`
   for the site's CLI reference, `SSOXY_WRITE_CATALOG=1 cargo test -p ssoxy-webtools catalog` for the
-  site catalog page, `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills` for the copies of the docs pages in
-  `skills/ssoxy-connect/references/` (`skills/` is what `ssoxy web mcp` serves as a skill),
+  site catalog page, `SSOXY_WRITE_SKILLS=1 cargo test -p ssoxy-webtools skills vendored` for the copies of the docs pages in
+  `skills/ssoxy-connect/references/` (`skills/` is what `ssoxy web mcp` serves as a skill) and for
+  `crates/webtools/vendored/` (ADR 0088),
   `SSOXY_WRITE_OVERLAY=1 cargo test -p ssoxy-overlay --test golden` for the overlay's golden images
   in `crates/overlay/tests/golden/` (look at them after: they are the card as drawn).
 - The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails

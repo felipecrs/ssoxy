@@ -11,7 +11,7 @@ name = "ssoxy_cdp"
 path = "src/lib.rs"
 
 [dependencies]
-ssoxy-core = { path = "../core" }
+ssoxy-core = { workspace = true }
 anyhow = "1.0.105"
 serde_json = "1.0.157"
 # A private, uniquely named throwaway profile for the policy check.

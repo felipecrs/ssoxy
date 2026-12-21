@@ -7,9 +7,9 @@ repository.workspace = true
 description = "The terminal dashboard `ssoxy` opens with no command: what is in use, the sites and the allow list, the log and the health checks"
 
 [dependencies]
-ssoxy-core = { path = "../core" }
-ssoxy-extension = { path = "../extension" }
-ssoxy-webtools = { path = "../webtools" }
+ssoxy-core = { workspace = true }
+ssoxy-extension = { workspace = true }
+ssoxy-webtools = { workspace = true }
 anyhow = "1.0.105"
 serde_json = "1.0.157"
 jsonc-parser = { version = "0.34.2", features = ["cst"] }

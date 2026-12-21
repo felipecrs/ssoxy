@@ -13,9 +13,9 @@ name = "ssoxy_capture"
 path = "src/lib.rs"
 
 [dependencies]
-ssoxy-core = { path = "../core" }
+ssoxy-core = { workspace = true }
 # Shares the clipboard sentinel and the screen helpers that find, launch and drive the browser.
-ssoxy-ui = { path = "../ui" }
+ssoxy-ui = { workspace = true }
 anyhow = "1.0.105"
 url = "2.5.9"
 
