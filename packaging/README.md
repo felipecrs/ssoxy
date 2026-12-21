@@ -171,8 +171,9 @@ CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 cargo publish --locked --allow-dirty -p 
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```
 
-crates.io limits how fast it takes new crates (see [its rate limits](https://crates.io/docs/rate-limits)),
-and eleven new ones may need several tries or a request to <help@crates.io>. Every crate needs the
+crates.io takes five new crates at once, then one every 10 minutes (see [its rate limits](https://crates.io/docs/rate-limits)).
+On 2026-12-21 the first five went up together and the other six, published one at a time, retrying
+after each 429's "try again after" time, took 50 minutes. Every crate needs the
 publisher's crates.io account to own it afterwards; to publish from the release workflow instead,
 add each crate's [trusted publisher](https://crates.io/docs/trusted-publishing) (repository
 `felipecrs/ssoxy`, workflow `ci.yaml`, an environment) once the crate exists, and a job that uses
@@ -186,8 +187,11 @@ The install page has the commands.
 
 Tested: `cargo binstall --manifest-path` (dry run) against the four targets whose archives
 cargo-binstall 1.26.1 can fetch from a Linux host, and a real install of the Linux x86_64 one,
-with a stub crate at version 0.16.0 and the real `[package.metadata.binstall]` block. Not tested:
-a run against crates.io, which has no ssoxy yet.
+with a stub crate at version 0.16.0 and the real `[package.metadata.binstall]` block. On 2026-12-21,
+after the publish, `cargo binstall ssoxy` against crates.io (WSL Ubuntu, cargo-binstall 1.26.1, a
+temporary root) downloaded the 0.17.0 Linux x86_64 build from the release, and `ssoxy --version`
+printed 0.17.0. Not tested: `cargo install ssoxy` from the registry's copies, and the other targets
+against the registry.
 
 ## npm
 
