@@ -1184,14 +1184,17 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
+          install_args: rust # only the toolchain
           cache: false # never use caching in release builds
       # The same stamp as the build job's, so the crates carry what the binaries do.
       - name: Stamp the version
         shell: bash
         run: |
-          version=${GITHUB_REF_NAME#v}
-          if [ "$GITHUB_EVENT_NAME" != push ]; then version=0.0.1-dispatch; fi
-          bash .github/stamp-version.sh "$version"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            bash .github/stamp-version.sh "${GITHUB_REF_NAME#v}"
+          else
+            bash .github/stamp-version.sh 0.0.1-dispatch --no-extension
+          fi
       - name: Package and check the crates
         shell: bash
         run: |
@@ -1234,6 +1237,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
+          install_args: rust # only the toolchain: this job can get a token
           cache: false # never use caching in release builds
       - name: Stamp the version from the tag
         shell: bash
@@ -1325,7 +1329,7 @@ jobs:
   mcp-registry:
     if: >-
       !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
-      vars.PUBLISH_MCP_REGISTRY == 'true'
+      vars.PUBLISH_MCP_REGISTRY == 'true' && needs.npm.result == 'success'
     needs: [npm]
     runs-on: ubuntu-latest
     timeout-minutes: 20

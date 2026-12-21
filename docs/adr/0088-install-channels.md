@@ -92,7 +92,7 @@ to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, wh
 `ssoxy web mcp` through `npx`. The `npm` and `mcp-registry` jobs publish them (next).
 
 **Publishing from the release.** Three jobs follow the release job: `crates-io`, `npm` and
-`mcp-registry`. None holds a token. Each proves the workflow's identity with OIDC: crates.io's and
+`mcp-registry`, with a fourth, `crates-package`, that builds the crates first. None holds a token. Each proves the workflow's identity with OIDC: crates.io's and
 npm's trusted publishing, and the registry's `github-oidc` login, which proves the namespace
 `io.github.felipecrs/`. A job that can trade that identity for a token must not compile anything,
 since a dependency's build script could ask for the token too, so the crates are built and checked by
@@ -158,7 +158,9 @@ at once.
   minutes, which is why the first release took an hour for the last six.
 - The three publishing jobs can't be run as a dry run: a publish is the only test. The first tag after
   the setup is their first run, and each is written to be run again after a failure. What can run
-  without publishing, the crates' packaging, runs on a manual run of the workflow.
+  without publishing, the crates' packaging, runs on a manual run of the workflow. The release job
+  does not wait for `crates-package`: a tag whose crates don't package still gets its release and
+  the other channels, and only `crates-io` is skipped.
 - 0.17.0, the release published by hand, stamped the crates' versions but not the extension's, so its
   crates embed extension version 0.0.1, which `update_to` takes for a development build and never
   asks to update. A `cargo install` build that sets up the unpacked extension gets one that reports

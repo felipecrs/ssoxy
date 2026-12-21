@@ -259,7 +259,7 @@ changes into few releases:
    (`grep MIN_EXTENSION crates/extension/src/protocol.rs`). The extension is stamped with the
    version of the release that changed it, and no later release without an extension change stamps
    it again, so a lower tag would have users told to update to a version that no release carries.
-   The `build` job checks this where it stamps the version, and fails the release when
+   The version stamp (`.github/stamp-version.sh`, run by the `build` job) checks this, and fails the release when
    `MIN_EXTENSION` is newer than the extension's: delete the tag and push a higher one, or, when
    the extension change shipped in an earlier release, lower the constant in a pull request. It
    can't tell a constant that is too low or was never raised, which only means no note.

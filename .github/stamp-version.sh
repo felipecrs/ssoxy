@@ -2,11 +2,12 @@
 # Stamps a release's version into the checkout, so that what is built and what is published to
 # crates.io are the same: the crates' version and their pins on each other (docs/adr/0088-install-channels.md),
 # and the extension's version, which the binary embeds. Run from the repository's root, on a clone
-# with the tags (the extension's version comes from them). The build job and the crates-io job call it.
+# with the tags (the extension's version comes from them). The build job and the crates jobs call it.
+# `--no-extension` leaves the extension's version out, for a manual run that has no tag for it.
 set -euo pipefail
 version=${1:?usage: stamp-version.sh <version, without the v>}
 # The version goes into a Perl substitution, so it must be a version and nothing else.
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "stamp-version.sh: '$version' is not a version" >&2; exit 2; }
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "stamp-version.sh: '$version' is not a version" >&2; exit 2; }
 perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
 grep -q "^version = \"${version}\"\$" Cargo.toml
 grep -q "^version = \"${version}\"\$" Cargo.lock
@@ -16,6 +17,7 @@ grep -q "^ssoxy-core = .*version = \"=${version}\"" Cargo.toml
 # Fail if any crate kept the development version, so a missed rewrite can't ship silently.
 # (`! grep` would not stop the step: `bash -e` ignores a negated command.)
 if grep -n "0\.0\.0-development" Cargo.toml Cargo.lock crates/*/Cargo.toml; then exit 1; fi
+if [ "${2:-}" = --no-extension ]; then exit 0; fi
 # The extension built into the binary gets the version the extension job gives the stores'.
 extension=$(bash .github/extension-version.sh)
 manifest=crates/extension/extension/manifest.json
