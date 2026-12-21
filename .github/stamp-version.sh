@@ -5,6 +5,8 @@
 # with the tags (the extension's version comes from them). The build job and the crates-io job call it.
 set -euo pipefail
 version=${1:?usage: stamp-version.sh <version, without the v>}
+# The version goes into a Perl substitution, so it must be a version and nothing else.
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "stamp-version.sh: '$version' is not a version" >&2; exit 2; }
 perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
 grep -q "^version = \"${version}\"\$" Cargo.toml
 grep -q "^version = \"${version}\"\$" Cargo.lock

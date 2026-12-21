@@ -94,12 +94,15 @@ to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, wh
 **Publishing from the release.** Three jobs follow the release job: `crates-io`, `npm` and
 `mcp-registry`. None holds a token. Each proves the workflow's identity with OIDC: crates.io's and
 npm's trusted publishing, and the registry's `github-oidc` login, which proves the namespace
-`io.github.felipecrs/`. The crates.io token the job gets lasts 30 minutes, so the job builds and
-checks every crate with `cargo package` first and fetches the token after. The npm job builds its
-packages from the release's archives, after the checksums and the attestations, and npm adds a
-provenance. The `crates-io` job runs the same stamp as the build job, now one script
-(`.github/stamp-version.sh`), so the published crates carry the extension's version that the binaries
-do. A job runs only while its repository variable (`PUBLISH_CRATES`, `PUBLISH_NPM`,
+`io.github.felipecrs/`. A job that can trade that identity for a token must not compile anything,
+since a dependency's build script could ask for the token too, so the crates are built and checked by
+a job of their own, `crates-package`, with no `id-token`, and `crates-io` only uploads them
+(`cargo publish --no-verify`). `crates-package` also runs on a manual run of the workflow, with a
+throwaway version, so the crates are checked on Linux before a tag. The npm job builds its packages
+from the release's archives, after the checksums and the attestations (pinned to this workflow and
+the tag, as `install.sh` pins them), and npm adds a provenance. `crates-package` and `crates-io` run
+the same stamp as the build job, now one script (`.github/stamp-version.sh`), so the published crates
+carry the extension's version that the binaries do. A job runs only while its repository variable (`PUBLISH_CRATES`, `PUBLISH_NPM`,
 `PUBLISH_MCP_REGISTRY`) is `true`, in an environment that admits only release tags, and skips what
 is already published, so a run again after a failure finishes the rest. `packaging/README.md` has the
 one-time setup. Each npm trusted publisher is created with `--allow-publish`, so the job publishes
@@ -135,8 +138,8 @@ at once.
 
 ## Consequences
 
-- The install page lists the one-liners first. crates.io and npm come to it only once the owner has
-  published (the steps are in `packaging/README.md`); until then the page shows only ways that work.
+- The install page lists the one-liners first, then Cargo and npm, which have the release a few
+  minutes after it ships.
 - `ssoxy setup` registers the path of the program that ran it with the browser (`current_exe`,
   `crates/extension/src/install.rs`), so it belongs to an install that stays put: `npm install -g
   ssoxy`, or any other channel. Through `npx`, that path is in npm's cache, which npm may delete.
@@ -153,11 +156,14 @@ at once.
   to exist, so its first version is published by hand with a token, and then its trusted publisher is
   added (`packaging/README.md`). crates.io also takes only five new crates at once, then one every 10
   minutes, which is why the first release took an hour for the last six.
-- The three jobs can't be run as a dry run: a publish is the only test. The first tag after the setup
-  is their first run, and each is written to fail early and to be run again.
+- The three publishing jobs can't be run as a dry run: a publish is the only test. The first tag after
+  the setup is their first run, and each is written to be run again after a failure. What can run
+  without publishing, the crates' packaging, runs on a manual run of the workflow.
 - 0.17.0, the release published by hand, stamped the crates' versions but not the extension's, so its
-  crates embed extension version 0.0.1, below `MIN_EXTENSION`. It affects `cargo install` builds that
-  load the extension unpacked. A crates.io version can't be replaced, so the next release fixes it.
+  crates embed extension version 0.0.1, which `update_to` takes for a development build and never
+  asks to update. A `cargo install` build that sets up the unpacked extension gets one that reports
+  0.0.1, so it is never told it is old. A crates.io version can't be replaced, so the next release
+  fixes it.
 - `cargo install ssoxy` builds with Cargo's default settings, not the release's: neither the
   workspace's `[profile.release]` (size-optimized, `panic = "abort"`) nor `.cargo/config.toml`
   (the static C runtime and an 8 MB stack on Windows) reaches a crate built from crates.io. The

@@ -142,7 +142,8 @@ winget install FelipeSantos.Ssoxy
 ## Publishing to crates.io, npm and the MCP Registry
 
 The release workflow publishes to all three after the release job, each from a job of its own
-(`crates-io`, `npm`, `mcp-registry`) with no token in the repository: the job proves the workflow's
+(`crates-io`, `npm`, `mcp-registry`; a fourth, `crates-package`, builds the crates first) with no
+token in the repository: the job proves the workflow's
 identity with OIDC, and the registry accepts it as a trusted publisher
 ([ADR 0088](../docs/adr/0088-install-channels.md)). Each job runs only while a repository variable is
 `true`, so a release before the setup below doesn't fail; each runs in an environment that admits only
@@ -155,7 +156,8 @@ The setup, once:
 2. crates.io, for each of the eleven crates (Settings, Trusted Publishing, Add, GitHub): owner
    `felipecrs`, repository `ssoxy`, workflow `ci.yaml`, environment `crates-io`.
 3. npm, for each of the seven packages, with the account's 2FA code each time:
-   `npm trust github <package> --repo felipecrs/ssoxy --file ci.yaml --env npm --allow-publish`.
+   `npm trust github <package> --repo felipecrs/ssoxy --file ci.yaml --env npm --allow-publish`
+   (`npm trust` needs npm 11.15 or later).
    A trusted publisher that doesn't complete a publish within two days after it is made expires
    ([npm's docs](https://docs.npmjs.com/trusted-publishers#trusted-publisher-configuration-expiry)),
    so do this just before the release that uses it. Afterwards, each package's Settings, Publishing
@@ -181,6 +183,8 @@ real version, so leave it.
 
 None of the three jobs has run yet. Their steps were checked with `actionlint`, and what they do was
 done by hand for 0.17.0; the first tag after the setup is their first run, which can't be a dry run.
+The crates' packaging can: run the workflow by hand (`gh workflow run ci.yaml --ref <branch>`), and
+`crates-package` builds the eleven crates on Linux with a throwaway version, with no credentials.
 
 ## crates.io and `cargo binstall`
 
@@ -196,11 +200,14 @@ cargo package --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```
 
-The `crates-io` job runs that stamp, which the `build` job runs too, so that the crates carry what
-the binaries do (the extension's version is embedded in both; the 0.17.0 crates, published before
-the stamp was shared, embed 0.0.1). It builds and checks the crates with `cargo package`, then trades
-the OIDC token for a crates.io token, which lasts 30 minutes, and publishes the crates in dependency
-order, skipping any that are up already, so a run again after a failure finishes the rest. It runs
+The `crates-package` and `crates-io` jobs run that stamp, which the `build` job runs too, so that
+the crates carry what the binaries do (the extension's version is embedded in both; the 0.17.0
+crates, published before the stamp was shared, embed 0.0.1, which ssoxy takes for a development
+build). `crates-package` builds and checks the crates with `cargo package`, in a job that can't get a
+token, since that compiles every dependency's build script. `crates-io` then trades the OIDC token
+for a crates.io token, which lasts 30 minutes, and uploads the crates in dependency order with
+`cargo publish --no-verify`, skipping any that are up already, so a run again after a failure
+finishes the rest. It runs
 after the release job: `cargo binstall` reads the version of the newest crate and fetches
 `releases/download/v<version>/`. The repository's `.cargo/config.toml` tells Cargo to skip versions
 published less than three days ago, and the crates of one release need each other at once, so the job
@@ -244,11 +251,13 @@ gh attestation verify assets/ssoxy-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/
 node packaging/npm/build.mjs --version "$version" --assets assets --out out
 ```
 
-The `npm` job does that on Linux, where the executable bit is kept (a build on Windows leaves it off,
+The `npm` job does that on Linux, with the attestation check pinned to this workflow and the tag
+(`--signer-workflow`, `--source-ref`, as `install.sh` does), where the executable bit is kept (a build on Windows leaves it off,
 which the launcher puts back, but the packages should be as CI would make them), and then runs
 `npm publish --access public` on each package, the platform packages first, since `ssoxy` depends on
-them, skipping any that are up already. It checks that npm is 11.5.1 or later, which trusted
-publishing needs. If the scope `@ssoxy` is ever lost, change it in `build.mjs`, `ssoxy/bin/ssoxy.js`
+them, skipping any that are up already (npm's index can lag a publish by minutes, so a rerun that
+meets one it just published reads npm's "previously published" error as done). Trusted publishing
+needs npm 11.5.1 or later, which the job's Node 24 has. If the scope `@ssoxy` is ever lost, change it in `build.mjs`, `ssoxy/bin/ssoxy.js`
 and the test.
 
 The install page has the commands.
