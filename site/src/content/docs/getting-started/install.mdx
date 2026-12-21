@@ -15,8 +15,8 @@ ssoxy is one program, `ssoxy`. Pick the way that fits you.
 | [mise](#with-mise) | Checks the release's signature before it installs. Updates with `mise upgrade`. |
 | [Homebrew](#with-homebrew) | macOS and Linux. Updates with `brew upgrade`. |
 | [Plain commands](#with-plain-commands) | No script to run. You see exactly what runs. |
-| [npm](#with-npm) | You already have Node.js. Installs the release's build. |
 | [Cargo](#with-cargo) | You already use cargo-binstall. Installs the release's build. |
+| [npm](#with-npm) | You already have Node.js. Installs the release's build. |
 | [From source](#from-source) | Building it yourself. |
 
 After installing, [set up the browser extension](/getting-started/extension/). It is the default
@@ -253,6 +253,9 @@ closed. The browser's registration points at the path of `ssoxy.exe`, which now 
 program, so the browser starts the new one the next time it starts the host. Linux and macOS
 replace a running program without trouble.
 
+To update an npm or Cargo install, use the tool that installed it: `npm update -g ssoxy`, or
+`cargo binstall ssoxy` again. On Windows, close the browser and the MCP host first, as above.
+
 To remove ssoxy, undo the browser registration, then delete the program:
 
 ```sh
@@ -260,7 +263,8 @@ ssoxy uninstall --browser chrome
 ```
 
 Run that once for each browser you installed it in. Then delete `~/.local/bin/ssoxy`, or the
-`%LOCALAPPDATA%\Programs\ssoxy` folder and its `PATH` entry on Windows.
+`%LOCALAPPDATA%\Programs\ssoxy` folder and its `PATH` entry on Windows. For npm or Cargo, run
+`npm uninstall -g ssoxy` or `cargo uninstall ssoxy` instead of deleting it.
 
 ## With Cargo
 
@@ -269,8 +273,9 @@ cargo binstall ssoxy
 ```
 
 This needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which is not part of
-Cargo. It downloads the release's build, as the plain commands do. The Linux builds need glibc 2.28
-or later. To build it with Cargo instead, see [From source](#from-source).
+Cargo. It downloads the release's build for your system, as the plain commands do. If the release
+has none for it, cargo-binstall may compile the crate instead. The Linux builds need glibc 2.28 or
+later. To build it with Cargo yourself, see [From source](#from-source).
 
 ## With npm
 
@@ -288,6 +293,9 @@ Cargo and npm get each release by hand after it ships, so the newest release rea
 ```sh
 cargo install --locked ssoxy
 ```
+
+This needs Rust 1.100 or later. It builds with Cargo's default settings, not the release's: the
+release is size-optimized and, on Windows, links the C runtime statically.
 
 :::note[The quiet fetch's TLS]
 `ssoxy web` fetches pages with Chrome's TLS fingerprint through BoringSSL, which the build compiles

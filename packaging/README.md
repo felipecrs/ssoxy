@@ -89,8 +89,8 @@ The package is `FelipeSantos.Ssoxy` (publisher "Felipe Santos"), a portable pack
 zips: `InstallerType: zip`, `NestedInstallerType: portable`, `ssoxy.exe` with the alias `ssoxy`. Its
 first version is [microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636),
 from the branch `FelipeSantos.Ssoxy-0.12.2` of the maintainer's fork, which holds the manifests. The
-pull request has been moved to each release since it opened, and it was at 0.17.0 on 2026-12-21,
-still waiting for a moderator, so the install page doesn't list winget yet. On 2026-12-21,
+pull request has been moved to newer releases since it opened (0.12.2, 0.12.3, 0.12.7, then 0.17.0
+on 2026-12-21) and is still waiting for a moderator, so the install page doesn't list winget yet. On 2026-12-21,
 `winget install --manifest` of 0.17.0 (winget 1.30.320, Windows 11 x64) checked the hash, added the
 `ssoxy` alias, and `ssoxy --version` printed 0.17.0 and exited with code 0. `winget uninstall` removed
 the package and the alias. The arm64 zip was not installed.
@@ -173,11 +173,12 @@ CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 cargo publish --locked --allow-dirty -p 
 
 crates.io takes five new crates at once, then one every 10 minutes (see [its rate limits](https://crates.io/docs/rate-limits)).
 On 2026-12-21 the first five went up together and the other six, published one at a time, retrying
-after each 429's "try again after" time, took 50 minutes. Every crate needs the
+after each 429's "try again after" time, took an hour. Every crate needs the
 publisher's crates.io account to own it afterwards; to publish from the release workflow instead,
 add each crate's [trusted publisher](https://crates.io/docs/trusted-publishing) (repository
 `felipecrs/ssoxy`, workflow `ci.yaml`, an environment) once the crate exists, and a job that uses
-`rust-lang/crates-io-auth-action`. That job isn't written.
+`rust-lang/crates-io-auth-action`. That job isn't written. When it is, drop the "by hand" sentence
+from the install page's npm section.
 
 Checked on 2026-12-19: the command above, with the stamp applied to a copy of the tree (version
 0.16.1), built all eleven crates from their packages on Windows 11 (exit 0), and the crates'
@@ -191,9 +192,12 @@ with a stub crate at version 0.16.0 and the real `[package.metadata.binstall]` b
 after the publish, `cargo binstall ssoxy` against crates.io (WSL Ubuntu, cargo-binstall 1.26.1, a
 temporary root) downloaded the 0.17.0 Linux x86_64 build from the release, and `ssoxy --version`
 printed 0.17.0. `cargo install --locked ssoxy` built the registry's copies on Windows 11 and printed
-0.17.0 too, once the shell's environment was small enough: with a 6.5 KB environment MSBuild's NASM
-step failed ("Your environment block is 66562 bytes long", its limit is 65535). Not tested: Linux or
-macOS builds from the registry's copies, and the other binstall targets.
+0.17.0 too, once the shell's environment was trimmed to under 1 KB: from a shell with a 6.5 KB
+environment, MSBuild's NASM step failed ("Your environment block is 66562 bytes long", its limit
+is 65535, the rest being the variables Cargo sets for the build script). `cargo install` of 0.17.0
+needs Rust 1.100 or later (1.99.1 fails on `str::trim_prefix`), which the crates don't declare as
+`rust-version`. Not tested: Linux or macOS builds from the registry's copies, and the other binstall
+targets.
 
 ## npm
 
@@ -226,11 +230,14 @@ The first publish was the owner's (on 2026-12-21):
      npm publish --access public "./$p" || break
    done
    ```
-3. Check it: `npx -y ssoxy --version` in a clean folder, on each OS you can.
+3. Check it: `npx -y ssoxy --version` in a clean folder, on each OS you can. The six scoped packages
+   took about 5 minutes to appear after `npm publish` printed `+` (2026-12-21): wait before you check.
 4. For releases after that, a job can publish with npm's
    [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC, with provenance) once
    each of the seven packages has the repository `felipecrs/ssoxy` and the workflow `ci.yaml`
    configured. That job isn't written.
+5. npm also lists a `0.0.0-stage` version on each package, "Temporary package placeholder for staged
+   publishing", which it creates on a first publish. `latest` is the real version, so leave it.
 
 The install page has the commands.
 
