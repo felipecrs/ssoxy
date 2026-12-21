@@ -72,6 +72,10 @@ run = "cargo xtask e2e-wayland"
 description = "Write the tree of the felipecrs/agent-plugins repository (the agent plugin for Claude Code, Copilot and opencode) to target/agent-plugins, or to the folder named. --version X.Y.Z sets the version it names."
 run = "cargo xtask plugins"
 
+[tasks."traffic:snapshot"]
+description = "Append one JSON line of the repository's GitHub traffic (views, clones, referrers, paths) to the file SSOXY_TRAFFIC_LOG names, which must lie outside the repo. GitHub keeps only 14 days of it: run this at least once a week. Needs gh signed in with push access."
+run = "cargo xtask traffic"
+
 [tasks."e2e:sso"]
 description = "Run the SSO lab: MCP servers through ssoxy against apps behind a single sign-on, in Linux containers. Arguments name the scenarios; --argocd or --vault runs that app's lab instead of the Grafanas."
 run = "cargo xtask e2e-sso"

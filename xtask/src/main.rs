@@ -13,6 +13,9 @@
 //!
 //! `cargo xtask plugins [--version X.Y.Z] [OUT]` writes the tree of the `felipecrs/agent-plugins`
 //! repository (docs/adr/0046-agent-plugins.md): default output `target/agent-plugins`.
+//!
+//! `cargo xtask traffic` appends the repository's GitHub traffic to the file `SSOXY_TRAFFIC_LOG` names
+//! (`mise run traffic:snapshot`, see traffic.rs).
 
 use std::io::{self, BufRead, BufReader};
 use std::mem::DropGuard;
@@ -25,6 +28,7 @@ use xshell::{Cmd, Shell, cmd};
 #[path = "../../e2e/src/consts.rs"]
 mod consts;
 mod plugins;
+mod traffic;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -53,9 +57,13 @@ fn main() -> Result {
             plugins_command(&first.into_iter().chain(args).collect::<Vec<_>>())?;
             0
         }
+        (Some("traffic"), None) => {
+            traffic::snapshot(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())?;
+            0
+        }
         _ => {
             return Err(
-                "usage: cargo xtask plugins [--version X.Y.Z] [OUT] | cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios]"
+                "usage: cargo xtask traffic | cargo xtask plugins [--version X.Y.Z] [OUT] | cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios]"
                     .into(),
             );
         }

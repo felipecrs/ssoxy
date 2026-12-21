@@ -1,0 +1,4 @@
+contact_links:
+  - name: Question or idea
+    url: https://github.com/felipecrs/ssoxy/discussions
+    about: Ask how to use ssoxy, or talk about an idea before it is an issue.

@@ -1,0 +1,78 @@
+name: Recipe request
+description: A tool that needs an API token you can't get, because the app sits behind a single sign-on. Ask for a recipe that runs it through ssoxy.
+title: "Recipe: "
+labels: ["recipe"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A recipe is the `ssoxy run` or `ssoxy mcp` command line that makes a tool work with your browser's session, and a page of notes in the [tested tools](https://ssoxy.felipecrs.com/tools/) catalog. If you ran the tool through ssoxy already, the [I tested a tool](https://github.com/felipecrs/ssoxy/issues/new?template=tested-a-tool.yml) form is the better one.
+
+        Leave out cookies, tokens, passwords and private addresses. A host such as `grafana.example.com` is enough.
+  - type: input
+    id: tool
+    attributes:
+      label: The tool and its project link
+      placeholder: mcp-grafana, https://github.com/grafana/mcp-grafana
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - MCP server
+        - CLI
+        - Script or REST API call
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: The host or URL pattern behind the sign-in
+      description: The address the tool talks to, with your own names changed if they are private.
+      placeholder: https://grafana.example.com, or https://*.corp.example/api/
+    validations:
+      required: true
+  - type: dropdown
+    id: sso
+    attributes:
+      label: The single sign-on or identity-aware proxy in front of it
+      description: Pick the closest one. "Not sure" is fine; say what the sign-in page looks like below.
+      options:
+        - Okta
+        - Microsoft Entra ID (Azure AD)
+        - Google Workspace or Google IAP
+        - Keycloak
+        - Authentik or Authelia
+        - Cloudflare Access
+        - oauth2-proxy
+        - Another one
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why the tool can't use a token today
+      description: What the tool asks for, and why you can't give it one (the admin won't issue tokens, the app has none, tokens expire).
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      description: Your OS and browser, and the ssoxy version if it is installed (`ssoxy --version`).
+      placeholder: Windows 11, Chrome, ssoxy 0.16.0
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: What you tried, and the error if there was one.
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Nothing private
+      options:
+        - label: This request has no cookie, token, password or private address.
+          required: true

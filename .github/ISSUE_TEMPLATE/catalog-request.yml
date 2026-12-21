@@ -1,0 +1,69 @@
+name: Site request
+description: Ask for a site to be added to the catalog of `ssoxy web`, so an agent can search or read it with your own browser.
+title: "Site: "
+labels: ["catalog"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The catalog is the list of sites `ssoxy web` searches and reads through your own browser. A site is one small file in `crates/webtools/catalog/`, so a pull request with that file is even better: [Add a site](https://ssoxy.felipecrs.com/web/sites/) says how, and `ssoxy web catalog new` drafts one from a results page ([Draft an entry for a new site](https://ssoxy.felipecrs.com/web/new/)).
+
+        A site that is in the catalog and finds nothing is the [Broken site](https://github.com/felipecrs/ssoxy/issues/new?template=broken-site.yml) form.
+  - type: input
+    id: site
+    attributes:
+      label: Site
+      description: Its name and address.
+      placeholder: Example Shop, https://shop.example
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Store
+        - Search engine
+        - Travel or stays
+        - Cashback or promotions
+        - Another kind of site
+    validations:
+      required: true
+  - type: input
+    id: results
+    attributes:
+      label: The address of a results page
+      description: The page you reach after searching for something with results. Without `sid`, session or token parts in the address.
+      placeholder: https://shop.example/search?q=mouse
+    validations:
+      required: true
+  - type: dropdown
+    id: signin
+    attributes:
+      label: Does it need you signed in?
+      options:
+        - No, the results show without signing in
+        - Yes, only for some results or prices
+        - Yes, for everything
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What an agent should get from it
+      description: The fields you want back (title, price, link, rating, stock) and what you would ask the agent to do with them.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A captcha, a consent page or a bot check you meet, and what you ran if you tried `ssoxy web catalog new`. Leave out what comes from your own session.
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Nothing private
+      options:
+        - label: This request has no cookie, token, password or private address.
+          required: true
