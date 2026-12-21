@@ -1,7 +1,7 @@
 # Packaging
 
 Templates and notes for installing ssoxy from a package manager. The install page lists only the ways
-that work today, so each section below ends with what to add there once its channel is live.
+that work today. A section below that ends with what to add there is a channel that isn't live yet.
 [ADR 0088](../docs/adr/0088-install-channels.md) has the reasons for the install scripts, crates.io
 and npm.
 
@@ -157,7 +157,7 @@ cargo package --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```
 
-The first publish is the owner's, with a crates.io token (crates.io, Account Settings, API Tokens;
+The first publish was the owner's, with a crates.io token (crates.io, Account Settings, API Tokens;
 the scopes `publish-new` and `publish-update`). Publish from the release's tag, stamped as above, so
 that the crate's version has a release whose archives `cargo binstall` downloads: `cargo binstall`
 reads the version of the newest crate and fetches `releases/download/v<version>/`. Cargo orders the
@@ -207,7 +207,7 @@ node packaging/npm/build.mjs --version "$version" --assets assets --out out
 Build on Linux or macOS: a build on Windows leaves the executable bit off, which the launcher puts
 back, but the packages should be as CI would make them.
 
-The first publish is the owner's:
+The first publish was the owner's (on 2026-12-21):
 
 1. An npm account, and the organization `ssoxy` (npmjs.com, Add Organization, free for public
    packages): the platform packages are in its scope. If the name is taken, change the scope in
