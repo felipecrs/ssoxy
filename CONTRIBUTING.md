@@ -226,8 +226,9 @@ does not exist yet when the tag is pushed; re-run the `tested` job. The workflow
 builds every target, signs a [packslip](https://packslip.dev) for mise, attaches build-provenance
 attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store and Edge Add-ons when
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how
-publishing works. It also updates the Homebrew tap, [felipecrs/tap](https://github.com/felipecrs/tap)
-([packaging/README.md](packaging/README.md)).
+publishing works. It also updates the Homebrew tap, [felipecrs/tap](https://github.com/felipecrs/tap),
+and publishes the crates to crates.io, the packages to npm and the entry in the MCP Registry, each from
+its own job with no token ([packaging/README.md](packaging/README.md) has the one-time setup).
 
 The one thing to wait for before tagging is the extension. A release that would send it to the stores
 waits for the other extension changes that are ready (below).

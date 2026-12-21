@@ -81,18 +81,39 @@ workspace's crates name each other through the root manifest's `[workspace.depen
 `version = "=<the release>"` pin each, which the release job stamps as it stamps the workspace
 version (a test fails on a path left in a crate's `[dependencies]`), and the files outside `ssoxy-webtools` and `ssoxy-tui` are
 copied into a `vendored/` folder in each, which `build.rs` takes in place of the originals when
-the repository's root isn't there, and a test keeps equal to them. The release publishes nothing
-to crates.io; the owner does, in the order `packaging/README.md` gives.
+the repository's root isn't there, and a test keeps equal to them. The `crates-io` job of the release
+workflow publishes them (see *Publishing from the release*).
 
 **npm.** `packaging/npm/` builds, from the release's archives, one `ssoxy` package with a launcher
 script and `mcpName: io.github.felipecrs/ssoxy`, and six `@ssoxy/<os>-<cpu>` packages that each
 carry one build and `optionalDependencies`-pin to the release's version, as Biome does. The Linux
 packages say `"libc": ["glibc"]`, so a musl system gets no package and the launcher says where else
 to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, which starts
-`ssoxy web mcp` through `npx`. Nothing is published from a pull request or by a job yet.
+`ssoxy web mcp` through `npx`. The `npm` and `mcp-registry` jobs publish them (next).
+
+**Publishing from the release.** Three jobs follow the release job: `crates-io`, `npm` and
+`mcp-registry`. None holds a token. Each proves the workflow's identity with OIDC: crates.io's and
+npm's trusted publishing, and the registry's `github-oidc` login, which proves the namespace
+`io.github.felipecrs/`. The crates.io token the job gets lasts 30 minutes, so the job builds and
+checks every crate with `cargo package` first and fetches the token after. The npm job builds its
+packages from the release's archives, after the checksums and the attestations, and npm adds a
+provenance. The `crates-io` job runs the same stamp as the build job, now one script
+(`.github/stamp-version.sh`), so the published crates carry the extension's version that the binaries
+do. A job runs only while its repository variable (`PUBLISH_CRATES`, `PUBLISH_NPM`,
+`PUBLISH_MCP_REGISTRY`) is `true`, in an environment that admits only release tags, and skips what
+is already published, so a run again after a failure finishes the rest. `packaging/README.md` has the
+one-time setup. Each npm trusted publisher is created with `--allow-publish`, so the job publishes
+at once.
 
 **Not chosen.**
 
+- *A long-lived token in a secret*, for crates.io and npm. A leaked token publishes anything until
+  someone revokes it, and the owner has to rotate it; a trusted publisher's token lasts minutes and
+  works only from this workflow, in that environment.
+- *npm's `--allow-stage-publish` alone*, where the job stages each package and the owner approves it
+  with 2FA. Safer if the workflow were hijacked, but every release then waits for the owner, and `ssoxy`
+  can't be installed until all seven packages are approved. It can replace `--allow-publish` per
+  package later, with no change to the job beyond `npm stage publish`.
 - *Only the `cargo` registry entry.* It makes every MCP client compile ssoxy, for the 6 to 16
   minutes above, and needs a toolchain it may not have. The crates.io package stays for
   `cargo binstall` and for people who build from source, and carries the `mcp-name:` marker so that
@@ -128,8 +149,15 @@ to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, wh
 - The install scripts are run by CI on Linux, macOS and Windows, against v0.16.0 and with the job's
   `gh` token, so the unpack, checksum and provenance paths are exercised there. That step needs
   v0.16.0's assets to stay on the releases page, and a `gh` that has `--source-ref`.
-- The release does not publish to crates.io, npm or the registry, so each release leaves them
-  behind until the owner publishes by hand. A job with trusted publishing would close that.
+- A new crate or npm package can't start with a trusted publisher: each registry needs the package
+  to exist, so its first version is published by hand with a token, and then its trusted publisher is
+  added (`packaging/README.md`). crates.io also takes only five new crates at once, then one every 10
+  minutes, which is why the first release took an hour for the last six.
+- The three jobs can't be run as a dry run: a publish is the only test. The first tag after the setup
+  is their first run, and each is written to fail early and to be run again.
+- 0.17.0, the release published by hand, stamped the crates' versions but not the extension's, so its
+  crates embed extension version 0.0.1, below `MIN_EXTENSION`. It affects `cargo install` builds that
+  load the extension unpacked. A crates.io version can't be replaced, so the next release fixes it.
 - `cargo install ssoxy` builds with Cargo's default settings, not the release's: neither the
   workspace's `[profile.release]` (size-optimized, `panic = "abort"`) nor `.cargo/config.toml`
   (the static C runtime and an 8 MB stack on Windows) reaches a crate built from crates.io. The
