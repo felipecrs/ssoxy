@@ -133,8 +133,9 @@ to install ssoxy. `packaging/mcp-registry/server.json` is the registry entry, wh
 - `cargo install ssoxy` builds with Cargo's default settings, not the release's: neither the
   workspace's `[profile.release]` (size-optimized, `panic = "abort"`) nor `.cargo/config.toml`
   (the static C runtime and an 8 MB stack on Windows) reaches a crate built from crates.io. The
-  crate's README says to use `cargo binstall` for the release's binary. Not tested: whether the
-  default build starts on Windows.
+  crate's README says to use `cargo binstall` for the release's binary. The registry's build of 0.17.0
+  started on Windows 11 and printed its version (2026-12-21); it needs Rust 1.100 or later, which
+  the crates don't declare as `rust-version`. It is untested on Linux and macOS.
 - No macOS machine was at hand: the macOS branches of `install.sh` were shellchecked and read, and
   CI's macOS runner (Apple silicon) runs the script. The Rosetta detection, for an x86_64 shell on
   that hardware, is only read.

@@ -1,7 +1,7 @@
 # Packaging
 
 Templates and notes for installing ssoxy from a package manager. The install page lists only the ways
-that work today, so each section below ends with what to add there once its channel is live.
+that work today. A section below that ends with what to add there is a channel that isn't live yet.
 [ADR 0088](../docs/adr/0088-install-channels.md) has the reasons for the install scripts, crates.io
 and npm.
 
@@ -87,10 +87,13 @@ Setup, already done for `felipecrs/agent-plugins`:
 This repository keeps no winget manifest ([ADR 0072](../docs/adr/0072-no-winget-manifests-in-the-repository.md)).
 The package is `FelipeSantos.Ssoxy` (publisher "Felipe Santos"), a portable package from the Windows
 zips: `InstallerType: zip`, `NestedInstallerType: portable`, `ssoxy.exe` with the alias `ssoxy`. Its
-first version, 0.12.3, is [microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636),
-from the branch `FelipeSantos.Ssoxy-0.12.2` of the maintainer's fork, which holds the manifests. It
-was still open on 2026-12-16, so the install page doesn't list winget yet. On 2026-12-14,
-`winget install --manifest` of 0.12.3 installed it, and `winget uninstall` removed it again.
+first version is [microsoft/winget-pkgs#505636](https://github.com/microsoft/winget-pkgs/pull/505636),
+from the branch `FelipeSantos.Ssoxy-0.12.2` of the maintainer's fork, which holds the manifests. The
+pull request has been moved to newer releases since it opened (0.12.2, 0.12.3, 0.12.7, then 0.17.0
+on 2026-12-21) and is still waiting for a moderator, so the install page doesn't list winget yet. On 2026-12-21,
+`winget install --manifest` of 0.17.0 (winget 1.30.320, Windows 11 x64) checked the hash, added the
+`ssoxy` alias, and `ssoxy --version` printed 0.17.0 and exited with code 0. `winget uninstall` removed
+the package and the alias. The arm64 zip was not installed.
 
 winget-pkgs' validation runs `ssoxy.exe` with no argument after the install, and ssoxy prints its usage
 and exits with code 2, so the first pull request got `Validation-Executable-Error`. The
@@ -114,8 +117,8 @@ A moderator removed the same label by hand from both kjanat.actionlint pull requ
 for a manual validation with `ssoxy.exe --version`.
 
 The zip also holds `Inter-LICENSE.txt`, the notice of the overlay's font (SIL Open Font License). The
-Homebrew formula installs it into the keg; whether winget keeps it next to `ssoxy.exe` was not
-checked.
+Homebrew formula installs it into the keg, and winget keeps it next to `ssoxy.exe` (checked on
+2026-12-21 with 0.17.0).
 
 Once the first version is in, send each new version with a tool made for it, which takes the
 previous manifest from winget-pkgs and fills in the new URLs and hashes:
@@ -154,7 +157,7 @@ cargo package --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```
 
-The first publish is the owner's, with a crates.io token (crates.io, Account Settings, API Tokens;
+The first publish was the owner's, with a crates.io token (crates.io, Account Settings, API Tokens;
 the scopes `publish-new` and `publish-update`). Publish from the release's tag, stamped as above, so
 that the crate's version has a release whose archives `cargo binstall` downloads: `cargo binstall`
 reads the version of the newest crate and fetches `releases/download/v<version>/`. Cargo orders the
@@ -168,34 +171,33 @@ CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 cargo publish --locked --allow-dirty -p 
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```
 
-crates.io limits how fast it takes new crates (see [its rate limits](https://crates.io/docs/rate-limits)),
-and eleven new ones may need several tries or a request to <help@crates.io>. Every crate needs the
+crates.io takes five new crates at once, then one every 10 minutes (see [its rate limits](https://crates.io/docs/rate-limits)).
+On 2026-12-21 the first five went up together and the other six, published one at a time, retrying
+after each 429's "try again after" time, took an hour. Every crate needs the
 publisher's crates.io account to own it afterwards; to publish from the release workflow instead,
 add each crate's [trusted publisher](https://crates.io/docs/trusted-publishing) (repository
 `felipecrs/ssoxy`, workflow `ci.yaml`, an environment) once the crate exists, and a job that uses
-`rust-lang/crates-io-auth-action`. That job isn't written.
+`rust-lang/crates-io-auth-action`. That job isn't written. When it is, drop the "by hand" sentence
+from the install page's npm section.
 
 Checked on 2026-12-19: the command above, with the stamp applied to a copy of the tree (version
 0.16.1), built all eleven crates from their packages on Windows 11 (exit 0), and the crates'
 packages are 9 KiB to 3.7 MiB. Not checked: a build from the registry's copies on Linux or macOS.
 
-Then add this to the install page, before "From source" (and drop `--git` there):
-
-````md
-## With Cargo
-
-```sh
-cargo binstall ssoxy
-```
-
-This downloads the release's build, as the plain commands do. `cargo install --locked ssoxy`
-builds it from source instead.
-````
+The install page has the commands.
 
 Tested: `cargo binstall --manifest-path` (dry run) against the four targets whose archives
 cargo-binstall 1.26.1 can fetch from a Linux host, and a real install of the Linux x86_64 one,
-with a stub crate at version 0.16.0 and the real `[package.metadata.binstall]` block. Not tested:
-a run against crates.io, which has no ssoxy yet.
+with a stub crate at version 0.16.0 and the real `[package.metadata.binstall]` block. On 2026-12-21,
+after the publish, `cargo binstall ssoxy` against crates.io (WSL Ubuntu, cargo-binstall 1.26.1, a
+temporary root) downloaded the 0.17.0 Linux x86_64 build from the release, and `ssoxy --version`
+printed 0.17.0. `cargo install --locked ssoxy` built the registry's copies on Windows 11 and printed
+0.17.0 too, once the shell's environment was trimmed to under 1 KB: from a shell with a 6.5 KB
+environment, MSBuild's NASM step failed ("Your environment block is 66562 bytes long", its limit
+is 65535, the rest being the variables Cargo sets for the build script). `cargo install` of 0.17.0
+needs Rust 1.100 or later (1.99.1 fails on `str::trim_prefix`), which the crates don't declare as
+`rust-version`. Not tested: Linux or macOS builds from the registry's copies, and the other binstall
+targets.
 
 ## npm
 
@@ -215,7 +217,7 @@ node packaging/npm/build.mjs --version "$version" --assets assets --out out
 Build on Linux or macOS: a build on Windows leaves the executable bit off, which the launcher puts
 back, but the packages should be as CI would make them.
 
-The first publish is the owner's:
+The first publish was the owner's (on 2026-12-21):
 
 1. An npm account, and the organization `ssoxy` (npmjs.com, Add Organization, free for public
    packages): the platform packages are in its scope. If the name is taken, change the scope in
@@ -228,30 +230,23 @@ The first publish is the owner's:
      npm publish --access public "./$p" || break
    done
    ```
-3. Check it: `npx -y ssoxy --version` in a clean folder, on each OS you can.
+3. Check it: `npx -y ssoxy --version` in a clean folder, on each OS you can. The six scoped packages
+   took about 5 minutes to appear after `npm publish` printed `+` (2026-12-21): wait before you check.
 4. For releases after that, a job can publish with npm's
    [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC, with provenance) once
    each of the seven packages has the repository `felipecrs/ssoxy` and the workflow `ci.yaml`
    configured. That job isn't written.
+5. npm also lists a `0.0.0-stage` version on each package, "Temporary package placeholder for staged
+   publishing", which it creates on a first publish. `latest` is the real version, so leave it.
 
-Then add this to the install page:
-
-````md
-## With npm
-
-```sh
-npm install -g ssoxy
-```
-
-npm installs the build for your system (`@ssoxy/<os>-<cpu>`) beside it, so don't pass
-`--omit=optional`. Linux needs glibc.
-````
+The install page has the commands.
 
 Tested on Linux (WSL, Node 26.15.1) and Windows 11 with the real v0.16.0 archives: the build, the
 packs (`bin/ssoxy` keeps mode 755 when built on Linux), `npm install` of the packed `ssoxy` and the
 platform tarball into an empty project, `npx --no-install ssoxy --version`, and the exit code of a
-usage error (2). Not tested: macOS and arm64 builds (the build step unpacked every archive, but
-nothing ran them), and a publish to the registry.
+usage error (2). Published on 2026-12-21 (0.17.0), and `npx -y ssoxy --version` printed the version
+on Windows and in WSL. Not tested: macOS and arm64 builds (the build step unpacked every archive, but
+nothing ran them).
 
 ## MCP Registry
 
