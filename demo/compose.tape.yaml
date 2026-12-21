@@ -1,0 +1,35 @@
+# The terminal half of the demo, recorded headless: a container that is a user's machine (a signed-in
+# Chromium, ssoxy, mcp-grafana) with vhs on top. Never on a desktop. See tape/demo.tape.
+#
+#   SSOXY_BIN=/path/to/linux/ssoxy docker compose -f demo/compose.yaml -f demo/compose.tape.yaml run --build --rm tape
+#
+# It writes demo.mp4 to demo/out. `run --build --rm tape check` signs in, makes one call through ssoxy and says
+# how long that took. Start from a lab that is down: Grafana's rotation interval above takes effect
+# when the lab starts with this file. The lab stays up afterwards: take it down with
+# `docker compose -f demo/compose.yaml down`, which needs no SSOXY_BIN.
+services:
+  # Grafana rotates its session token every 10 minutes. The recording sets its minimum, 2, so that
+  # ssoxy renews the session within the video.
+  grafana:
+    environment:
+      GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES: "2"
+
+  tape:
+    build: ./tape
+    profiles: [tape]
+    environment:
+      SSOXY_NOTIFY: never
+      SSOXY_ASK: never
+      # Nothing may open a window or a browser tab, here or anywhere else.
+      SSOXY_NO_OPEN: "1"
+      # mcp-grafana's own usage statistics, off in a recording.
+      DO_NOT_TRACK: "1"
+    volumes:
+      - ${SSOXY_BIN:?set SSOXY_BIN to a Linux ssoxy}:/usr/local/bin/ssoxy:ro
+      - ./out:/out
+    shm_size: 256m
+    mem_limit: 1200m
+    cpus: 1
+    depends_on:
+      grafana:
+        condition: service_healthy

@@ -1,0 +1,147 @@
+# The ssoxy demo: Grafana behind single sign-on, on your own machine, with no company behind it.
+# Walkthrough: https://ssoxy.felipecrs.com/getting-started/try-it/
+#
+#   docker compose -f demo/compose.yaml up -d --wait     # Grafana on http://localhost:3000
+#   docker compose -f demo/compose.yaml down
+#
+# This is the whole lab in one file, so Compose can also read it straight from the repository:
+#   docker compose -f https://github.com/felipecrs/ssoxy.git#master:demo/compose.yaml up -d --wait
+#
+# Grafana signs users in through Dex, an identity provider with one static user. The browser reaches
+# both over plain HTTP on 127.0.0.1, so signing in needs no certificate and no hosts file, and the
+# session is an ordinary Grafana cookie that ssoxy can read from your browser. e2e/sso is the
+# fuller lab that CI runs, with TLS, an identity-aware proxy and Argo CD and Vault; this one keeps
+# only what a first try needs. ADR 0087 says why.
+#
+# Both ports are published on 127.0.0.1 only, so nothing else on your network can reach the lab.
+# Every service has a memory and CPU cap: the lab stays under 450 MB and 1.2 cores.
+name: ssoxy-demo
+
+services:
+  dex:
+    image: docker.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    command: [dex, serve, /etc/dex/config.yaml]
+    configs:
+      - source: dex
+        target: /etc/dex/config.yaml
+    ports:
+      - 127.0.0.1:5556:5556
+    mem_limit: 96m
+    cpus: 0.2
+
+  grafana:
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    environment:
+      GF_SERVER_ROOT_URL: http://localhost:3000/
+      # The only way in is Dex. Hiding the login form is not enough: basic auth and the initial admin
+      # account (admin:admin) would still answer on the published port.
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: Dex
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: grafana
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: demo-grafana-secret
+      GF_AUTH_GENERIC_OAUTH_SCOPES: openid email profile
+      # The browser follows the first URL, so it names Dex as the browser reaches it; Grafana itself
+      # calls the other two inside the Compose network.
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: http://127.0.0.1:5556/dex/auth
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: http://dex:5556/dex/token
+      GF_AUTH_GENERIC_OAUTH_API_URL: http://dex:5556/dex/userinfo
+      GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN: "true"
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "'Viewer'"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # No plugin downloads from grafana.com at startup: the bundled ones are all the lab uses.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    configs:
+      - source: grafana-dashboards
+        target: /etc/grafana/provisioning/dashboards/demo.yaml
+      - source: grafana-dashboard-orders
+        target: /etc/grafana/provisioning/dashboards/orders.json
+      - source: grafana-datasources
+        target: /etc/grafana/provisioning/datasources/demo.yaml
+    ports:
+      - 127.0.0.1:3000:3000
+    depends_on: [dex]
+    healthcheck:
+      test: [CMD, wget, --quiet, --spider, http://127.0.0.1:3000/api/health]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    mem_limit: 320m
+    cpus: 1
+
+configs:
+  # One static user: lab@lab.test, with the password "password". The hash is bcrypt of it, from
+  # Dex's own examples/config-dev.yaml. Compose reads "$", so each one is doubled.
+  dex:
+    content: |
+      issuer: http://127.0.0.1:5556/dex
+      storage:
+        type: memory
+      web:
+        http: 0.0.0.0:5556
+      oauth2:
+        skipApprovalScreen: true
+      enablePasswordDB: true
+      staticPasswords:
+        - email: lab@lab.test
+          hash: "$$2a$$10$$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+          username: lab
+          userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
+      staticClients:
+        - id: grafana
+          name: Grafana
+          secret: demo-grafana-secret
+          redirectURIs:
+            - http://localhost:3000/login/generic_oauth
+
+  grafana-datasources:
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: TestData
+          uid: testdata
+          type: grafana-testdata-datasource
+          isDefault: true
+
+  grafana-dashboards:
+    content: |
+      apiVersion: 1
+      providers:
+        - name: demo
+          type: file
+          options:
+            path: /etc/grafana/provisioning/dashboards
+
+  grafana-dashboard-orders:
+    content: |
+      {
+        "uid": "orders",
+        "title": "Orders",
+        "tags": ["ssoxy-demo"],
+        "schemaVersion": 41,
+        "time": { "from": "now-6h", "to": "now" },
+        "panels": [
+          {
+            "id": 1,
+            "type": "timeseries",
+            "title": "Orders per minute",
+            "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+            "datasource": { "type": "grafana-testdata-datasource", "uid": "testdata" },
+            "targets": [{ "refId": "A", "scenarioId": "random_walk", "alias": "orders", "datasource": { "type": "grafana-testdata-datasource", "uid": "testdata" } }]
+          },
+          {
+            "id": 2,
+            "type": "timeseries",
+            "title": "Checkout latency",
+            "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+            "datasource": { "type": "grafana-testdata-datasource", "uid": "testdata" },
+            "targets": [{ "refId": "A", "scenarioId": "random_walk", "alias": "p95 ms", "datasource": { "type": "grafana-testdata-datasource", "uid": "testdata" } }]
+          }
+        ]
+      }

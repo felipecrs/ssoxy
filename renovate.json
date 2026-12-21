@@ -3,7 +3,7 @@
   "extends": ["config:recommended", "security:minimumReleaseAgeNpm", "security:minimumReleaseAgeCrate"],
   "description": [
     "npm packages and crates wait three days after a release (the security:minimumReleaseAge presets), and site/pnpm-workspace.yaml and .cargo/config.toml hold the same three days for pnpm and cargo themselves. pnpm refuses lockfile entries younger than its age, so an earlier PR only fails the docs build and spends CI. Renovate works on Monday mornings (UTC) and, outside that window, leaves existing PRs alone, so a master that keeps moving does not rebase them and rerun their CI all week. Vulnerability fixes ignore both. Apart from psl (its rule below), the one exception is the e2e VM's image, which has its own rule: any day, alone, and merged by itself once the checks pass.",
-    "GitHub Actions, the mise tools and the Docker Hub images wait the same three days, in the packageRules below. There is no global minimumReleaseAge on purpose: Renovate holds an update with no release date for ever (minimumReleaseAgeBehaviour defaults to timestamp-required), and a global rule would hold Quay images and git refs, and stall the lock file maintenance PR that automerges. So each rule names the datasources that give a date, and what has none is listed here. Quay gives no date (its own rule below). git-tags and git-refs give none either: nothing here uses them, since deny.toml refuses git crates and mise.toml names no git tool, so a git dependency added later updates without a wait until someone writes its rule. No built-in manager reads a Rust constant, an npx command or a workflow outside .github/workflows, so the customManagers below read the dockur image in e2e/src/consts.rs and the npx package in packaging/agent-plugins/validate.yml, and the github-actions manager is pointed at that workflow too. The Windows VM's Chrome has no pin to update: nothing publishes the hash of its MSI, and the URL has no versioned form (docs/e2e-tests.md). mise's own minimum_release_age (24 hours) does not hold back the exact versions mise.toml pins, and Renovate does not read it."
+    "GitHub Actions, the mise tools and the Docker Hub images wait the same three days, in the packageRules below. There is no global minimumReleaseAge on purpose: Renovate holds an update with no release date for ever (minimumReleaseAgeBehaviour defaults to timestamp-required), and a global rule would hold Quay images, the GHCR image of the demo's vhs and git refs, and stall the lock file maintenance PR that automerges. So each rule names the datasources that give a date, and what has none is listed here. Quay gives no date (its own rule below). git-tags and git-refs give none either: nothing here uses them, since deny.toml refuses git crates and mise.toml names no git tool, so a git dependency added later updates without a wait until someone writes its rule. No built-in manager reads a Rust constant, an npx command or a workflow outside .github/workflows, so the customManagers below read the dockur image in e2e/src/consts.rs and the npx package in packaging/agent-plugins/validate.yml, and the github-actions manager is pointed at that workflow too. The Windows VM's Chrome has no pin to update: nothing publishes the hash of its MSI, and the URL has no versioned form (docs/e2e-tests.md). mise's own minimum_release_age (24 hours) does not hold back the exact versions mise.toml pins, and Renovate does not read it."
   ],
   "schedule": ["before 6am on monday"],
   "updateNotScheduled": false,
@@ -92,6 +92,12 @@
       "description": "Quay images (Argo CD, oauth2-proxy) can't wait: Renovate reads only the tag names from Quay (QuayTagsResponse in its docker datasource has no date), so the rule above would hold them for ever. They update the day they are released",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["quay.io/**"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "The demo's vhs image (demo/tape/Dockerfile) comes from GHCR, from which Renovate's docker datasource documents release dates for Docker Hub only, so the rule above would hold it for ever. It updates the day it is released",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/charmbracelet/vhs"],
       "minimumReleaseAge": null
     },
     {
