@@ -654,37 +654,7 @@ jobs:
       - name: Stamp the version from the tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
-          grep -q "^version = \"${version}\"\$" Cargo.toml
-          grep -q "^version = \"${version}\"\$" Cargo.lock
-          # The crates' requirements on each other, which crates.io needs (ADR 0088).
-          perl -pi -e "s/version = \"=0\.0\.0-development\"/version = \"=${version}\"/" Cargo.toml
-          grep -q "^ssoxy-core = .*version = \"=${version}\"" Cargo.toml
-          # Fail if any crate kept the development version, so a missed rewrite can't ship silently.
-          # (`! grep` would not stop the step: `bash -e` ignores a negated command.)
-          if grep -n "0\.0\.0-development" Cargo.toml Cargo.lock crates/*/Cargo.toml; then exit 1; fi
-          # The extension built into the binary gets the version the extension job gives the stores'.
-          extension=$(bash .github/extension-version.sh)
-          manifest=crates/extension/extension/manifest.json
-          perl -pi -e "s/^  \"version\": \"0\.0\.1\",\$/  \"version\": \"${extension}\",/" "$manifest"
-          grep -q "^  \"version\": \"${extension}\",\$" "$manifest"
-          # The extension that ssoxy asks for (MIN_EXTENSION, ADR 0079) can't be newer than the one this
-          # release ships: the extension keeps the version of the release that changed it, so ssoxy would
-          # ask for a version that no release carries. Compared as numbers, a part at a time.
-          min=$(sed -n 's/^pub const MIN_EXTENSION: &str = "\([0-9.]*\)";.*/\1/p' crates/extension/src/protocol.rs)
-          if [ -z "$min" ]; then
-            echo "::error title=MIN_EXTENSION::crates/extension/src/protocol.rs has no MIN_EXTENSION version to check"
-            exit 1
-          fi
-          if ! awk -v a="$min" -v b="$extension" 'BEGIN {
-            n = split(a, x, "."); m = split(b, y, ".")
-            for (i = 1; i <= (n > m ? n : m); i++) if (x[i] + 0 != y[i] + 0) exit ((x[i] + 0 > y[i] + 0) ? 1 : 0)
-          }'; then
-            echo "::error title=MIN_EXTENSION::MIN_EXTENSION is $min, newer than the $extension this release gives the extension. Tag $min or later, or lower the constant (CONTRIBUTING.md, Releases)."
-            exit 1
-          fi
+        run: bash .github/stamp-version.sh "${GITHUB_REF_NAME#v}"
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
       # BoringSSL (the quiet fetch's TLS) builds its ARM64 assembly with clang, not with the Visual
@@ -898,7 +868,7 @@ jobs:
   # `github.com/<owner>/<repo>`, the action's default.
   #
   # Only this job holds the workflow's signing identity (`id-token: write`) until the release is up
-  # (the chrome-web-store job, after it, holds one only to get a Google token). This job also
+  # (the jobs after it hold one only to get a token from a store or a registry). This job also
   # attests each archive with a build-provenance attestation (Sigstore keyless; verify a download
   # with `gh attestation verify <asset> -R <owner>/<repo>`), and it cannot change the release
   # (`contents: read`); the release job uploads the bundles. Every action here is pinned to a commit,
@@ -1188,3 +1158,216 @@ jobs:
           fi
           git commit -m "ssoxy $version"
           git push origin HEAD:master
+
+  # Build and check the release's eleven crates the way crates.io will get them (docs/adr/0088-install-channels.md),
+  # in a job with no credentials: `cargo package` compiles every crate and every dependency's build
+  # script, which must not run where the workflow's identity can be traded for a crates.io token
+  # (the `crates-io` job, next). Runs for a tag once PUBLISH_CRATES is `true`, and on a manual run, with
+  # a throwaway version, to check the crates on Linux before a tag.
+  crates-package:
+    if: >-
+      !failure() && !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_CRATES == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Each crate after the ones it depends on.
+      CRATES: >-
+        ssoxy-endpoint ssoxy-overlay ssoxy-core ssoxy-cdp ssoxy-extension ssoxy-cookies ssoxy-ui
+        ssoxy-capture ssoxy-webtools ssoxy-tui ssoxy
+    permissions:
+      contents: read # no `id-token`
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags, for the extension's version
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust # only the toolchain
+          cache: false # never use caching in release builds
+      # The same stamp as the build job's, so the crates carry what the binaries do.
+      - name: Stamp the version
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            bash .github/stamp-version.sh "${GITHUB_REF_NAME#v}"
+          else
+            bash .github/stamp-version.sh 0.0.1-dispatch --no-extension
+          fi
+      - name: Package and check the crates
+        shell: bash
+        run: |
+          args=()
+          for crate in $CRATES; do args+=(-p "$crate"); done
+          cargo package --locked --allow-dirty "${args[@]}"
+
+  # Publish the release's eleven crates to crates.io, with no token in the repository: the job trades
+  # this workflow's OIDC token for a crates.io token that lasts 30 minutes
+  # (https://crates.io/docs/trusted-publishing). The crates were built and checked by `crates-package`,
+  # so this job compiles nothing. Runs after the release job, since `cargo binstall` downloads that
+  # release's archives, and once the repository variable PUBLISH_CRATES is `true`, which waits until
+  # each crate trusts this repository, this workflow (`ci.yaml`) and the environment `crates-io`
+  # (packaging/README.md). Only this job reads that environment, which admits only release tags. A run
+  # again after a failure skips the crates already published.
+  crates-io:
+    if: >-
+      !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      vars.PUBLISH_CRATES == 'true' && needs.crates-package.result == 'success'
+    needs: [release, crates-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    concurrency: crates-io
+    env:
+      # Each crate after the ones it depends on.
+      CRATES: >-
+        ssoxy-endpoint ssoxy-overlay ssoxy-core ssoxy-cdp ssoxy-extension ssoxy-cookies ssoxy-ui
+        ssoxy-capture ssoxy-webtools ssoxy-tui ssoxy
+      # .cargo/config.toml skips a version published less than three days ago; the crates of one release
+      # need each other the minute they are up.
+      CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE: "0"
+    permissions:
+      contents: read # cannot change the release
+      id-token: write # trade this workflow's identity for a crates.io token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags, for the extension's version
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust # only the toolchain: this job can get a token
+          cache: false # never use caching in release builds
+      - name: Stamp the version from the tag
+        shell: bash
+        run: bash .github/stamp-version.sh "${GITHUB_REF_NAME#v}"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish the crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for crate in $CRATES; do
+            if curl -fsS -o /dev/null -A "$GITHUB_REPOSITORY release job" "https://crates.io/api/v1/crates/$crate/$version"; then
+              echo "$crate $version is already on crates.io."
+              continue
+            fi
+            # `crates-package` built it. Cargo waits up to a minute for the crate to show in the index.
+            cargo publish --locked --allow-dirty --no-verify -p "$crate"
+          done
+
+  # Publish the release's npm packages: the launcher `ssoxy` and the six `@ssoxy/<os>-<cpu>` ones that
+  # hold the binaries, built from the release's own archives after checking their attestations, so
+  # what npm serves is what the release does. With npm's trusted publishing, which signs a provenance
+  # for each package (https://docs.npmjs.com/trusted-publishers), and no token. Runs once the repository
+  # variable PUBLISH_NPM is `true`, which waits until each of the seven packages trusts this
+  # repository, this workflow (`ci.yaml`) and the environment `npm`, allowed to `npm publish`
+  # (packaging/README.md). A run again after a failure skips the packages already published.
+  npm:
+    if: >-
+      !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      vars.PUBLISH_NPM == 'true'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm
+    concurrency: npm
+    permissions:
+      contents: read # cannot change the release
+      id-token: write # trusted publishing, and the provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false # never use caching in release builds
+      - name: Build the packages from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir assets
+          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -D assets --pattern 'ssoxy-*' --pattern SHA256SUMS
+          rm assets/ssoxy-web-store.zip
+          (cd assets && sha256sum -c --ignore-missing SHA256SUMS)
+          for archive in assets/ssoxy-*; do
+            gh attestation verify "$archive" -R "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yaml" --source-ref "$GITHUB_REF"
+          done
+          node packaging/npm/build.mjs --version "${GITHUB_REF_NAME#v}" --assets assets --out out
+      - name: Publish the packages
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # The platform packages first: `ssoxy` depends on them.
+          for dir in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64 ssoxy; do
+            name=$(node -p "require('./out/$dir/package.json').name")
+            if npm view "$name@$version" version > /dev/null 2>&1; then
+              echo "$name@$version is already on npm."
+              continue
+            fi
+            # `npm view` can lag behind a publish by minutes, so a rerun may meet one that is up.
+            if ! out=$(npm publish --access public "./out/$dir" 2>&1); then
+              echo "$out"
+              if grep -q "previously published" <<< "$out"; then continue; fi
+              exit 1
+            fi
+            echo "$out"
+          done
+
+  # List the release in the MCP Registry (packaging/mcp-registry/server.json), authenticated by this
+  # workflow's identity, which proves the namespace `io.github.<owner>/` without a token
+  # (https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/github-actions.mdx).
+  # `mcp-publisher` is a pinned release, checked against its Sigstore bundle before it runs. After the
+  # npm job, since the registry checks that the package it lists exists (publish waits for it to show).
+  # Runs once the repository variable PUBLISH_MCP_REGISTRY is `true`.
+  mcp-registry:
+    if: >-
+      !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      vars.PUBLISH_MCP_REGISTRY == 'true' && needs.npm.result == 'success'
+    needs: [npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: mcp-registry
+    concurrency: mcp-registry
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
+    permissions:
+      contents: read # cannot change the release
+      id-token: write # proves the namespace to the registry
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Download and verify mcp-publisher
+        shell: bash
+        run: |
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl --fail --location --silent --show-error --output "$archive" "$base/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+      - name: Write server.json for the release
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          jq --arg v "$version" '.version = $v | .packages[].version = $v' packaging/mcp-registry/server.json > server.json
+          jq -e --arg v "$version" '.version == $v and all(.packages[]; .version == $v)' server.json
+      - name: Sign in to the registry and publish
+        shell: bash
+        run: |
+          ./mcp-publisher login github-oidc
+          # The npm packages can take minutes to show up at the registry.
+          # A run again after the version went up is not an error.
+          ./mcp-publisher publish --skip-existing --retry-timeout 15m

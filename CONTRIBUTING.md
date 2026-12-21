@@ -226,8 +226,9 @@ does not exist yet when the tag is pushed; re-run the `tested` job. The workflow
 builds every target, signs a [packslip](https://packslip.dev) for mise, attaches build-provenance
 attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store and Edge Add-ons when
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how
-publishing works. It also updates the Homebrew tap, [felipecrs/tap](https://github.com/felipecrs/tap)
-([packaging/README.md](packaging/README.md)).
+publishing works. It also updates the Homebrew tap, [felipecrs/tap](https://github.com/felipecrs/tap),
+and publishes the crates to crates.io, the packages to npm and the entry in the MCP Registry, each from
+its own job with no token ([packaging/README.md](packaging/README.md) has the one-time setup).
 
 The one thing to wait for before tagging is the extension. A release that would send it to the stores
 waits for the other extension changes that are ready (below).
@@ -258,7 +259,7 @@ changes into few releases:
    (`grep MIN_EXTENSION crates/extension/src/protocol.rs`). The extension is stamped with the
    version of the release that changed it, and no later release without an extension change stamps
    it again, so a lower tag would have users told to update to a version that no release carries.
-   The `build` job checks this where it stamps the version, and fails the release when
+   The version stamp (`.github/stamp-version.sh`, run by the `build` job) checks this, and fails the release when
    `MIN_EXTENSION` is newer than the extension's: delete the tag and push a higher one, or, when
    the extension change shipped in an earlier release, lower the constant in a pull request. It
    can't tell a constant that is too low or was never raised, which only means no note.

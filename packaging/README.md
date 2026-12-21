@@ -139,46 +139,83 @@ winget install FelipeSantos.Ssoxy
 ```
 ````
 
+## Publishing to crates.io, npm and the MCP Registry
+
+The release workflow publishes to all three after the release job, each from a job of its own
+(`crates-io`, `npm`, `mcp-registry`; a fourth, `crates-package`, builds the crates first) with no
+token in the repository: the job proves the workflow's
+identity with OIDC, and the registry accepts it as a trusted publisher
+([ADR 0088](../docs/adr/0088-install-channels.md)). Each job runs only while a repository variable is
+`true`, so a release before the setup below doesn't fail; each runs in an environment that admits only
+release tags, as the `homebrew-tap` one does.
+
+The setup, once:
+
+1. The environments `crates-io`, `npm` and `mcp-registry` (Settings, Environments), each admitting only
+   the tag pattern `v*`.
+2. crates.io, for each of the eleven crates (Settings, Trusted Publishing, Add, GitHub): owner
+   `felipecrs`, repository `ssoxy`, workflow `ci.yaml`, environment `crates-io`.
+3. npm, for each of the seven packages, with the account's 2FA code each time:
+   `npm trust github <package> --repo felipecrs/ssoxy --file ci.yaml --env npm --allow-publish`
+   (`npm trust` needs npm 11.15 or later).
+   A trusted publisher that doesn't complete a publish within two days after it is made expires
+   ([npm's docs](https://docs.npmjs.com/trusted-publishers#trusted-publisher-configuration-expiry)),
+   so do this just before the release that uses it. Afterwards, each package's Settings, Publishing
+   access can be set to "Require two-factor authentication and disallow tokens".
+4. The repository variables `PUBLISH_CRATES`, `PUBLISH_NPM` and `PUBLISH_MCP_REGISTRY` set to `true`.
+
+The MCP Registry needs nothing besides the environment and the variable: the workflow's identity
+proves the namespace `io.github.felipecrs/`.
+
+`--allow-publish` lets the job publish at once, with a provenance. The alternative is
+`--allow-stage-publish` alone, where the job stages each package and the owner approves it with 2FA
+(`npm stage approve`): safer if the workflow were ever hijacked, but every release then waits for the
+owner, and `ssoxy` can't be installed until all seven are approved.
+
+A new crate or npm package can't start with a trusted publisher, since each registry needs the
+package to exist: publish its first version by hand with a token, then add its trusted publisher.
+That is how the first release went (0.17.0, on 2026-12-21): crates.io takes five new crates at once,
+then one every 10 minutes ([its rate limits](https://crates.io/docs/rate-limits)), so the other six
+took an hour, and the six `@ssoxy/<os>-<cpu>` packages took about 5 minutes to show at npm after
+`npm publish` printed `+`. npm also lists a `0.0.0-stage` version on each package, "Temporary
+package placeholder for staged publishing", which it creates on a first publish; `latest` is the
+real version, so leave it.
+
+None of the three jobs has run yet. Their steps were checked with `actionlint`, and what they do was
+done by hand for 0.17.0; the first tag after the setup is their first run, which can't be a dry run.
+The crates' packaging can: run the workflow by hand (`gh workflow run ci.yaml --ref <branch>`), and
+`crates-package` builds the eleven crates on Linux with a throwaway version, with no credentials.
+
 ## crates.io and `cargo binstall`
 
 `crates/ssoxy/Cargo.toml` has a `[package.metadata.binstall]` block that points `cargo binstall` at
 the release archives, and the eleven crates of the workspace build from their packages: the files
 that live outside `crates/` are copied into `crates/webtools/vendored/` and
-`crates/tui/vendored/`, which `build.rs` uses only when the repository's root isn't there. Nothing
-is published by a job. Check what would be, without uploading, from a checkout of the release tag:
+`crates/tui/vendored/`, which `build.rs` uses only when the repository's root isn't there. Check what
+would be published, without uploading, from a checkout of the release tag with its tags:
 
 ```sh
-# The release workflow's stamp (the `build` job): set the version, and the crates' pins on each other
-# (the root manifest's `[workspace.dependencies]`).
-version=0.17.0
-perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"$version\"/" Cargo.toml Cargo.lock
-perl -pi -e "s/version = \"=0\.0\.0-development\"/version = \"=$version\"/" Cargo.toml
+bash .github/stamp-version.sh 0.17.0   # the release workflow's stamp: versions, the pins on each other, the extension's
 cargo package --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy-core -p ssoxy-cdp \
   -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
 ```
 
-The first publish was the owner's, with a crates.io token (crates.io, Account Settings, API Tokens;
-the scopes `publish-new` and `publish-update`). Publish from the release's tag, stamped as above, so
-that the crate's version has a release whose archives `cargo binstall` downloads: `cargo binstall`
-reads the version of the newest crate and fetches `releases/download/v<version>/`. Cargo orders the
-crates by their dependencies and waits for each to appear in the index. The repository's
-`.cargo/config.toml` tells Cargo to skip versions published less than three days ago, and the
-crates this command uploads are new, so the command turns that off for itself (whether it would get
-in the way was not checked):
+The `crates-package` and `crates-io` jobs run that stamp, which the `build` job runs too, so that
+the crates carry what the binaries do (the extension's version is embedded in both; the 0.17.0
+crates, published before the stamp was shared, embed 0.0.1, which ssoxy takes for a development
+build). `crates-package` builds and checks the crates with `cargo package`, in a job that can't get a
+token, since that compiles every dependency's build script. `crates-io` then trades the OIDC token
+for a crates.io token, which lasts 30 minutes, and uploads the crates in dependency order with
+`cargo publish --no-verify`, skipping any that are up already, so a run again after a failure
+finishes the rest. It runs
+after the release job: `cargo binstall` reads the version of the newest crate and fetches
+`releases/download/v<version>/`. The repository's `.cargo/config.toml` tells Cargo to skip versions
+published less than three days ago, and the crates of one release need each other at once, so the job
+turns that off for itself (whether it would get in the way was not checked).
 
-```sh
-CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 cargo publish --locked --allow-dirty -p ssoxy-endpoint -p ssoxy-overlay -p ssoxy-core -p ssoxy-cdp \
-  -p ssoxy-extension -p ssoxy-cookies -p ssoxy-ui -p ssoxy-capture -p ssoxy-webtools -p ssoxy-tui -p ssoxy
-```
-
-crates.io takes five new crates at once, then one every 10 minutes (see [its rate limits](https://crates.io/docs/rate-limits)).
-On 2026-12-21 the first five went up together and the other six, published one at a time, retrying
-after each 429's "try again after" time, took an hour. Every crate needs the
-publisher's crates.io account to own it afterwards; to publish from the release workflow instead,
-add each crate's [trusted publisher](https://crates.io/docs/trusted-publishing) (repository
-`felipecrs/ssoxy`, workflow `ci.yaml`, an environment) once the crate exists, and a job that uses
-`rust-lang/crates-io-auth-action`. That job isn't written. When it is, drop the "by hand" sentence
-from the install page's npm section.
+On Windows, `cargo package` builds BoringSSL with the real `nasm.exe`, not mise's shim: set
+`ASM_NASM` to it, and clear `target/debug/build/btls-sys*` if the shim was used, since CMake caches
+the path.
 
 Checked on 2026-12-19: the command above, with the stamp applied to a copy of the tree (version
 0.16.1), built all eleven crates from their packages on Windows 11 (exit 0), and the crates'
@@ -214,30 +251,14 @@ gh attestation verify assets/ssoxy-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/
 node packaging/npm/build.mjs --version "$version" --assets assets --out out
 ```
 
-Build on Linux or macOS: a build on Windows leaves the executable bit off, which the launcher puts
-back, but the packages should be as CI would make them.
-
-The first publish was the owner's (on 2026-12-21):
-
-1. An npm account, and the organization `ssoxy` (npmjs.com, Add Organization, free for public
-   packages): the platform packages are in its scope. If the name is taken, change the scope in
-   `build.mjs`, `ssoxy/bin/ssoxy.js` and the test.
-2. `npm login`, then from `out/`, one command per package (`npm publish` takes a single one), the
-   platform packages first, since `ssoxy` depends on them:
-
-   ```sh
-   for p in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64 ssoxy; do
-     npm publish --access public "./$p" || break
-   done
-   ```
-3. Check it: `npx -y ssoxy --version` in a clean folder, on each OS you can. The six scoped packages
-   took about 5 minutes to appear after `npm publish` printed `+` (2026-12-21): wait before you check.
-4. For releases after that, a job can publish with npm's
-   [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC, with provenance) once
-   each of the seven packages has the repository `felipecrs/ssoxy` and the workflow `ci.yaml`
-   configured. That job isn't written.
-5. npm also lists a `0.0.0-stage` version on each package, "Temporary package placeholder for staged
-   publishing", which it creates on a first publish. `latest` is the real version, so leave it.
+The `npm` job does that on Linux, with the attestation check pinned to this workflow and the tag
+(`--signer-workflow`, `--source-ref`, as `install.sh` does), where the executable bit is kept (a build on Windows leaves it off,
+which the launcher puts back, but the packages should be as CI would make them), and then runs
+`npm publish --access public` on each package, the platform packages first, since `ssoxy` depends on
+them, skipping any that are up already (npm's index can lag a publish by minutes, so a rerun that
+meets one it just published reads npm's "previously published" error as done). Trusted publishing
+needs npm 11.5.1 or later, which the job's Node 24 has. If the scope `@ssoxy` is ever lost, change it in `build.mjs`, `ssoxy/bin/ssoxy.js`
+and the test.
 
 The install page has the commands.
 
@@ -245,8 +266,9 @@ Tested on Linux (WSL, Node 26.15.1) and Windows 11 with the real v0.16.0 archive
 packs (`bin/ssoxy` keeps mode 755 when built on Linux), `npm install` of the packed `ssoxy` and the
 platform tarball into an empty project, `npx --no-install ssoxy --version`, and the exit code of a
 usage error (2). Published on 2026-12-21 (0.17.0), and `npx -y ssoxy --version` printed the version
-on Windows and in WSL. Not tested: macOS and arm64 builds (the build step unpacked every archive, but
-nothing ran them).
+on Windows and in WSL; `npm install -g`, `npm update -g` and `npm uninstall -g` into a temporary
+prefix worked on Windows 11. Not tested: macOS and arm64 builds (the build step unpacked every
+archive, but nothing ran them).
 
 ## MCP Registry
 
@@ -254,12 +276,13 @@ nothing ran them).
 registry accepts once `mcpName` in the package (`io.github.felipecrs/ssoxy`) matches the entry's
 `name`. The crate's README carries the same name as visible text, which the registry's `cargo`
 type checks, so a `cargo` package entry can be added later without a change to the crate. The file
-validates against the registry's published schema (`ajv`, 2026-12-19). To list it, after the npm
-package is published:
-
-1. Install `mcp-publisher` ([the registry's quickstart](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/quickstart.mdx)).
-2. In a copy of `server.json`, set `version` and the package's `version` to the npm package's.
-3. `mcp-publisher login github`, as `felipecrs`, then `mcp-publisher publish`.
+validates against the registry's published schema (`ajv`, 2026-12-19). It carries the placeholder
+version `0.0.0-development`; the `mcp-registry` job writes the release's version into a copy, installs
+a pinned `mcp-publisher` after checking its Sigstore bundle, signs in with `mcp-publisher login
+github-oidc` and runs `mcp-publisher publish --skip-existing --retry-timeout 15m`, which waits for
+the npm packages to show. It runs after the `npm` job. To raise the pinned version
+(`MCP_PUBLISHER_VERSION`), take a release that has the bundle `mcp-publisher_linux_amd64.tar.gz.sigstore.json`.
 
 `io.github.felipecrs/…` is the GitHub-authenticated form. A name under `com.felipecrs` would need a
-DNS or HTTP proof of the domain.
+DNS or HTTP proof of the domain. The first listing, for 0.17.0 on 2026-12-21, was made by hand with
+`mcp-publisher login github` and `mcp-publisher publish`.
