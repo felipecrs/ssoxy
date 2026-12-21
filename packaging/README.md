@@ -190,8 +190,10 @@ cargo-binstall 1.26.1 can fetch from a Linux host, and a real install of the Lin
 with a stub crate at version 0.16.0 and the real `[package.metadata.binstall]` block. On 2026-12-21,
 after the publish, `cargo binstall ssoxy` against crates.io (WSL Ubuntu, cargo-binstall 1.26.1, a
 temporary root) downloaded the 0.17.0 Linux x86_64 build from the release, and `ssoxy --version`
-printed 0.17.0. Not tested: `cargo install ssoxy` from the registry's copies, and the other targets
-against the registry.
+printed 0.17.0. `cargo install --locked ssoxy` built the registry's copies on Windows 11 and printed
+0.17.0 too, once the shell's environment was small enough: with a 6.5 KB environment MSBuild's NASM
+step failed ("Your environment block is 66562 bytes long", its limit is 65535). Not tested: Linux or
+macOS builds from the registry's copies, and the other binstall targets.
 
 ## npm
 
