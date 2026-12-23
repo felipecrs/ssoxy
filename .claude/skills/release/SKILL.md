@@ -30,17 +30,23 @@ these changed:
 | Changed | Look at | The user has to |
 |---|---|---|
 | A config or site-file key or value removed or renamed: ssoxy skips an unknown key with a warning, and refuses the whole file for an unknown value | `schema/` | edit `config.jsonc` or their own site files in `catalog/`: show before and after |
-| A command, flag, environment variable, exit code or `--json` field | `site/src/content/docs/reference/cli.mdx`, `crates/ssoxy/tests/golden/` | change scripts, MCP host entries and hooks: show before and after |
+| A command, flag, environment variable, exit code, `--json` field, or `ssoxy web mcp` tool or argument | `site/src/content/docs/reference/cli.mdx`, `crates/ssoxy/tests/golden/`, `crates/webtools/src/mcp.rs` | change scripts, MCP host entries and hooks: show before and after |
 | What ssoxy keeps on disk (sign-ins, allow list, names of state files) | `crates/core/src/` | sign in, or `ssoxy allow add`, again |
 | The extension | `crates/extension/extension/` | store copy: nothing, but say that the change arrives after the store's review. Loaded unpacked: `ssoxy setup --browser <browser> --unpacked`, then reload it on the extensions page |
 | A new extension permission that [shows a warning](https://developer.chrome.com/docs/extensions/develop/concepts/permission-warnings) | `manifest.json` | accept it: the browser turns the extension off until then |
+| `PROTOCOL` raised: ssoxy refuses an older extension | `crates/extension/src/protocol.rs` | store copy: no `extension` method until the store's review passes, so upgrade after it, load it unpacked or set `"method": "cookies"` |
 | `MIN_EXTENSION` raised | `crates/extension/src/protocol.rs` | nothing, but say which features wait for the store's review |
 | The native messaging host, which the browser keeps running after an upgrade | `crates/extension/src/host.rs`, `protocol.rs` | restart the browser |
 | The host's registration (the manifest, where it goes, the store IDs) | `crates/extension/src/install.rs`, `lib.rs` | `ssoxy setup --browser <browser>` again, with `--unpacked` if they load it unpacked (`--system`: an administrator) |
 | How shims are made | `crates/core/src/shim.rs` | `ssoxy shim sync` |
 | The agent plugin or the skill | `xtask/src/plugins.rs`, `packaging/agent-plugins/`, `skills/` | update the plugin with the host's own command (opencode does it by itself) |
-| Something that keeps running the old program | | restart `ssoxy mcp --port` or a long `ssoxy run`. `ssoxy web mcp` and `ssoxy mcp <site>` replace themselves |
+| Something that keeps running the old program | | restart `ssoxy mcp --port` or a long `ssoxy run`. `ssoxy web mcp` and `ssoxy mcp <site>` replace themselves, unless `reload` is off; restart the MCP host for a change to `crates/core/src/reload.rs` itself |
 | The oldest OS, browser or glibc supported | the install page, `.github/workflows/ci.yaml` | upgrade that first |
+
+Whatever changed, Homebrew on Linux needs `ssoxy setup --browser <browser>` (`--unpacked` if loaded unpacked) and
+`ssoxy shim sync` after every upgrade: the extension's registration and the shims point into the old version's folder,
+which `brew upgrade` removes. Say so in the notes.
+TODO: remove once `stable_exe` (`crates/core/src/shim.rs`) follows Homebrew's link.
 
 ## 3. Write the notes
 
