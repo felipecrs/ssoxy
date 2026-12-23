@@ -19,10 +19,10 @@ ssoxy-core = { workspace = true }
 ssoxy-endpoint = { workspace = true }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-std", "io-util", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-std", "io-util", "sync", "time"] }
 url = "2.5.9"
 # Messages to and from the browser extension are native-messaging JSON.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 # The JSON Schema of what `install` and `uninstall` print, for `ssoxy schema`; already in the
 # binary through ssoxy-webtools.
 schemars = "1.2.3"

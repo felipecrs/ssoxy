@@ -14,7 +14,7 @@ anyhow = "1.0.105"
 # its client. The window and its process are in the crate, started as `ssoxy overlay`.
 ssoxy-overlay = { workspace = true }
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
 hyper = { version = "1.13.1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server-auto"] }
 http-body-util = "0.1.5"
@@ -26,7 +26,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 # rustls' crypto provider: aws-lc-rs, which rustls recommends since 0.23.48 deprecated ring (no
 # post-quantum key exchange; aws-lc-rs prefers X25519MLKEM768). It costs ~400 KB per binary and
 # ~30 s of C in a clean build.
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 # Timestamps in the local log (src/log.rs); already in the tree through ssoxy-webtools.
@@ -48,7 +48,7 @@ memchr = "2.8.4"
 # The `mcp` bridge reads JSON-RPC messages (src/bridge.rs); the proxy answers API clients in JSON,
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
 # cookie_store.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 # `preserve_order`: the `--json` envelope prints `ok`, then `data` or `error`, then `warnings`, in that
 # order (ADR 0038), and the golden files hold it. Another crate in the tree turns the feature on, which
 # kept it working in a workspace build; `-p ssoxy-core` alone printed the keys sorted.
@@ -119,6 +119,6 @@ test-hooks = []
 [dev-dependencies]
 tempfile = "3.27.0"
 # Paused time, for the timing of the wait for an Allow (src/allow.rs).
-tokio = { version = "1.54.1", features = ["test-util"] }
+tokio = { version = "1.54.2", features = ["test-util"] }
 # The integration tests in tests/ use the testkit too.
 ssoxy-core = { path = ".", features = ["testkit", "schema", "test-hooks"] }
