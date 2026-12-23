@@ -817,27 +817,51 @@ jobs:
           path: ssoxy-web-store.zip
           if-no-files-found: error
 
+  # The release's notes are the message of its annotated tag, written by the release skill
+  # (.claude/skills/release): what a user has to do, then what changed (docs/adr/0089). It runs
+  # beside the build, so a tag without notes fails in seconds, and publishes nothing. Read through the
+  # API, which needs no checkout and tells an annotated tag from a lightweight one.
+  notes:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read the notes from the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')
+          if [ "$type" = tag ]; then
+            # A signed tag's message ends with its signature.
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message | tr -d '\r' | sed '/^-----BEGIN .*SIGNATURE-----$/,$d' > notes.md
+          fi
+          if ! grep -qx '## What you need to do' notes.md 2>/dev/null; then
+            echo "::error title=Release notes::Tag $GITHUB_REF_NAME needs an annotated message with '## What you need to do' (.claude/skills/release)."
+            exit 1
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+
   release:
     # build needs changes, which tag pushes skip, and a skipped job skips every job after it unless
     # its `if` checks status itself. A tag push only: a run by hand from a tag would rebuild the
     # archives and overwrite the published ones, whose digests users pin.
     if: ${{ !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     # After packslip, so the release goes up with its signed bundles or not at all.
-    needs: [tested, build, packslip, extension]
+    needs: [tested, build, packslip, extension, notes]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
     permissions:
       contents: write # create the release and upload its assets
-      pull-requests: read # read the release notes in the merged pull requests' bodies
     # Every action is pinned to a commit, as in the packslip job: this one can change the release.
     steps:
-      # The tags and history, to find the previous release for the notes.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # The archives and the packslip bundle (`packslip.sigstore.json`).
+      # The archives, the packslip bundle (`packslip.sigstore.json`) and `notes.md`.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
@@ -845,18 +869,25 @@ jobs:
         run: test -f packslip.sigstore.json
       - name: Checksum the assets
         run: sha256sum ssoxy-* | tee SHA256SUMS
-      # Each merged pull request's "Release notes" section, grouped by kind. The download checks and
-      # the integrity facts live in SECURITY.md, which the notes link.
-      - name: Write the release notes
+      - name: Add how to upgrade to the notes
         env:
           GH_TOKEN: ${{ github.token }}
-          EXTENSION_CHANGED: ${{ needs.extension.outputs.changed }}
         shell: bash
-        run: bash .github/release-notes/notes.sh "$GITHUB_REF_NAME" | tee "$RUNNER_TEMP/notes.md"
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          cat >> notes.md <<EOF
+
+          ---
+
+          Upgrade with \`mise upgrade\`, \`brew upgrade ssoxy\` or the way you [installed ssoxy](https://ssoxy.felipecrs.com/getting-started/install/). [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
+          EOF
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
+          # The action's default, written out: GitHub titles an unnamed release of an annotated tag
+          # with the first line of its message, which here is a heading of the notes.
+          name: ${{ github.ref_name }}
           make_latest: true
-          body_path: ${{ runner.temp }}/notes.md
+          body_path: notes.md
           files: |
             ssoxy-*
             SHA256SUMS
@@ -882,7 +913,8 @@ jobs:
     # build needs changes, which tag pushes skip, and a skipped job skips every job after it unless
     # its `if` checks status itself. A tag push only, as the release job.
     if: ${{ !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-    needs: [tested, build]
+    # `notes` too: nothing is signed, or logged in Rekor, for a tag that will not release.
+    needs: [tested, build, notes]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

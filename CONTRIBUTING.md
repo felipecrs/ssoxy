@@ -218,8 +218,13 @@ hardens the extension ([ADR 0079](docs/adr/0079-the-binary-tells-the-extension-w
 
 ## Releases
 
-A maintainer pushes a `vX.Y.Z` tag on a master commit, right after its merge: there is no need to
-wait for master's CI run. The release workflow's `tested` job waits for that run and fails the
+A maintainer pushes an annotated `vX.Y.Z` tag on a master commit, right after its merge: there is no
+need to wait for master's CI run. The tag's message is the release's notes, which start with what a
+user has to do: the [`release` skill](.claude/skills/release/SKILL.md) writes them, and the release
+fails without a `## What you need to do` heading
+([ADR 0089](docs/adr/0089-release-notes-are-the-tags-message.md)).
+
+The release workflow's `tested` job waits for master's run of the tagged commit and fails the
 release if the run fails; re-run the run's failed jobs, then the `tested` job. It also fails when
 the run takes longer than the job's 40 minutes (about one master run in ten did in December 2026) or
 does not exist yet when the tag is pushed; re-run the `tested` job. The workflow
