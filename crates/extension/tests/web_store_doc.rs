@@ -1,6 +1,8 @@
 //! The Chrome Web Store takes at most 1,000 characters in each permission justification, and
 //! `docs/web-store.md` holds the text the owner pastes there.
 
+use std::collections::BTreeSet;
+
 const LIMIT: usize = 1000;
 
 #[test]
@@ -87,4 +89,34 @@ fn the_test_instructions_fit_the_chrome_tab() {
         "{} characters",
         text.chars().count()
     );
+}
+
+/// The docs page a security reviewer reads has one table row per permission the manifest asks for,
+/// no more and no fewer, and says there are none of the keys below.
+#[test]
+fn the_permissions_page_matches_the_manifest() {
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../extension/manifest.json")).unwrap();
+    let page = include_str!("../../../site/src/content/docs/concepts/extension-permissions.md");
+    let rows: BTreeSet<_> = page
+        .lines()
+        .filter_map(|l| Some(l.strip_prefix("| `")?.split_once('`')?.0))
+        .collect();
+    let asked: BTreeSet<_> = ["permissions", "optional_host_permissions"]
+        .iter()
+        .flat_map(|key| manifest[*key].as_array().unwrap())
+        .map(|permission| permission.as_str().unwrap())
+        .collect();
+    assert_eq!(rows, asked);
+    for key in [
+        "host_permissions",
+        "optional_permissions",
+        "content_scripts",
+        "externally_connectable",
+    ] {
+        assert!(
+            manifest.get(key).is_none(),
+            "the page says there is no {key}"
+        );
+    }
 }
