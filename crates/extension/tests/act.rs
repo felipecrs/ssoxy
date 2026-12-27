@@ -209,21 +209,7 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
     // A host that doesn't exist, so the browser starts none, not even one the user registered.
     let background = std::fs::read_to_string(extension.join("background.js")).unwrap();
     let background = background.replace(HOST_NAME, "io.example.none");
-    // How long the extension lets one script in a tab run (`RUN_MS`, 10 s) is sized for a user's
-    // browser, where a script that long means a frozen tab. On a hosted macOS runner under load,
-    // `a_click_lands_in_a_frame_from_another_site` lost the 10 s to one script twice, in its `aim`
-    // and in its `click`, with the same frame answering before and after. The click's script had
-    // run (the frame read `Placed` afterwards), but its answer had not come by 10 s, and the logs
-    // don't say it ever would: a minute, as long as `until` and the popup tests wait for a page,
-    // may only move the failure to 60 s. The defect is a click that landed being reported as
-    // failed, tracked in #358. What the tests assert is unchanged.
-    // TODO: remove once https://github.com/felipecrs/ssoxy/issues/358 is fixed
-    let sized = background.replace("const RUN_MS = 10000;", "const RUN_MS = 60000;");
-    assert_ne!(
-        sized, background,
-        "background.js has no `const RUN_MS = 10000;`"
-    );
-    std::fs::write(extension.join("background.js"), sized).unwrap();
+    std::fs::write(extension.join("background.js"), background).unwrap();
     // The user allowed 127.0.0.1 and b.test in the popup; an unpacked extension gets the host
     // permissions its manifest requires without a prompt.
     let manifest = std::fs::read_to_string(extension.join("manifest.json")).unwrap();
@@ -234,6 +220,11 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
     let (port, hits) = lab();
     let flags = [
         "--headless",
+        // A run's tab is in the background, and Chrome lowers such a tab's renderer to best
+        // effort, which on macOS is App Nap's suppression (Chromium: `ComputeAppliedPriority`,
+        // `Process::SetPriority` in process_mac.cc). On a loaded macOS runner a script in such a
+        // tab, with the same frame answering before and after, ran out its 10 s (#319).
+        "--disable-renderer-backgrounding",
         "--enable-unsafe-extension-debugging",
         "--host-resolver-rules=MAP b.test 127.0.0.1, MAP *.b.test 127.0.0.1",
     ];

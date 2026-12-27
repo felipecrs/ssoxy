@@ -79,12 +79,12 @@ Two of its parts are Hermes' alone:
   the entry forwards them. `"NAME": "${NAME}"` takes the value from Hermes' environment, and a
   variable that isn't set there is left out, not passed as the text `${NAME}`. A plugin's `mcp.json`
   can't forward anything (it expands only its own `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`).
-- **`timeout`.** Hermes cuts an MCP tool call at 300 seconds unless the entry says more. `ssoxy web`
-  waits for you: up to five minutes for you to click Allow in the extension, and again at a check in
-  a page ([ADR 0049](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0049-wait-for-the-allow.md)).
-  900 covers both waits and the page load. This number comes from Hermes' documentation and source
-  and from ssoxy's waits; no model session was run to see a call cut at 300. The plugin sets the
-  same `timeout`, so with it a call can wait too.
+- **`timeout`.** Hermes cuts an MCP tool call at 300 seconds unless the entry says more. A call of
+  `ssoxy web mcp` that waits for you, to click Allow in the extension or to answer a check, answers
+  by itself 45 seconds after it started (`run_action` doesn't), and the next call picks up
+  ([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-a-call-answers-before-its-host-gives-up.md)). The 900, which the plugin sets too, is room for slow pages and, if Hermes
+  takes MCP tasks, for the five minutes a task waits. No model session was run to see a call cut at
+  300.
 
 Hermes expands `${VAR}` in **every** string value of `config.yaml`, not only in `env:`, so a literal
 `${` in an argument or a URL is replaced from Hermes' environment.

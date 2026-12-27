@@ -22,7 +22,7 @@ opens no page and needs no running ssoxy. It changes the allow list and the keys
 the way [`ssoxy allow`](/reference/cli/) and editing the file do, and the extension's registration
 through `ssoxy setup` and `ssoxy uninstall`, and writes a `tui` line to the log for each change. A cookie is never in these files, so it is never on the screen; a
 site's `env` values and the arguments of its `command` are not shown either, since a token may be
-in them.
+in them. For a config file it can't read, it says why, with the line and column for a mistake in the text, and never quotes the refused value.
 
 ## Keys
 
@@ -80,9 +80,9 @@ locale that is not UTF-8, or `SSOXY_TUI_ASCII` set, only ASCII is drawn: `+`, `-
 borders and `_.:-=+*#` for the bars of the chart.
 
 A key with `Ctrl` or `Alt` does nothing, except `Ctrl-C`, so a terminal's own shortcuts never change a
-setting. The cost is that characters typed with `AltGr` (on some keyboard layouts) cannot be typed
-into a prompt; hosts are ASCII, so this only matters for a filter. A paste goes into the prompt that
-is open (its first line only) and is ignored anywhere else.
+setting. In a prompt and in a paste, `Ctrl` with `Alt` is `AltGr`, which types `\ @ { |` and more on
+German and other keyboard layouts, so those characters go in. A paste goes into the prompt that is
+open (its first line only) and is ignored anywhere else.
 
 ## Services
 
@@ -207,7 +207,7 @@ moved by hand: its oldest part is left out, and the title says how much.
 | Key | What it does |
 |-----|--------------|
 | `Enter` | Show or hide the line. |
-| `e` | Only lines that ended in something that wants a look: `failed`, `needs_user`, `declined`, `exited`. |
+| `e` | Only lines that ended in something that wants a look: `failed`, `needs_user`, `unknown`, `declined`, `exited`. |
 | `t` | Only one kind of line (`run`, `mcp`, `web`, `tool`, `action`, `allow`, `tui`, …); press again for the next. |
 | `/` | Words that must all be in the line's kind, name, host, client, result or error. |
 | `f`, `Space` | Follow the newest line, or pause where the cursor is: the lines that arrive collect above it and the title counts them. Moving the cursor off the newest line pauses; going back to it, or pressing `f` again, follows. |
@@ -331,6 +331,8 @@ and the tab says so.
 manifest outside ssoxy's folders, and a registry key on Windows) and which other browsers read the
 same file, then the Health report runs again. They run `ssoxy setup --browser` and
 `ssoxy uninstall --browser` in a hidden child: the same code as the commands, with a 30 second limit.
+What the command has to say (what an organization policy blocks, what is still missing, the next
+steps and any warning) opens in a box that stays until a key closes it (`↑` `↓` scroll it).
 Which sites the extension itself allows is kept inside the extension and nothing hands it to ssoxy,
 so the tab shows what ssoxy can see: the `allow` list and the hosts turned away lately.
 

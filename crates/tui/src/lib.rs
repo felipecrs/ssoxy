@@ -135,10 +135,10 @@ const PASTE_KEYS: usize = 8;
 fn coalesce(events: Vec<Event>) -> Vec<Event> {
     let text = |e: &Event| match e {
         Event::Key(k)
+            // Neither, or both: Ctrl with Alt is AltGr, and what it types was pasted too.
             if k.kind == KeyEventKind::Press
-                && !k
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                && k.modifiers.contains(KeyModifiers::CONTROL)
+                    == k.modifiers.contains(KeyModifiers::ALT) =>
         {
             match k.code {
                 KeyCode::Char(c) => Some(Some(c)),
@@ -384,6 +384,32 @@ mod tests {
             .collect();
         mixed.push(key(KeyCode::Down, KeyEventKind::Press));
         assert_eq!(coalesce(mixed).len(), 11);
+    }
+
+    /// Windows reports AltGr, which types `\ @ { |` and more on German and other layouts, as Ctrl
+    /// and Alt together, in typing and in the keys its console makes of a paste.
+    #[test]
+    fn what_altgr_types_is_text_in_a_prompt_and_in_a_paste() {
+        let with = |c, modifiers| Event::Key(KeyEvent::new(KeyCode::Char(c), modifiers));
+        let altgr = |c| with(c, KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let (_d, mut a) = app();
+        handle(&mut a, key(KeyCode::Char('/'), KeyEventKind::Press));
+        for c in r"\@{|}".chars() {
+            handle(&mut a, altgr(c));
+        }
+        // Ctrl alone is still a chord, not text.
+        handle(&mut a, with('x', KeyModifiers::CONTROL));
+        assert_eq!(a.input.as_ref().map(|i| i.text.as_str()), Some(r"\@{|}"));
+        // A paste that holds such a character is still a paste: taken as keys, its other
+        // characters would be commands.
+        let burst = "mbq@mbqmb".chars().map(|c| match c {
+            '@' => altgr(c),
+            c => with(c, KeyModifiers::NONE),
+        });
+        assert!(matches!(
+            coalesce(burst.collect()).as_slice(),
+            [Event::Paste(_)]
+        ));
     }
 
     fn mouse_event(kind: MouseEventKind, x: u16, y: u16) -> Event {

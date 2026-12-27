@@ -53,11 +53,8 @@ pub fn quick(
 ) -> Vec<Check> {
     let mut out = Vec::new();
     match (&sites.error, sites.found) {
-        (Some(e), _) => out.push(check(
-            Status::Bad,
-            "Config file",
-            format!("{} does not parse: {e}", sites.path),
-        )),
+        // The error names the file already.
+        (Some(e), _) => out.push(check(Status::Bad, "Config file", e.clone())),
         (None, false) => out.push(check(
             Status::Info,
             "Config file",
