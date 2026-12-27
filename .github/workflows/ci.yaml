@@ -738,7 +738,9 @@ jobs:
   tested:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # It waits for all of that run, queueing included: 219 passing master runs (December 2026) took 25
+    # minutes at the median and 127 at most. It only polls, and ends when the run does.
+    timeout-minutes: 150
     permissions:
       actions: read # list this workflow's runs
     steps:
