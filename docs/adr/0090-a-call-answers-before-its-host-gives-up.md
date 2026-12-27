@@ -37,6 +37,8 @@ What a server can do to keep a host waiting, and why none of it works for every 
   (`SSOXY_WAIT_S`).
 - A call the host cancels while it waits is logged as what it waited for.
 - A task keeps the five minutes, and so do `ssoxy web`, `run` and `request` on the command line.
+- `run_action` keeps them too: it changes the person's account, and its confirmation and waits
+  were left as they were. A host can still give such a call up first.
 - A look that finds a check gone is not enough (#391): reading the asked page loads it, and a site
   may send that load back to the check. When a look then shows it again, the tab stays the
   person's, up to three reads.
