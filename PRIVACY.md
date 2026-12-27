@@ -23,10 +23,15 @@ name, directly or through the proxy server your system is configured with.
   that tab blocks its top-level loads (a redirect, a script or a meta refresh) to any host the
   program didn't ask for, and the extension closes the tab unread. Three things still go out with
   your cookies: a load to a host the program asked for but you haven't allowed in the extension
-  (the extension can't see that tab's address, so it closes the tab as soon as that load starts);
-  the page's own images, scripts, frames and other requests, as on any visit; and anything from a
-  tab kept for you, which has no rule, so you can sign in wherever the site sends you. For a site you haven't allowed the extension
-  answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the end
+  (the extension can't see that tab's address, so after about a second it closes the tab, unless
+  the page has moved on by then to an address it can see, which it reads); the page's own images,
+  scripts, frames and other requests, as on any visit; and anything from a tab kept for you, which
+  has no rule, so you can sign in wherever the site sends you. After a tab closes at an address the
+  extension can't see, the program may ask where that address goes, with no cookie. If the address
+  answers with a web page of its own, the program has the extension open it once more. So a redirect
+  is loaded twice when only your signed-in visit gets it, when only the first visit does (a one-time
+  link), or when the page makes it with a script or a `<meta>` tag.
+  For a site you haven't allowed the extension answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the end
   of the tab strip, after your own tabs, led by a first tab that says what the group is for. That first tab, and so
   the group, stay after a read; close the tab to remove them, and the next read makes them again.
   A tab kept for you leaves the group. To find that group the extension asks the browser for the

@@ -28,6 +28,10 @@ more. It defends against callers that don't share your access:
   `site_not_allowed` before reading anything. `ssoxy web`
   [has its own rules](/concepts/threat-model/#what-stops-it). [The allow list](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#the-allow-list)
   says what an agent with a shell can still do.
+- A host can be read-only, or scoped to paths, with [`limits`](/reference/configuration/#limits):
+  ssoxy then refuses a request before your session goes with it. It trusts the site to change
+  nothing on a `GET`, and can't check what a page's own scripts or an allowed `POST` do
+  ([what it doesn't cover](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#read-only-hosts-and-paths)).
 - Cookie values never go to logs or error messages, and the command never sees the site's
   `Set-Cookie` headers. ssoxy writes no cookie to disk, except that reading Firefox's cookies copies
   Firefox's own database for a moment (see [Firefox](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#firefox)).

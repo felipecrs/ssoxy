@@ -1,4 +1,5 @@
 //! A page as the browser rendered it, and the ways a site turns an agent away.
+use crate::browser::Scope;
 use url::Url;
 
 /// The characters (spaces aside) of `main` or `article` text, forms left out, that make a page its
@@ -277,6 +278,10 @@ pub struct Marks {
     /// A page the site shows only to its subscribers, in place of the content.
     #[serde(default)]
     pub subscription: Mark,
+    /// The hosts of the sites only the user's browser opens (ADR 0085), which ssoxy's quiet client
+    /// never follows a redirect into. From the sites themselves, not from `challenges`.
+    #[serde(skip)]
+    pub user_only: Scope,
 }
 
 /// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its

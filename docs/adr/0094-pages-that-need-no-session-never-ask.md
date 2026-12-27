@@ -43,6 +43,8 @@ the code, a refused page got no answer without the session when:
    then lists every site, as before).
 7. `web.quiet: false`, or a proxy set on the machine, turns the whole try off. `ssoxy web catalog
    check` never reads without the session, so that it keeps testing the configured way.
+8. **[`limits`](0092-read-only-hosts-and-paths.md) hold for these reads too**, though they carry no
+   session: under the extension every page load is checked, before it and where it ended.
 
 ## The guard, and why a proxy
 

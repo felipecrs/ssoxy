@@ -9,6 +9,7 @@ use ssoxy_core::bail_usage;
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{Browser, BrowserKind, RunArgs};
 use ssoxy_core::cookie::CookieSource;
+use ssoxy_core::limits::Limits;
 use ssoxy_core::output::{self, Json, usage};
 use ssoxy_core::run::runtime;
 use ssoxy_core::settings::Method;
@@ -45,7 +46,7 @@ enum Command {
     Cookies(CookiesCmd),
     /// Make one HTTP request to a site with your browser session, as curl would, and print the
     /// answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and
-    /// you have to sign in.
+    /// you have to sign in, or `limits` refused the request.
     Request(RequestCmd),
     /// Web search, pages as Markdown, and product, stay, flight, cashback and points promotion
     /// search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host.
@@ -415,8 +416,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
         });
     }
     match cli.command {
-        Command::Run(RunCmd { run, method }) => {
-            allowed(&run.target, &run.seed_cookie)?;
+        Command::Run(RunCmd { mut run, method }) => {
+            run.limits = allowed(&run.target, &run.seed_cookie)?;
             starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
             record::running();
@@ -434,7 +435,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }) => {
             // The page that guides the host's sign-in replaces the dialogs, and nothing here may
             // take the screen.
-            allowed(mcp.site()?, &[])?;
+            let limits = allowed(mcp.site()?, &[])?;
             let source = method_source_no_screen(&method, mcp.site()?, "mcp --port")?;
             record::running();
             let serve = ssoxy_core::serve::ServeArgs {
@@ -442,6 +443,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 port,
                 login_url: mcp.login_url,
                 state_dir: mcp.state_dir,
+                limits,
             };
             runtime()?.block_on(ssoxy_core::serve::serve(serve, source))
         }
@@ -453,15 +455,16 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 let origin = Url::parse(&mcp.site()?.origin().ascii_serialization())?;
                 method.more.capture_url.get_or_insert(origin);
             }
-            let run = mcp.into_run()?;
-            allowed(&run.target, &run.seed_cookie)?;
+            let mut run = mcp.into_run()?;
+            run.limits = allowed(&run.target, &run.seed_cookie)?;
             starts_unallowed(&run);
             let source = method_source(&run.target, run.notify, run.state_dir.clone(), method)?;
             record::running();
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Cookies(cmd) => {
-            allowed(&cmd.site, &[])?;
+            // Prints cookie names and sends nothing: no limit to hold.
+            let _ = allowed(&cmd.site, &[])?;
             let source = cmd.source;
             fits(&source, &[])?;
             match source.method() {
@@ -479,9 +482,10 @@ fn dispatch(cli: Cli) -> Result<u8> {
             Ok(0)
         }
         Command::Request(RequestCmd { request, source }) => {
-            allowed(&request.url, &request.seed_cookie)?;
+            let limits = allowed(&request.url, &request.seed_cookie)?;
             let source = self::source(&source, &request.url, "request")?;
-            let run = request.into_run()?;
+            let mut run = request.into_run()?;
+            run.limits = limits;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Web(cmd) => {
@@ -530,12 +534,13 @@ fn starts_unallowed(run: &RunArgs) {
 }
 
 /// Refuses a site that isn't in `allow`, whatever the method: ssoxy reads no session for it
-/// (ADR 0040). Not when the session is the test hook's seeded cookies: no browser's.
-fn allowed(target: &Url, seeded: &[String]) -> Result<()> {
-    match seeded.is_empty() {
-        true => ssoxy_core::allow::Allow::load()?.check(target),
-        false => Ok(()),
+/// (ADR 0040). Not when the session is the test hook's seeded cookies: no browser's. Returns the
+/// config's `limits` (ADR 0092), which narrow a seeded session too.
+fn allowed(target: &Url, seeded: &[String]) -> Result<Limits> {
+    if seeded.is_empty() {
+        ssoxy_core::allow::Allow::load()?.check(target)?;
     }
+    Limits::load()
 }
 
 /// `ssoxy mcp config`: prints the entry on stdout and where it goes on stderr.

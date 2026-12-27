@@ -674,6 +674,8 @@ pub struct Web<B> {
     /// What a point of each program is worth in the prices' currency, from the config's
     /// `points-value`: how a points offer counts in a cashback-aware price.
     points_value: BTreeMap<String, f64>,
+    /// [`Web::with_limits`].
+    limits: ssoxy_core::limits::Limits,
     /// Under the user's browser, the tools over ssoxy's own, for the one tool that can't use theirs:
     /// `screenshot` (ADR 0069).
     pictures: Option<Arc<Web<B>>>,
@@ -969,9 +971,11 @@ impl<B: Browse> Web<B> {
             // (ADR 0040, "Accepted"): the catalog's hosts only say where a tab may roam.
             Via::User => Scope::new(sites.hosts().chain(allow.iter().cloned())),
         };
+        let mut marks = sites.marks().clone();
+        marks.user_only = Scope::new(sites.user_only_hosts());
         Web {
             browser,
-            marks: Arc::new(sites.marks().clone()),
+            marks: Arc::new(marks),
             sites,
             session: Mutex::new(session),
             save_allow: None,
@@ -998,6 +1002,7 @@ impl<B: Browse> Web<B> {
             },
             grace: PASS_BY_ITSELF,
             points_value: BTreeMap::new(),
+            limits: Default::default(),
             pictures: None,
         }
     }
@@ -1007,6 +1012,12 @@ impl<B: Browse> Web<B> {
     /// that the extension never asks for.
     pub fn with_pictures(mut self, own: Web<B>) -> Self {
         self.pictures = Some(Arc::new(own));
+        self
+    }
+
+    /// Holds page loads and actions to the config's `limits` (ADR 0092).
+    pub fn with_limits(mut self, limits: ssoxy_core::limits::Limits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -1476,6 +1487,23 @@ impl<B: Browse> Web<B> {
         let permitted = scope.allows(host);
         let isolated = redirect || !permitted || !session_path;
         let via = self.browser.via();
+        // A page load is a `GET`. In the user's browser it goes as the browser is signed in; in
+        // ssoxy's, an isolated page takes no session to hold to `limits`.
+        let carries = via == Via::User || !isolated;
+        if carries {
+            self.limits.check("GET", url)?;
+        }
+        let mut load = load;
+        // What a page fetches for ssoxy, its own request again or a linked file, can't be held to
+        // `paths`: it isn't asked to. A site's `page_request` then reads the page's HTML instead.
+        if carries && self.limits.path_scoped(host) {
+            if load.probe_request.is_some() {
+                let why = "a probe's `request` could read outside its `paths`".to_owned();
+                return Err(self.limits.refusal(host, why).into());
+            }
+            load.page_request = None;
+            load.linked = None;
+        }
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
             _ => scope,
@@ -1489,6 +1517,7 @@ impl<B: Browse> Web<B> {
                 && may_load_without_session(via, acting, backend)
                 // A site whose entry says its results need the user signed in has none without.
                 && !self.sites.owner(url).is_some_and(|s| s.sign_in),
+            lookup: may_look_up(acting, backend),
             scope,
             ..load
         };
@@ -1669,6 +1698,10 @@ impl<B: Browse> Web<B> {
             }
             let e = match verdict {
                 Ok(()) => {
+                    // A redirect in the tab may have ended outside them: give none of it.
+                    if carries {
+                        self.limits.check("GET", &page.url)?;
+                    }
                     trace_loaded(host, by);
                     if page.anonymous {
                         // Read with no session (ADR 0066, 0094): the load is not kept, and the
@@ -3289,6 +3322,12 @@ fn trace_loaded(host: &str, by: &str) {
 /// only what turns out to need the session asks for it.
 fn may_load_without_session(via: Via, acting: bool, backend: Backend) -> bool {
     via == Via::User && !acting && backend != Backend::User
+}
+
+/// Whether the quiet client may ask where a page's address goes when the extension won't say (ADR
+/// 0066, amended): not for an action's page, nor a site that only the user's browser opens.
+fn may_look_up(acting: bool, backend: Backend) -> bool {
+    !acting && backend != Backend::User
 }
 
 /// How a page loads in `via`, as [`trace`] says it: `isolated`, without the user's session.
@@ -5584,6 +5623,35 @@ pub(crate) mod tests {
         assert!(said.contains("without the user's session"), "{said}");
     }
 
+    /// ADR 0092 with ADR 0094: `limits` hold for a page read with no session too, before it loads
+    /// and where a redirect took it.
+    #[tokio::test]
+    async fn limits_hold_for_a_page_read_with_no_session() {
+        let mut config = ssoxy_core::settings::Config::default();
+        let limit = ssoxy_core::limits::Limit {
+            read_only: true,
+            paths: vec!["/open/*".to_owned()],
+            ..Default::default()
+        };
+        config.limits.insert("gated.example".into(), limit);
+        let asked = "https://gated.example/open/a";
+        // A read with no session of `asked` that ends at `ended`.
+        let read = async |asked: &str, ended: &str| {
+            let page = Page::from_html(ended, "<main><p>Open to all.</p></main>");
+            let w = gated("gated.example", vec![], page)
+                .with_limits(ssoxy_core::limits::Limits::of(&config));
+            let got = w.fetch(asked, Extract::Auto, 0, 100).await;
+            let loads = lock(&w.browser.loads).len();
+            (got.map_err(|e| Failure::of(&e).code), loads)
+        };
+        let (got, _) = read(asked, asked).await;
+        assert!(got.unwrap().content.contains("Open to all."));
+        let (got, loads) = read("https://gated.example/account", asked).await;
+        assert_eq!((got.err(), loads), (Some(Code::NotPermitted), 0));
+        let (got, _) = read(asked, "https://gated.example/account").await;
+        assert_eq!(got.err(), Some(Code::NotPermitted));
+    }
+
     /// ADR 0066: what the quiet client saw with no session is not kept, so that once the user
     /// allows the site, the next call shows their own load of it, and that one is kept.
     #[tokio::test]
@@ -5614,6 +5682,16 @@ pub(crate) mod tests {
     /// need the user's browser loads with no session.
     #[test]
     fn only_such_a_page_may_load_without_a_session() {
+        for (acting, backend) in [
+            (false, Backend::Auto),
+            (true, Backend::Auto),
+            (false, Backend::User),
+        ] {
+            assert_eq!(
+                may_look_up(acting, backend),
+                !acting && backend == Backend::Auto
+            );
+        }
         for via in [Via::User, Via::Own] {
             for acting in [false, true] {
                 for backend in [Backend::Auto, Backend::User] {

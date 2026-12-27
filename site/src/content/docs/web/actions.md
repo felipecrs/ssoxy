@@ -56,6 +56,9 @@ Each item ends `done`, `needs_user`, `failed` or `unknown`. `failed` means nothi
 run was cancelled. The click may have taken effect, so read the page (`list_actions`, or `fetch`)
 before you run the item again.
 
+ssoxy runs no action on a host that [`limits`](/reference/configuration/#limits) narrows: it can't
+check what a click sends, so the call fails with `not_permitted` before anything opens.
+
 ## From the shell
 
 `run` asks you to type `yes`:

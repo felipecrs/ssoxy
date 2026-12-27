@@ -4,6 +4,7 @@ use crate::screen::{arm_sentinel, uploads_every_copy, wait_for_copy};
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use ssoxy_core::config::BrowserKind;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
@@ -111,7 +112,9 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Res
         // Keep the browser's own output off ssoxy's streams.
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // It may outlive ssoxy, and must not keep the caller's pipes open.
+        .inherit_handles(false);
     if let Some(dir) = user_data_dir {
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }

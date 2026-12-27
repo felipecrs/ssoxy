@@ -141,6 +141,32 @@ fn a_site_s_name_stands_for_its_url_and_the_flags_come_before_or_after() {
 }
 
 #[test]
+fn a_read_only_host_takes_a_get_and_exits_1_for_a_write() {
+    let up = common::start();
+    let user = User::new();
+    let config = user.home.path().join("config.jsonc");
+    std::fs::write(&config, r#"{"limits": {"*": {"read-only": true}}}"#).unwrap();
+    let url = format!("{}/echo", up.origin());
+    let limited = |args: &[&str]| {
+        user.request_with(args, |cmd| {
+            cmd.env("SSOXY_CONFIG", &config);
+        })
+    };
+
+    let out = limited(&[&url]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out = limited(&[&url, "-X", "DELETE"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("ssoxy: not_permitted: "), "{stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "the site answered: {}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
 fn what_cannot_be_sent_is_refused_before_anything_starts() {
     let up = common::start();
     let user = User::new();

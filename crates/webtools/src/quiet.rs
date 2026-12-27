@@ -13,7 +13,7 @@
 //!
 //! One page load per host every 1.5 s and four at a time, as the browser has them; no proxy, no
 //! rotation of anything.
-use crate::browser::{Load, PACE, pace};
+use crate::browser::{Load, PACE, Scope, pace};
 use crate::page::{Page, Tier};
 use anyhow::{Context, Result, anyhow, bail};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use url::{Host, Url};
 use wreq::cookie::Jar;
 use wreq::dns::{Addrs, Name, Resolve, Resolving};
-use wreq::header::{ACCEPT_LANGUAGE, HeaderValue, LOCATION};
+use wreq::header::{ACCEPT_LANGUAGE, CONTENT_DISPOSITION, HeaderValue, LOCATION};
 use wreq::tls::trust::CertStore;
 use wreq_util::{Emulation, Platform, Profile};
 
@@ -379,36 +379,165 @@ impl Quiet {
                 (false, true) => &self.bare,
                 (false, false) => &self.session,
             };
-            let mut request = client.get(at.as_str());
-            if let Some(language) = &self.language {
-                request = request.header(ACCEPT_LANGUAGE, language.clone());
-            }
-            let response = request.send().await.map_err(|e| failed(&at, &e))?;
-            if response.status().is_redirection()
-                && let Some(to) = response.headers().get(LOCATION)
-            {
-                let to = to.to_str().ok().and_then(|to| at.join(to).ok());
-                let to = to.filter(|to| matches!(to.scheme(), "http" | "https"));
-                at = to.with_context(|| {
-                    format!("{} sent the quiet client to no address", short(&at))
-                })?;
+            let response = self.send(client, &at).await?;
+            if let Some(to) = location(&response, &at)? {
+                at = to;
                 continue;
             }
             return page(response, at).await;
         }
-        bail!(
-            "{} redirected the quiet client more than {HOPS} times",
-            short(url)
-        )
+        bail!(too_many(url))
+    }
+
+    async fn send(&self, client: &wreq::Client, at: &Url) -> Result<wreq::Response> {
+        let mut request = client.get(at.as_str());
+        if let Some(language) = &self.language {
+            request = request.header(ACCEPT_LANGUAGE, language.clone());
+        }
+        request.send().await.map_err(|e| failed(at, &e))
+    }
+
+    /// [`Anonymous::landing`], with [`TOTAL`] for the whole of it.
+    async fn land_anonymous(
+        &self,
+        url: &Url,
+        scope: &Scope,
+        walled: &Scope,
+        paced: &Mutex<HashMap<String, Instant>>,
+    ) -> Result<Landing> {
+        let follow = async {
+            let mut at = url.clone();
+            // The browser has just loaded the first host's page, so this request is paced too.
+            let mut host = String::new();
+            for _ in 0..=HOPS {
+                reach(&at, &self.reachable)?;
+                let there = at.host_str().unwrap_or_default();
+                if there != host {
+                    host = there.to_owned();
+                    pace(paced, &host, PACE).await;
+                }
+                let response = self.send(&self.anonymous, &at).await?;
+                let Some(to) = location(&response, &at)? else {
+                    let ok = response.status().is_success();
+                    let kind = (response.headers().get(wreq::header::CONTENT_TYPE))
+                        .and_then(|v| v.to_str().ok());
+                    let kind = media_type(kind.unwrap_or("text/html"));
+                    return Ok(match response.status().as_u16() {
+                        _ if at.host_str() != url.host_str() => Landing::At(at),
+                        204 | 205 => Landing::NoPage,
+                        _ if is_attachment(&response) || ok && !shown(&kind) => Landing::NoPage,
+                        // A `Refresh` header moves the page on, as a redirect would.
+                        _ if ok && kind.contains("html") => {
+                            if response.headers().contains_key("refresh") {
+                                bail!("{} moves on by itself", short(&at));
+                            }
+                            Landing::Here
+                        }
+                        _ => bail!("{} gave the quiet client no web page", short(&at)),
+                    });
+                };
+                if !scope.allows(to.host_str().unwrap_or_default()) {
+                    // Never named when it is on this machine or its network: a page must not have
+                    // the user asked to allow one (ADR 0066).
+                    reach(&to, &self.reachable)?;
+                    if let Some(Host::Domain(name)) = to.host() {
+                        let found = tokio::net::lookup_host((name, 0))
+                            .await?
+                            .collect::<Vec<_>>();
+                        let all = found.len();
+                        if only_public(found, name, &self.reachable).len() < all {
+                            bail!("{} is a name of this machine or its network", short(&to));
+                        }
+                    }
+                    return Ok(Landing::At(to));
+                }
+                // A site only the user's browser opens is never requested from here (ADR 0085).
+                if walled.allows(to.host_str().unwrap_or_default()) {
+                    bail!("{} is a page only the user's browser opens", short(&to));
+                }
+                at = to;
+            }
+            bail!(too_many(url))
+        };
+        match tokio::time::timeout(TOTAL, follow).await {
+            Ok(found) => found,
+            Err(_) => Err(anyhow!("{} timed out for the quiet client", short(url))),
+        }
     }
 }
 
-/// The quiet client as the user's-browser path may hold it (ADR 0066): its one method loads a page
-/// with no cookie, and the client's session, its jar and its seeding are out of its reach. The
-/// compiler keeps that path to the one load.
+/// Where a 3xx response sends the client, resolved against `at`.
+fn location(response: &wreq::Response, at: &Url) -> Result<Option<Url>> {
+    if !response.status().is_redirection() {
+        return Ok(None);
+    }
+    let Some(to) = response.headers().get(LOCATION) else {
+        return Ok(None);
+    };
+    let to = to.to_str().ok().and_then(|to| at.join(to).ok());
+    let to = to.filter(|to| matches!(to.scheme(), "http" | "https"));
+    to.map(Some)
+        .with_context(|| format!("{} sent the quiet client to no address", short(at)))
+}
+
+fn is_attachment(response: &wreq::Response) -> bool {
+    (response.headers().get(CONTENT_DISPOSITION))
+        .is_some_and(|v| v.as_bytes().to_ascii_lowercase().starts_with(b"attachment"))
+}
+
+/// The media type of a `Content-Type` header, without its parameters.
+fn media_type(header: &str) -> String {
+    let kind = header.split(';').next().unwrap_or_default();
+    kind.trim().to_ascii_lowercase()
+}
+
+/// Whether a browser shows a response of this media type in its tab, rather than saving it.
+fn shown(kind: &str) -> bool {
+    ["text/", "image/", "audio/", "video/"]
+        .iter()
+        .any(|p| kind.starts_with(p))
+        || ["html", "json", "xml", "javascript", "pdf"]
+            .iter()
+            .any(|s| kind.ends_with(s))
+}
+
+fn too_many(url: &Url) -> String {
+    format!(
+        "{} redirected the quiet client more than {HOPS} times",
+        short(url)
+    )
+}
+
+/// What a request with no session finds out about where an address goes ([`Anonymous::landing`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Landing {
+    /// It goes to this address on another host.
+    At(Url),
+    /// It answers with a file to download, or with nothing: a browser shows no page of it.
+    NoPage,
+    /// A page on its own host.
+    Here,
+}
+
+/// The quiet client as the user's-browser path may hold it (ADR 0066): it loads a page, or follows
+/// an address, with no cookie, and the client's session, its jar and its seeding are out of its
+/// reach. The compiler keeps that path to these two.
 pub(crate) struct Anonymous<'a>(&'a Quiet);
 
 impl Anonymous<'_> {
+    /// Where `url` goes, with no session: for a tab the extension closed at an address it wouldn't
+    /// give (ADR 0066, amended). A redirect that leaves `scope` is not followed: its target is the
+    /// answer, and no page is read.
+    pub(crate) async fn landing(
+        &self,
+        url: &Url,
+        scope: &Scope,
+        walled: &Scope,
+        paced: &Mutex<HashMap<String, Instant>>,
+    ) -> Result<Landing> {
+        self.0.land_anonymous(url, scope, walled, paced).await
+    }
+
     /// [`Quiet::fetch_anonymous`].
     pub(crate) async fn fetch(
         &self,
@@ -544,12 +673,7 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("text/html")
         .to_owned();
-    let content_type = raw
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+    let content_type = media_type(&raw);
     let html = content_type.contains("html");
     let headers = signals(response.headers());
     if response
