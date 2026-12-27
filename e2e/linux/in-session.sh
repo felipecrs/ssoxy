@@ -43,6 +43,12 @@ if ! pgrep -u "$(id -u)" -f /usr/local/bin/user.py >/dev/null; then
   if pgrep -u "$(id -u)" -f "$portal" >/dev/null; then
     dbus-update-activation-environment QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
     pkill -u "$(id -u)" -f "$portal"
+    # pkill does not wait. A request that comes while the old portal is still on the bus goes to it,
+    # and the test that runs first fails with "Portal request didn't succeed with no information".
+    for _ in $(seq 100); do
+      pgrep -u "$(id -u)" -f "$portal" >/dev/null || break
+      sleep 0.05
+    done
   fi
   python3 /usr/local/bin/user.py "$log" 2>>"$XDG_RUNTIME_DIR/user.err" &
 fi
