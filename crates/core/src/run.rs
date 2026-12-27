@@ -129,8 +129,16 @@ fn init(args: &RunArgs) {
 /// opens the login page and starts the command anyway, unless the source says not to, and with the
 /// source's browser not running ([`NotReady`]) it starts the command and opens nothing. Returns the
 /// process exit code.
-pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
+pub async fn run_with_cookie_source(
+    mut args: RunArgs,
+    source: Arc<dyn CookieSource>,
+) -> Result<u8> {
     init(&args);
+    // Loading the login page sends the session there, so `limits` holds for it too (ADR 0092):
+    // where it refuses, ssoxy opens nothing and only says the address. After `init`, which takes
+    // `--no-open` itself to mean no window at all.
+    let login_url = args.login_url.as_ref().unwrap_or(&args.target);
+    args.no_open |= args.limits.check("GET", login_url).is_err();
     // Fail before touching any cookie if the command would never reach the proxy.
     ensure_target_reachable(&args)?;
 
@@ -1276,6 +1284,55 @@ mod tests {
             e.to_string(),
             "Chrome sent no cookies to https://app.example.org/api/me: log in there, then try again"
         );
+    }
+
+    /// `limits` keeps the session off the login page too: loading it would send it there.
+    #[tokio::test]
+    async fn a_login_page_outside_the_limit_is_not_opened() {
+        use crate::cookie::{CookieSource, Found, NoCookies};
+        use clap::Parser;
+        #[derive(Default)]
+        struct SignedOut(std::sync::Mutex<usize>);
+        impl CookieSource for SignedOut {
+            fn load(&self, _: &url::Url) -> anyhow::Result<Found> {
+                Err(NoCookies("signed out".into()).into())
+            }
+            /// Opens nothing: it counts the calls.
+            fn open_login(&self, _: &url::Url) {
+                *self.0.lock().unwrap() += 1;
+            }
+            fn start_logged_out(&self) -> bool {
+                false
+            }
+        }
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let mut config = crate::settings::Config::default();
+        let api = crate::limits::Limit {
+            paths: vec!["/api/*".into()],
+            ..Default::default()
+        };
+        config.limits.insert("app.test".into(), api);
+        for (target, opens) in [
+            ("https://app.test/api/me", 1),
+            ("https://app.test/admin", 0),
+        ] {
+            let state = tempfile::tempdir().unwrap();
+            let argv = ["t", target, "--env", "T={token}", "--", "x", "{url}/"];
+            let mut cli = Cli::try_parse_from(argv).unwrap();
+            cli.run.state_dir = Some(state.path().to_owned());
+            // The tests' SSOXY_NO_OPEN sets it, and this source opens nothing.
+            cli.run.no_open = false;
+            cli.run.limits = crate::limits::Limits::of(&config);
+            let source = std::sync::Arc::new(SignedOut::default());
+            super::run_with_cookie_source(cli.run, source.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(*source.0.lock().unwrap(), opens, "{target}");
+        }
     }
 
     #[test]

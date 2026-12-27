@@ -55,6 +55,9 @@ A top-level `limits` key in the config file, by host:
 - The binary enforces it, not the extension. The proxy checks each request that carries the
   session. `ssoxy web` checks a page load as a `GET`, before it and again where the tab ended,
   and runs no action on a narrowed host, since it can't check what a click sends.
+- ssoxy opens a login page by itself, or has a site renew its session by loading it, only where the
+  limit lets a `GET` through: the browser sends the session with that load. A click on **Open** on
+  the sign-in page or card is the user's own, and opens it either way.
 - A refusal is HTTP 403 with `not_permitted` (ADR 0038), exit 1.
 
 ## Alternatives
