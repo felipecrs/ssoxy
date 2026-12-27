@@ -516,7 +516,7 @@ mod tests {
         let md = convert(html, &url(), Extract::Page, &[]).markdown;
         assert_eq!(
             md,
-            "|  | Change |  |\n| - | - | - |\n| Memory | Week | Month |\n| 8 GB | +16% | +30% |\n\n\
+            "|   | Change |   |\n| - | - | - |\n| Memory | Week | Month |\n| 8 GB | +16% | +30% |\n\n\
              | Name | Ada |\n| - | - |\n| Born | 1815 |"
         );
     }
