@@ -7,7 +7,7 @@ RUN apt-get update \
  && apt-get install --yes --no-install-recommends ca-certificates chromium curl firefox-esr libnss3-tools \
  && rm -rf /var/lib/apt/lists/*
 # The official Grafana MCP server, from its image (amd64 and arm64).
-COPY --from=grafana/mcp-grafana:2.7.0@sha256:e01df3c489fd9efcc93c768b0bcc6db7d4884e2b814bd64a7c61f97f8249d67b /app/mcp-grafana /usr/local/bin/mcp-grafana
+COPY --from=grafana/mcp-grafana:2.8.0@sha256:5af02929876fa1d448de12fe222c43205acb5e3bb026fc08942a6225214a283a /app/mcp-grafana /usr/local/bin/mcp-grafana
 WORKDIR /lab
 # lab.mjs's MCP client, and the Argo CD MCP server (argoproj-labs/mcp-for-argocd).
 COPY package.json package-lock.json ./
