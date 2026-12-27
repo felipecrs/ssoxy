@@ -53,6 +53,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
             found.remove();
         }
     }
+    cap_depth(&doc);
     absolutize(&doc, url);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
@@ -70,6 +71,23 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     Doc {
         title,
         markdown: to_markdown(&html),
+    }
+}
+
+/// The deepest an element stays nested. htmd and readability walk the tree by recursion, and
+/// about 1,150 levels overflow a 2 MiB thread's stack, which aborts the process. Real pages
+/// stay under 100.
+const MAX_DEPTH: usize = 256;
+
+/// What is nested deeper than [`MAX_DEPTH`] becomes the plain text of its ancestor there.
+fn cap_depth(doc: &Document) {
+    let mut stack = vec![(doc.root(), 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth < MAX_DEPTH {
+            stack.extend(node.children_it(false).map(|c| (c, depth + 1)));
+        } else if node.first_element_child().is_some() {
+            node.set_text(crate::dom::words(&node));
+        }
     }
 }
 
@@ -306,6 +324,38 @@ mod tests {
             md.contains("| Name | Value |\n| --- | --- |\n| Rust |"),
             "{md}"
         );
+    }
+
+    /// On 2 MiB, a tokio worker's stack, as a tool call runs on: htmd and readability recurse,
+    /// and an overflow aborts the process.
+    #[test]
+    fn deep_nesting_keeps_its_text() {
+        let nestings = [
+            ("<div>", "</div>"),
+            ("<span><em>", "</em></span>"),
+            ("<blockquote>", "</blockquote>"),
+            ("<ul><li>", "</li></ul>"),
+            ("<table><tr><th>h</th></tr><tr><td>", "</td></tr></table>"),
+        ];
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                for (open, close) in nestings {
+                    let html = format!(
+                        "<body>{}deep <b>text</b>{}</body>",
+                        open.repeat(2000),
+                        close.repeat(2000)
+                    );
+                    for extract in [Extract::Auto, Extract::Page] {
+                        let md = convert(&html, &url(), extract, &[]).markdown;
+                        assert!(md.contains("deep"), "{open}: {md}");
+                        assert!(md.contains("text"), "{open}: {md}");
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
