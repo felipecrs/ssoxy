@@ -12,6 +12,7 @@ pub mod draft;
 mod embedded;
 mod extensions;
 pub mod failure;
+mod guard;
 pub mod hook;
 pub mod items;
 pub mod markdown;

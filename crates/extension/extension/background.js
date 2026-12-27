@@ -396,8 +396,10 @@ function guard(tabId, scope) {
 // reads it, and closes the tab, or keeps it with `read.keep`. With `read.tab`, acts on a kept tab
 // instead: `op` "front", "read" (as it is, or once settled with `read.settle`) or "close".
 // Read-only: nothing on the page is clicked or typed into (actions do that: act.js).
+// `read.listed: false` is the look ssoxy makes before it tries the page with no session: a refusal
+// then isn't listed under "Requested by ssoxy" (docs/adr/0094).
 async function readPage(url, read) {
-  const checked = await allowed(url, "pages", read.scope, true);
+  const checked = await allowed(url, "pages", read.scope, read.listed !== false);
   if (checked.error) return checked;
   const u = checked.url;
   if (read.tab != null) return keptTab(read);

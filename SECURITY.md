@@ -707,6 +707,15 @@ fails). ssoxy's own browser opens no window. Under `capture`,
 each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
 few seconds, as the capture method does.
 
+ssoxy's own browser and quiet client load an address of this machine or its network only for a host
+in `allow` (or one let in for the call, or an action the user confirmed): the address written and
+those the name resolves to, for the page, each redirect hop and each frame
+([ADR 0094](docs/adr/0094-pages-that-need-no-session-never-ask.md)). The browser resolves the name
+again, so a name that answers differently the second time gets through, and what a loaded page then
+fetches is not checked.
+
+ssoxy's own browser saves no download, so a page leaves no file on the user's disk.
+
 A page on any other host loads without ssoxy copying the user's session into it: in a private
 browser context with no cookies in ssoxy's own browser, or, under the extension, in a background
 tab of the user's browser, which holds whatever session the browser has for that host. Under the
@@ -731,9 +740,17 @@ a sign-in or a block; anything else waits for the user's click, as before. What 
 this way is what any visitor reads from the internet: none of the user's session. The click stays
 the gate for the session. It was also the user's say in which hosts an agent contacts from their
 machine; a session-less request to any public host, with any path and query, needs none now, as
-under `cookies` and `capture`. Pages of a site the user's own browser would have to open
-(`"browser": "user"`), an action's pages and a page a site's entry reads with the session never
-load this way. `web.quiet: false` turns it off.
+under `cookies` and `capture`.
+
+A page that needs its scripts, `https` only, loads in ssoxy's own browser, in a private context with
+no cookies ([ADR 0094](docs/adr/0094-pages-that-need-no-session-never-ask.md)). Unlike the quiet
+client, that runs the site's code. All of that browser's connections go through a proxy inside ssoxy
+that resolves names itself and connects only to public addresses, by the same ranges, WebRTC sends
+no UDP past it, and a browser that isn't using it loads nothing.
+
+Pages of a site the user's own browser would have to open (`"browser": "user"`), an action's pages
+and a site whose entry says its results need the user signed in (`"sign_in": true`) never load
+without the session. `web.quiet: false` turns it all off.
 
 ## The allow list
 

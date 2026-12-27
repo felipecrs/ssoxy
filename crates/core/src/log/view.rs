@@ -224,7 +224,8 @@ fn outcome(v: &Value) -> String {
     match (text("outcome"), text("error")) {
         (Some(o), Some(e)) => format!("{o} ({e})"),
         (Some(o), None) => o.to_owned(),
-        _ => String::new(),
+        // An `unread` line says why instead.
+        _ => text("why").unwrap_or_default().to_owned(),
     }
 }
 

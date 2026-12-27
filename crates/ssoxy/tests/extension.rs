@@ -1651,7 +1651,8 @@ fn web_reads_the_session_through_the_extension_for_a_browser_of_its_own() {
 }
 
 /// The other gate of that pair: a host outside `allow` is never asked of the extension, whatever
-/// the extension would answer, and its page loads with no session.
+/// the extension would answer. This one is also this machine, so its page doesn't load either
+/// (ADR 0094).
 #[test]
 fn web_never_asks_the_extension_for_a_host_outside_allow_when_it_renders_in_its_own_browser() {
     if ssoxy_core::proxy_in_use() {
@@ -1667,16 +1668,14 @@ fn web_never_asks_the_extension_for_a_host_outside_allow_when_it_renders_in_its_
     let url = format!("http://127.0.0.1:{port}/orders");
     let web = spawn_web_with_render(&url, &ep, &dir, &["other.test"]);
     let out = web.wait_with_output().unwrap();
-    // The sign-in page's 401 is what comes back, so the page did load, and nothing was read from
-    // the user's browser.
     assert!(
         !out.status.success(),
         "stdout: {}",
         String::from_utf8_lossy(&out.stdout)
     );
     let got: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(got["error"]["code"], "http_status", "{got}");
-    assert_eq!(got["error"]["status"], 401, "{got}");
+    assert_eq!(got["error"]["code"], "site_not_allowed", "{got}");
+    assert_eq!(got["error"]["host"], "127.0.0.1", "{got}");
     let sent = sent_to_the_extension(ext);
     assert!(
         sent.iter().all(|m| m["type"] != "cookies"),

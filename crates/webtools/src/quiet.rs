@@ -352,6 +352,13 @@ impl Quiet {
             // A redirect inside a host is the same page load; only a new host is paced, as the
             // caller paced the first.
             let there = at.host_str().unwrap_or_default();
+            if !anonymous
+                && load.public_outside_scope
+                && !load.scope.allows(there)
+                && crate::guard::private(&at).await
+            {
+                return Err(crate::guard::not_allowed_here(&at));
+            }
             if hop > 0 && there != host {
                 host = there.to_owned();
                 pace(paced, &host, PACE).await;
@@ -411,7 +418,7 @@ impl Anonymous<'_> {
 /// or any other range that is never a site's. An IPv4 address inside an IPv6 one counts as the
 /// IPv4 address. It does not know the machine's own global addresses, or those of its LAN with
 /// IPv6, which are public ranges.
-fn public(ip: IpAddr) -> bool {
+pub(crate) fn public(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(a) => {
             let [a0, a1, a2, _] = a.octets();
@@ -458,7 +465,7 @@ fn public(ip: IpAddr) -> bool {
 /// Fails when `url` names an address that is not the public internet's, unless its host is one of
 /// `reachable` (a test's). A name is not looked at here: [`PublicOnly`] filters what it resolves
 /// to, as the client connects.
-fn reach(url: &Url, reachable: &[String]) -> Result<()> {
+pub(crate) fn reach(url: &Url, reachable: &[String]) -> Result<()> {
     let ip = match url.host() {
         Some(Host::Ipv4(a)) => Some(IpAddr::V4(a)),
         Some(Host::Ipv6(a)) => Some(IpAddr::V6(a)),
@@ -477,7 +484,11 @@ fn reach(url: &Url, reachable: &[String]) -> Result<()> {
 
 /// What a name resolved to, less every address that is not the public internet's, unless the name
 /// is one of `reachable` (a test's).
-fn only_public(found: Vec<SocketAddr>, name: &str, reachable: &[String]) -> Vec<SocketAddr> {
+pub(crate) fn only_public(
+    found: Vec<SocketAddr>,
+    name: &str,
+    reachable: &[String],
+) -> Vec<SocketAddr> {
     let named = reachable.iter().any(|r| r == name);
     found
         .into_iter()
@@ -551,6 +562,7 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         tier: Tier::Quiet,
         headers,
         shot: None,
+        anonymous: false,
     })
 }
 
@@ -1322,6 +1334,43 @@ mod tests {
             assert!(said.contains(" machine or its network"), "{path}: {said}");
         }
         assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    /// ADR 0094: a load that may carry the session reaches this machine only for a host in its
+    /// scope, at each redirect hop.
+    #[tokio::test]
+    async fn a_load_kept_public_reaches_this_machine_only_for_a_host_in_scope() {
+        let (inside, hits) = serve(|_, _, _| html("<main>inside</main>")).await;
+        let (port, _) = serve(move |path, _, _| match path {
+            "/go" => (
+                302,
+                vec![("Location".into(), format!("http://127.0.0.1:{inside}/"))],
+                String::new(),
+            ),
+            _ => html("<main>start</main>"),
+        })
+        .await;
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        let load = |allow: &[&str]| Load {
+            public_outside_scope: true,
+            scope: crate::browser::Scope::new(allow.iter().map(|h| (*h).to_owned())),
+            ..Load::default()
+        };
+        let url =
+            |host: &str, path: &str| Url::parse(&format!("http://{host}:{port}{path}")).unwrap();
+        let paced = Mutex::default();
+        for (allow, at) in [
+            (&[][..], url("127.0.0.1", "/")),
+            (&["localhost"][..], url("localhost", "/go")),
+        ] {
+            let e = q.fetch(&at, &load(allow), &paced).await.map(drop);
+            let said = format!("{:#}", e.unwrap_err());
+            assert!(said.contains(" machine or its network"), "{at}: {said}");
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let both = load(&["localhost", "127.0.0.1"]);
+        let page = q.fetch(&url("localhost", "/go"), &both, &paced).await;
+        assert!(page.unwrap().html.contains("inside"));
     }
 
     #[tokio::test]

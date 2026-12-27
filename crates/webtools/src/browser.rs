@@ -125,6 +125,15 @@ impl Scope {
 
 pub use ssoxy_core::allow::{check_allow, check_pattern, matches};
 
+/// What [`Tab::guard`] stopped the tab's own page for.
+#[derive(Clone)]
+pub(crate) enum Stopped {
+    /// It went to a host the tab doesn't stay on.
+    Left(Url),
+    /// It asked for an address of this machine or its network, for a host outside `allow`.
+    Private(Url),
+}
+
 /// How to load a page and tell that it has its content.
 #[derive(Clone, Debug, Default)]
 pub struct Load {
@@ -165,10 +174,14 @@ pub struct Load {
     /// cookies or storage, closed with the tab, and is never held. Under the extension it loads in
     /// the user's browser like any other page, and `scope` is its own site.
     pub isolated: bool,
+    /// In ssoxy's own browser and quiet client, a host outside `scope` loads only from the public
+    /// internet, redirects and frames included (ADR 0094).
+    pub public_outside_scope: bool,
     /// Under the extension, a page the extension refuses (the user hasn't allowed its site) may
     /// load without any session in ssoxy's quiet client instead, when the page needs no scripts
-    /// and nothing questions what comes back (ADR 0066). Set for a page that has no business with
-    /// the user's session: one the site's own entry doesn't read with it, and no action's.
+    /// and nothing questions what comes back (ADR 0066), or else in [`Browser::sessionless`] (ADR
+    /// 0094). Set for a page no action reads, of a site that needs neither the user's browser nor
+    /// a sign-in.
     pub anonymous: bool,
     /// Where the tab may go. A redirect or navigation anywhere else is stopped before it is sent,
     /// and its target loads as a page of its own.
@@ -356,7 +369,18 @@ pub struct Browser {
     /// The unpacked extensions the user listed, for ssoxy's own browser to load at each start
     /// ([`Browser::use_extensions`]).
     extensions: std::sync::OnceLock<Vec<ExtensionFolder>>,
+    /// Set on [`Browser::sessionless`]: it then runs behind `guard`, which lets it reach public
+    /// addresses, and these hosts (a test's).
+    public_only: std::sync::OnceLock<Vec<String>>,
+    /// The proxy that keeps a `public_only` browser off private addresses, started with it.
+    guard: tokio::sync::OnceCell<crate::guard::Guard>,
+    /// Under [`Via::User`], ssoxy's own browser for a page that needs its scripts and no session
+    /// (ADR 0094).
+    sessionless: std::sync::OnceLock<Arc<Browser>>,
 }
+
+/// A name no site has: ssoxy's browser asking the guard for it shows that it uses the guard.
+const CANARY: &str = "ssoxy-guard.invalid";
 
 /// What a look at the extension found.
 #[derive(Clone)]
@@ -471,6 +495,9 @@ impl Browser {
             reach: Default::default(),
             quiet: Default::default(),
             extensions: Default::default(),
+            public_only: Default::default(),
+            guard: Default::default(),
+            sessionless: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
@@ -544,6 +571,10 @@ impl Browser {
         let held: Vec<Held> = lock(&self.held).drain().map(|(_, h)| h).collect();
         for h in held {
             close_held(h).await;
+        }
+        if let Some(own) = self.sessionless.get() {
+            own.closed.store(true, Ordering::Relaxed);
+            own.drop_profile().await;
         }
         self.drop_profile().await;
     }
@@ -690,6 +721,13 @@ impl Browser {
         disguise_windows(&m, d.clone())
             .await
             .map_err(|e| self.verdict(e))?;
+        if let Some(guard) = self.guard.get()
+            && let Err(e) = prove(&m, &d, guard).await
+        {
+            // Dropping it wouldn't end it: `disguise_windows` holds it too.
+            m.kill();
+            return Err(e);
+        }
         // Taken out first: a batch the browser refuses is dropped, not tried at every start.
         let kept = std::mem::take(&mut *lock(&self.kept));
         let kept: Vec<Value> = (kept.iter())
@@ -722,6 +760,14 @@ impl Browser {
             "--window-size=1920,1040",
         ];
         flags.extend(lang.as_deref());
+        let guarded = match self.public_only.get() {
+            Some(reachable) => {
+                let start = || crate::guard::Guard::start(reachable.clone());
+                Some(self.guard.get_or_try_init(start).await?.flags())
+            }
+            None => None,
+        };
+        flags.extend(guarded.iter().flatten().map(String::as_str));
         // The user's extensions (ADR 0078): the browser gets the flag that lets ssoxy load them
         // only when there is one to load.
         let listed = self.extensions.get().map_or(&[][..], Vec::as_slice);
@@ -734,6 +780,11 @@ impl Browser {
             .call("Browser.getVersion", json!({}), None, cdp::ANSWER)
             .await
         else {
+            // Headless Chrome saves a download to the user's Downloads folder, and a page an
+            // agent picked must leave no file there.
+            let deny = json!({ "behavior": "deny" });
+            mux.call("Browser.setDownloadBehavior", deny, None, COMMAND)
+                .await?;
             // Before the first page, so that no page loads without what the browser accepted.
             notes.extend(crate::extensions::load(&mux, &folders, name).await);
             notes.into_iter().for_each(crate::tools::note);
@@ -823,12 +874,23 @@ impl Browser {
         let page = match self.via {
             Via::User => match self.through_extension(url, load).await {
                 // The user hasn't allowed the site in the extension: a page that needs no session
-                // may load without one (ADR 0066). The user's browser stays the one for the rest.
-                Err(e) if refusal(&e).is_some() => match self.anonymous(url, load).await {
-                    Some(page) => Ok(page),
-                    None => Err(not_allowed(url, e)),
-                },
-                got => got.map_err(|e| not_allowed(url, e)),
+                // may load without one (ADR 0066, 0094). The user's browser stays the one for the
+                // rest.
+                Err(e) if refusal(&e).is_some() => {
+                    match Box::pin(self.anonymous(url, load)).await {
+                        Ok(page) => Ok(page),
+                        Err(why) => {
+                            // The first look was not listed in the popup: the site is one the user
+                            // is asked about now, so one more look lists it.
+                            if load.anonymous {
+                                let _ = extension(url, read_args(load, json!({ "prompt": false })))
+                                    .await;
+                            }
+                            Err(not_allowed(url, e, why))
+                        }
+                    }
+                }
+                got => got.map_err(|e| not_allowed(url, e, None)),
             },
             Via::Own => {
                 // A page whose content is in the response needs no browser. One that the tools
@@ -839,41 +901,101 @@ impl Browser {
                     *lock(&self.last_use) = Instant::now();
                     return got;
                 }
-                let (mux, disguise) = self.own().await?;
-                let page = match Tab::open(mux.clone(), load.isolated, Some(disguise)).await {
-                    Ok(tab) => {
-                        let page = tab.load_and_shoot(url, load).await;
-                        tab.close().await;
-                        page
-                    }
-                    Err(e) => Err(e),
-                };
-                // A browser that said a policy disallows remote debugging is why its page failed,
-                // whatever its last probe was answered just before: the watcher of its stderr sets
-                // `blocked` before it ends the connection.
-                page.map_err(|e| {
-                    self.verdict(match mux.is_blocked() {
-                        true => cdp::Stop::PolicyBlocked.into(),
-                        false => e,
-                    })
-                })
+                self.in_own(url, load).await
             }
         };
         *lock(&self.last_use) = Instant::now();
         page
     }
 
-    /// The page at `url` with no session, from the quiet client, for a site the extension refused:
-    /// when `load` says it may and needs no scripts, and what came back is an answer ([`answers`]).
-    /// `None` for anything else, which stays the user's to allow in the extension: a check, a
-    /// sign-in, an error status, a blank page, a connection that failed, or an address on this
-    /// machine or its network.
-    async fn anonymous(&self, url: &Url, load: &Load) -> Option<Page> {
-        let client = self
-            .anonymous_quiet()
-            .filter(|_| load.anonymous && quiet_fits(load))?;
-        let page = client.fetch(url, load, &self.paced).await.ok()?;
-        answers(&page, &load.marks).then_some(page)
+    /// Loads `url` in a tab of ssoxy's own browser, which `load.isolated` gives a context of its
+    /// own, without cookies.
+    async fn in_own(&self, url: &Url, load: &Load) -> Result<Page> {
+        let (mux, disguise) = self.own().await?;
+        let page = match Tab::open(mux.clone(), load.isolated, Some(disguise)).await {
+            Ok(tab) => {
+                let page = tab.load_and_shoot(url, load).await;
+                tab.close().await;
+                page
+            }
+            Err(e) => Err(e),
+        };
+        // A browser that said a policy disallows remote debugging is why its page failed,
+        // whatever its last probe was answered just before: the watcher of its stderr sets
+        // `blocked` before it ends the connection.
+        page.map_err(|e| {
+            self.verdict(match mux.is_blocked() {
+                true => cdp::Stop::PolicyBlocked.into(),
+                false => e,
+            })
+        })
+    }
+
+    /// ssoxy's own browser for pages read with no session, kept off private addresses.
+    fn sessionless(&self) -> &Arc<Browser> {
+        self.sessionless.get_or_init(|| {
+            let own = Browser::new(self.kind, self.lang.clone(), Via::Own);
+            let _ = own.public_only.set(Vec::new());
+            own
+        })
+    }
+
+    /// The page at `url` with no session, for a site the extension refused (ADR 0066, 0094): from
+    /// the quiet client, or from [`Browser::sessionless`] when the page needs its scripts.
+    /// `Err(None)` when `load` may not go without the session, else why what came back is no
+    /// answer ([`questioned`]), which stays the user's to allow in the extension.
+    async fn anonymous(&self, url: &Url, load: &Load) -> Result<Page, Option<String>> {
+        if !load.anonymous || load.probe || load.probe_request.is_some() || load.shoot.is_some() {
+            return Err(None);
+        }
+        let why = |why: &str| Some(why.to_owned());
+        let private = || why("it is on this machine or your network");
+        let Some(client) = self.anonymous_quiet() else {
+            return Err(why(
+                "reading without your session is off (`web.quiet`, or a proxy)",
+            ));
+        };
+        if quiet_fits(load) {
+            let page = client.fetch(url, load, &self.paced).await.map_err(|e| {
+                match format!("{e:#}").contains("on this machine or its network") {
+                    true => private(),
+                    false => why("the connection failed"),
+                }
+            })?;
+            let marked = load.marks.check(&page, false);
+            if !crate::page::needs_scripts(&page, &Ok(false), &marked) {
+                return answered(page, &load.marks);
+            }
+        }
+        if url.scheme() != "https" {
+            return Err(why(
+                "it needs a browser, which reads only https pages without your session",
+            ));
+        }
+        let own = self.sessionless();
+        let hosts = own.public_only.get().map_or(&[][..], Vec::as_slice);
+        if crate::quiet::reach(url, hosts).is_err() {
+            return Err(private());
+        }
+        let load = Load {
+            isolated: true,
+            hold: false,
+            ..load.clone()
+        };
+        let _tab = own.tabs.acquire().await.map_err(|_| None)?;
+        *lock(&own.last_use) = Instant::now();
+        let got = own.in_own(url, &load).await;
+        *lock(&own.last_use) = Instant::now();
+        let page = got.map_err(|e| {
+            // Chrome's name for it, not the message, which may hold the address asked.
+            let e = format!("{e:#}");
+            let code = e.split_whitespace().find(|w| w.starts_with("net::ERR_"));
+            Some(match code {
+                Some(code) => format!("ssoxy's own browser couldn't load it ({code})"),
+                None => "ssoxy's own browser couldn't load it".to_owned(),
+            })
+        })?;
+        answered(page, &load.marks)
     }
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
@@ -882,8 +1004,10 @@ impl Browser {
         let mut extra = json!({ "keep": load.hold });
         if load.anonymous {
             // A page that may load with no session is tried first, and nobody waits for the
-            // click on it: the popup opens when the call has to wait (ADR 0066).
+            // click on it: the popup opens when the call has to wait (ADR 0066), and doesn't list
+            // a site read that way (ADR 0094; an older extension lists it).
             extra["prompt"] = json!(false);
+            extra["listed"] = json!(false);
         }
         let v = extension(url, read_args(load, extra)).await?;
         let mut page = page_from(&v, url);
@@ -914,17 +1038,20 @@ impl Browser {
 /// The extension's refusal (`e`) of a site the user hasn't allowed in it, as `site_not_allowed`,
 /// with the extension's own text, which names the click, as what to ask the user. Any other
 /// failure as it is.
-fn not_allowed(url: &Url, e: anyhow::Error) -> anyhow::Error {
+fn not_allowed(url: &Url, e: anyhow::Error, unread: Option<String>) -> anyhow::Error {
     let Some(refused) = refusal(&e) else {
         return e;
     };
     let host = url.host_str().unwrap_or_default();
     let message = format!("the user hasn't allowed {host} in the ssoxy extension");
-    Failure::new(Code::SiteNotAllowed, message)
+    let f = Failure::new(Code::SiteNotAllowed, message)
         .host(host)
         .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
-        .user(refused.0.clone())
-        .into()
+        .user(refused.0.clone());
+    match unread {
+        Some(why) => Unread(f, why).into(),
+        None => f.into(),
+    }
 }
 
 /// The extension's refusal inside `e`, when it is one.
@@ -933,18 +1060,59 @@ fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
         .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
 }
 
-/// Whether the page the quiet client fetched with no session is an answer: the site served it
-/// (2xx), it is an HTML page that shows text of its own and needs no scripts, no mark takes it for
-/// a check, a sign-in, a consent page or a block, and it asks for no password. Anything else could
-/// differ with the user's session, or be a check or a sign-in no mark names, and is the user's to
-/// allow in the extension (ADR 0066). A response that isn't a web page (JSON, plain text, a PDF) is
-/// left to the user's browser too: the quiet client doesn't read it.
-fn answers(page: &Page, marks: &Marks) -> bool {
-    (200..300).contains(&page.status)
-        && !crate::page::needs_scripts(page, &Ok(false), &Ok(()))
-        && !crate::page::shows_nothing(page)
-        && !crate::page::asks_for_password(page)
-        && marks.check(page, false).is_ok()
+/// Why a page read with no session is no answer: a mark takes it for a check, a sign-in, a consent
+/// page or a block, it asks for a password, it shows no text, or the site refused it or failed to
+/// serve it. Each could differ with the user's session, and is theirs to allow (ADR 0066). A page
+/// that isn't there (404, 410) is what the site says to anyone. `None` for an answer.
+fn questioned(page: &Page, marks: &Marks) -> Option<String> {
+    if let Err(refused) = marks.check(page, false) {
+        return Some(refused.what().to_owned());
+    }
+    // The browser's own error page (`chrome-error://`) says no status either, and is no page of
+    // the site's.
+    if !matches!(page.url.scheme(), "http" | "https") {
+        return Some("the browser's error page".to_owned());
+    }
+    // A browser that did not say the status (0) read the page all the same.
+    let served = (200..300).contains(&page.status)
+        || matches!(page.status, 404 | 410)
+        || (page.status == 0 && page.tier == Tier::Browser);
+    if !served {
+        return Some(format!("the site answered HTTP {}", page.status));
+    }
+    if crate::page::asks_for_password(page) {
+        return Some("a sign-in form".to_owned());
+    }
+    crate::page::blank(page).then(|| "a page with no text".to_owned())
+}
+
+/// `page`, read with no session, as [`Browser::anonymous`] answers with it.
+fn answered(page: Page, marks: &Marks) -> Result<Page, Option<String>> {
+    match questioned(&page, marks) {
+        Some(why) => Err(Some(why)),
+        None => Ok(Page {
+            anonymous: true,
+            ..page
+        }),
+    }
+}
+
+/// Fails unless ssoxy's browser `mux` goes through `guard`: a policy can give it another proxy, and
+/// the guard only guards what reaches it.
+async fn prove(mux: &Arc<Mux>, disguise: &Arc<Value>, guard: &crate::guard::Guard) -> Result<()> {
+    guard.forget(CANARY);
+    let tab = Tab::open(mux.clone(), true, Some(disguise.clone())).await?;
+    // The load fails either way: what counts is that the guard was asked.
+    let url = format!("https://{CANARY}/");
+    let _ = tab.call("Page.navigate", json!({ "url": url })).await;
+    tab.close().await;
+    if !guard.asked_for(CANARY) {
+        bail!(
+            "ssoxy's browser doesn't use the proxy that keeps it off private addresses: a policy \
+             may set another one"
+        );
+    }
+    Ok(())
 }
 
 /// [`hop_not_allowed`]'s failure, marked: there is no site to allow, so nothing waits for the user
@@ -959,6 +1127,19 @@ impl std::fmt::Display for Hop {
 }
 
 impl std::error::Error for Hop {}
+
+/// [`not_allowed`]'s failure of a page that couldn't be read with no session either, and why
+/// (ADR 0094). Not a field of [`Failure`]: that is returned everywhere, and has no room.
+#[derive(Debug)]
+pub(crate) struct Unread(pub(crate) Failure, pub(crate) String);
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unread {}
 
 /// A page whose tab went on to a site the browser hides from ssoxy, because the user hasn't
 /// allowed it in the extension: the extension closed the tab unread and could not say which site.
@@ -1247,6 +1428,7 @@ fn page_from(v: &Value, asked: &Url) -> Page {
         tier: Tier::Browser,
         headers: String::new(),
         shot: None,
+        anonymous: false,
     }
 }
 
@@ -1442,7 +1624,12 @@ impl Tab {
                 let made = mux
                     .call("Target.createBrowserContext", params, None, COMMAND)
                     .await?;
-                made["browserContextId"].as_str().map(str::to_owned)
+                let id = made["browserContextId"].as_str().map(str::to_owned);
+                // A context takes none of the browser's ([`Browser::launch`]).
+                let deny = json!({ "behavior": "deny", "browserContextId": &id });
+                mux.call("Browser.setDownloadBehavior", deny, None, COMMAND)
+                    .await?;
+                id
             }
             false => None,
         };
@@ -1502,14 +1689,22 @@ impl Tab {
         disguise_frames(self.mux.clone(), watch, d, self.open.frames.clone()).await
     }
 
-    /// Stops the tab's top-level requests to hosts outside `scope` before they go out:
-    /// `Fetch` pauses each one, each redirect hop included, and one outside is failed and kept.
-    /// The first host it stopped, once it has.
-    pub(crate) async fn guard(&self, scope: &Scope) -> Result<Arc<Mutex<Option<Url>>>> {
-        let left: Arc<Mutex<Option<Url>>> = Arc::default();
+    /// Stops requests for documents before they go out: `Fetch` pauses each one, each redirect
+    /// hop included. With `kept`, the tab's own page stays on its hosts. With `public`, a document
+    /// of a host outside it loads only from the public internet ([`crate::guard::private`]). What
+    /// stopped the tab's own page first, once something has.
+    pub(crate) async fn guard(
+        &self,
+        kept: Option<&Scope>,
+        public: Option<&Scope>,
+    ) -> Result<Arc<Mutex<Option<Stopped>>>> {
+        let stopped: Arc<Mutex<Option<Stopped>>> = Arc::default();
         let mut events = self.mux.events(&self.session);
         let (mux, session, main) = (self.mux.clone(), self.session.clone(), self.target.clone());
-        let (scope, out) = (scope.clone(), left.clone());
+        if let Some(public) = public {
+            let _ = self.open.frames.public.set(public.clone());
+        }
+        let (kept, public, out) = (kept.cloned(), public.cloned(), stopped.clone());
         tokio::spawn(async move {
             while let Some(ev) = events.recv().await {
                 if ev["method"] != "Fetch.requestPaused" {
@@ -1519,28 +1714,38 @@ impl Tab {
                 let to = p["request"]["url"]
                     .as_str()
                     .and_then(|u| Url::parse(u).ok());
-                // The tab's own page only: frames keep loading as the page asks.
-                let stop = p["frameId"].as_str() == Some(main.as_str())
-                    && to.as_ref().is_some_and(|u| outside(&scope, u));
+                let own = p["frameId"].as_str() == Some(main.as_str());
+                let private = match (&to, &public) {
+                    (Some(to), Some(public)) => off_limits(to, public).await,
+                    _ => false,
+                };
+                let why = match to {
+                    Some(to) if private => Some(Stopped::Private(to)),
+                    // The tab's own page only: frames keep loading as the page asks.
+                    Some(to) if own && kept.as_ref().is_some_and(|s| outside(s, &to)) => {
+                        Some(Stopped::Left(to))
+                    }
+                    _ => None,
+                };
                 let id = p["requestId"].clone();
-                let (method, params) = match (stop, to) {
-                    (true, Some(to)) => {
-                        lock(&out).get_or_insert(to);
+                let (method, params) = match why {
+                    Some(why) => {
+                        if own {
+                            lock(&out).get_or_insert(why);
+                        }
                         let reason = "BlockedByClient";
                         (
                             "Fetch.failRequest",
                             json!({ "requestId": id, "errorReason": reason }),
                         )
                     }
-                    _ => ("Fetch.continueRequest", json!({ "requestId": id })),
+                    None => ("Fetch.continueRequest", json!({ "requestId": id })),
                 };
                 let _ = mux.call(method, params, Some(&session), COMMAND).await;
             }
         });
-        let patterns = json!([{ "resourceType": "Document", "requestStage": "Request" }]);
-        self.call("Fetch.enable", json!({ "patterns": patterns }))
-            .await?;
-        Ok(left)
+        self.call("Fetch.enable", documents()).await?;
+        Ok(stopped)
     }
 
     /// Lets the tab go anywhere again.
@@ -1830,17 +2035,24 @@ impl Tab {
     /// Loads `url` as [`Tab::load`] does, kept within `load.scope` when it isn't isolated, and
     /// waits for its content without reading it.
     pub(crate) async fn go(&self, url: &Url, load: &Load) -> Result<()> {
-        let left = match load.isolated {
-            true => None,
-            false => Some(self.guard(&load.scope).await?),
+        let kept = (!load.isolated).then_some(&load.scope);
+        let public = load.public_outside_scope.then_some(&load.scope);
+        let stopped = match kept.is_some() || public.is_some() {
+            true => Some(self.guard(kept, public).await?),
+            false => None,
         };
-        let left = || left.as_ref().and_then(|l| lock(l).clone());
-        let escaped = |to: Url| -> anyhow::Error { Escaped { to }.into() };
+        let stopped = || {
+            let to = stopped.as_ref().and_then(|s| lock(s).clone());
+            to.map(|stopped| match stopped {
+                Stopped::Left(to) => anyhow::Error::from(Escaped { to }),
+                Stopped::Private(to) => crate::guard::not_allowed_here(&to),
+            })
+        };
         let nav = self
             .call("Page.navigate", json!({ "url": url.as_str() }))
             .await;
-        if let Some(to) = left() {
-            return Err(escaped(to));
+        if let Some(e) = stopped() {
+            return Err(e);
         }
         if let Some(err) = nav?["errorText"].as_str().filter(|e| !e.is_empty()) {
             bail!("{} did not load: {err}", crate::page::short(url.as_str()));
@@ -1852,8 +2064,8 @@ impl Tab {
             self.quiet_down(&load.marks, shoot.selector.as_deref())
                 .await;
         }
-        if let Some(to) = left() {
-            return Err(escaped(to));
+        if let Some(e) = stopped() {
+            return Err(e);
         }
         if let Some(why) = lock(&self.open.frames.failed).clone() {
             bail!(
@@ -1970,6 +2182,33 @@ pub(crate) async fn pace(paced: &Mutex<HashMap<String, Instant>>, host: &str, ga
     tokio::time::sleep(wait).await;
 }
 
+/// The pattern that has `Fetch` pause each document request.
+fn documents() -> Value {
+    json!({ "patterns": [{ "resourceType": "Document", "requestStage": "Request" }] })
+}
+
+/// Whether `to` is on this machine or its network and `public` doesn't name its host (ADR 0094).
+async fn off_limits(to: &Url, public: &Scope) -> bool {
+    !public.allows(to.host_str().unwrap_or_default()) && crate::guard::private(to).await
+}
+
+/// Lets the request `ev` paused at `session` go on, or fails it when it is [`off_limits`].
+async fn answer_frame(mux: Arc<Mux>, session: String, ev: Value, public: Scope) {
+    let p = &ev["params"];
+    let to = p["request"]["url"]
+        .as_str()
+        .and_then(|u| Url::parse(u).ok());
+    let id = p["requestId"].clone();
+    let (method, params) = match to {
+        Some(to) if off_limits(&to, &public).await => (
+            "Fetch.failRequest",
+            json!({ "requestId": id, "errorReason": "BlockedByClient" }),
+        ),
+        _ => ("Fetch.continueRequest", json!({ "requestId": id })),
+    };
+    let _ = mux.call(method, params, Some(&session), COMMAND).await;
+}
+
 /// The frames and workers a tab started, as [`disguise_frames`] watches them.
 #[derive(Default)]
 struct Frames {
@@ -1977,6 +2216,9 @@ struct Frames {
     watched: Mutex<Option<Vec<String>>>,
     /// Why one of them runs without the disguise, once one does: the tab's load fails with it.
     failed: Mutex<Option<String>>,
+    /// [`Tab::guard`]'s `public`, for a frame in a process of its own: what it asks for isn't the
+    /// tab's to pause.
+    public: std::sync::OnceLock<Scope>,
 }
 
 impl Frames {
@@ -1984,6 +2226,7 @@ impl Frames {
         Frames {
             watched: Mutex::new(Some(Vec::new())),
             failed: Mutex::default(),
+            public: std::sync::OnceLock::new(),
         }
     }
 }
@@ -2156,7 +2399,7 @@ fn listen(mux: &Arc<Mux>, session: &str, disguise: Arc<Value>, frames: Arc<Frame
         watched.push(session.to_owned());
         mux.events(session)
     };
-    let mux = mux.clone();
+    let (mux, session) = (mux.clone(), session.to_owned());
     tokio::spawn(async move {
         while let Some(ev) = events.recv().await {
             let p = &ev["params"];
@@ -2172,6 +2415,12 @@ fn listen(mux: &Arc<Mux>, session: &str, disguise: Arc<Value>, frames: Arc<Frame
                         disguise,
                         frames,
                     ));
+                }
+                Some("Fetch.requestPaused") => {
+                    if let Some(public) = frames.public.get() {
+                        let session = session.clone();
+                        tokio::spawn(answer_frame(mux.clone(), session, ev, public.clone()));
+                    }
                 }
                 Some("Target.detachedFromTarget") => {
                     mux.unlisten(&started);
@@ -2208,6 +2457,9 @@ async fn disguise_target(
                 frames.clone(),
             )
             .await?;
+            if kind != "worker" && frames.public.get().is_some() {
+                call("Fetch.enable", documents()).await?;
+            }
             let _ = resume.await;
         } else {
             // Sent ahead of the resume, and answered once it runs.
@@ -2388,9 +2640,11 @@ pub(crate) mod tests {
         };
         let page = b.anonymous(&at(port), &may).await.unwrap();
         assert_eq!(page.tier, Tier::Quiet);
+        assert!(page.anonymous);
         assert!(page.html.contains("words of the page"));
         assert_eq!(hits.load(Ordering::Relaxed), 1);
-        // A load that doesn't say it may, or that needs scripts, never sends a request.
+        // A load that doesn't say it may never sends a request, and neither does one that needs a
+        // browser for a page that isn't https: ssoxy's own reads only https without a session.
         let render = Load {
             render: true,
             ..may.clone()
@@ -2399,12 +2653,17 @@ pub(crate) mod tests {
             scroll: 3,
             ..may.clone()
         };
-        for load in [&Load::default(), &render, &scroll] {
-            assert!(b.anonymous(&at(port), load).await.is_none());
+        assert!(matches!(
+            b.anonymous(&at(port), &Load::default()).await,
+            Err(None)
+        ));
+        for load in [&render, &scroll] {
+            let why = b.anonymous(&at(port), load).await.unwrap_err().unwrap();
+            assert!(why.contains("needs a browser"), "{why}");
         }
         assert_eq!(hits.load(Ordering::Relaxed), 1);
-        // What came back is not an answer: the site said 404 to nobody.
-        assert!(b.anonymous(&at(gone), &may).await.is_none());
+        // A page that isn't there is what the site says to anyone.
+        assert_eq!(b.anonymous(&at(gone), &may).await.unwrap().status, 404);
     }
 
     #[test]
@@ -2416,33 +2675,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_page_the_quiet_client_got_with_no_session_is_an_answer_only_when_nothing_questions_it() {
+    fn a_page_read_with_no_session_is_an_answer_only_when_nothing_questions_it() {
         let page = |status: u16, html: &str| Page {
             status,
-            tier: Tier::Quiet,
             ..Page::from_html("https://docs.test/a", html)
         };
         let text = "<main>".to_owned() + &"words of the page ".repeat(20) + "</main>";
         let marks = Marks::default();
-        assert!(answers(&page(200, &text), &marks));
-        // An error status is what the site said to nobody: it may say another to the user.
-        for status in [301, 401, 403, 404, 429, 500] {
-            assert!(!answers(&page(status, &text), &marks), "{status}");
+        // A page that isn't there is what the site says to anyone; 0 is a browser that didn't say.
+        for status in [0, 200, 404, 410] {
+            assert_eq!(questioned(&page(status, &text), &marks), None, "{status}");
+        }
+        // The browser's own error page says 0 too.
+        let error = Page {
+            url: Url::parse("chrome-error://chromewebdata/").unwrap(),
+            ..page(0, &text)
+        };
+        assert!(questioned(&error, &marks).is_some());
+        // Another error status is what the site said to nobody: it may say another to the user.
+        for status in [301, 401, 403, 429, 500] {
+            assert!(
+                questioned(&page(status, &text), &marks).is_some(),
+                "{status}"
+            );
         }
         // A blank page may be a check no mark names.
-        assert!(!answers(&page(200, "<html><body></body></html>"), &marks));
-        // A sign-in form no mark names, and a page its scripts draw, are the user's browser's.
+        let blank = page(200, "<html><body></body></html>");
+        assert_eq!(questioned(&blank, &marks).unwrap(), "a page with no text");
+        // A sign-in form no mark names is the user's browser's.
         let login = format!("{text}<form><input type=\"password\" name=\"p\"></form>");
-        assert!(!answers(&page(200, &login), &marks));
-        let shell = "<noscript>Please enable JavaScript</noscript><div id=root></div>\
-                     <script src=app.js></script>";
-        assert!(!answers(&page(200, shell), &marks));
-        // And a response that is no web page, which the quiet client doesn't read.
-        let json = Page {
-            content_type: "application/json".into(),
-            ..page(200, "{\"a\": 1}")
-        };
-        assert!(!answers(&json, &marks));
+        assert_eq!(
+            questioned(&page(200, &login), &marks).unwrap(),
+            "a sign-in form"
+        );
         // A mark that names a sign-in or a check.
         let marks = Marks {
             sign_in: crate::page::Mark {
@@ -2451,7 +2716,10 @@ pub(crate) mod tests {
             },
             ..Marks::default()
         };
-        assert!(!answers(&page(200, &text), &marks));
+        assert_eq!(
+            questioned(&page(200, &text), &marks).unwrap(),
+            "a sign-in page"
+        );
     }
 
     #[test]
@@ -2534,6 +2802,245 @@ pub(crate) mod tests {
         let e = b.own().await.err().unwrap();
         assert_eq!(e.to_string(), "ssoxy web is stopping");
         assert!(b.profile_dir().is_none());
+    }
+
+    /// ADR 0094: ssoxy's browser for pages read with no session reaches nothing on this machine,
+    /// by address or by name. It starts only once it was seen to use the guard (`prove`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_browser_for_pages_read_with_no_session_reaches_nothing_on_this_machine() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let (port, hits) = serve_html(200, "<main>the router's page</main>".into()).await;
+        let load = Load {
+            isolated: true,
+            ..Load::default()
+        };
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        let own = b.sessionless();
+        own.own().await.expect("a browser that uses the guard");
+        for address in [
+            "http://127.0.0.1",
+            "http://localhost",
+            "https://127.0.0.1",
+            "https://localhost",
+        ] {
+            let url = Url::parse(&format!("{address}:{port}/")).unwrap();
+            let got = own.in_own(&url, &load).await;
+            let read = got.map(|p| p.html).unwrap_or_default();
+            assert!(!read.contains("router"), "{url}: {read}");
+        }
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        b.shutdown().await;
+        // Told that the address is a test's, the same browser connects: the tunnel carries it.
+        // (The server speaks no TLS, so the load itself still fails.)
+        let own = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        own.public_only.set(vec!["127.0.0.1".to_owned()]).unwrap();
+        let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+        let _ = own.in_own(&url, &load).await;
+        assert!(hits.load(Ordering::Relaxed) > 0);
+        own.shutdown().await;
+    }
+
+    /// ADR 0094: WebRTC is UDP, which no proxy carries, so the guarded browser sends none. One
+    /// with no guard does, which shows that the listener would hear it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_browser_for_pages_read_with_no_session_sends_no_udp() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = udp.local_addr().unwrap().port();
+        let call = format!(
+            "(async () => {{ const pc = new RTCPeerConnection(\
+             {{ iceServers: [{{ urls: 'stun:127.0.0.1:{port}' }}] }}); \
+             pc.createDataChannel('x'); \
+             await pc.setLocalDescription(await pc.createOffer()); \
+             await new Promise(r => setTimeout(r, 3000)); pc.close(); }})()"
+        );
+        for guarded in [true, false] {
+            let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+            if guarded {
+                b.public_only.set(Vec::new()).unwrap();
+            }
+            let (mux, disguise) = b.own().await.unwrap();
+            let tab = Tab::open(mux, true, Some(disguise)).await.unwrap();
+            tab.eval(&call).await.unwrap();
+            let mut datagram = [0u8; 1500];
+            let heard = udp.recv_from(&mut datagram);
+            let heard = tokio::time::timeout(Duration::from_secs(1), heard).await;
+            assert_eq!(heard.is_ok(), !guarded, "guarded: {guarded}");
+            tab.close().await;
+            b.shutdown().await;
+        }
+    }
+
+    /// The guard remembers what it was asked, so a browser started later has to ask again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_browser_that_skips_the_guard_is_found_out_after_an_earlier_one_used_it() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let guarded = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        guarded.public_only.set(Vec::new()).unwrap();
+        guarded.own().await.expect("a browser that uses the guard");
+        // One that doesn't go through it, as one a policy gives another proxy.
+        let plain = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let (mux, disguise) = plain.own().await.unwrap();
+        let guard = guarded.guard.get().unwrap();
+        let e = prove(&mux, &disguise, guard).await.unwrap_err();
+        assert!(e.to_string().contains("doesn't use the proxy"), "{e}");
+        guarded.shutdown().await;
+        plain.shutdown().await;
+    }
+
+    /// A page must not leave a file on the user's disk (ADR 0094), in the profile's own context
+    /// or in a private one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ssoxys_browser_saves_no_download() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::Relaxed);
+                let _ = tcp.read(&mut [0u8; 4096]).await;
+                let out = "HTTP/1.1 200 OK\r\nConnection: close\r\n\
+                           Content-Type: application/octet-stream\r\n\
+                           Content-Length: 4\r\n\r\nfile";
+                let _ = tcp.write_all(out.as_bytes()).await;
+            }
+        });
+        // Should a download be saved after all, it lands here and not in the user's folder.
+        let saved = tempfile::tempdir().unwrap();
+        let profile = Profile::new().unwrap();
+        let settings = profile.dir.path().join("Default");
+        std::fs::create_dir(&settings).unwrap();
+        let prefs = json!({ "download": {
+            "default_directory": saved.path(),
+            "prompt_for_download": false,
+        } });
+        std::fs::write(settings.join("Preferences"), prefs.to_string()).unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let mux = Arc::new(b.launch(profile.dir.path()).await.unwrap());
+        for isolated in [false, true] {
+            let tab = Tab::open(mux.clone(), isolated, None).await.unwrap();
+            let url = format!("http://127.0.0.1:{port}/file.bin");
+            let _ = tab.call("Page.navigate", json!({ "url": url })).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tab.close().await;
+        }
+        assert!(asked.load(Ordering::Relaxed) >= 2);
+        let files: Vec<_> = std::fs::read_dir(saved.path()).unwrap().collect();
+        assert!(files.is_empty(), "{files:?}");
+        mux.kill();
+    }
+
+    /// ADR 0094: in ssoxy's own browser a host outside `allow` reaches nothing on this machine,
+    /// by address, by name, by a redirect or in a frame.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ssoxys_browser_reaches_this_machine_only_for_a_host_in_allow() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = tcp.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    // A connection Chrome opens ahead and sends nothing on is no request.
+                    let Some(path) = head.split(' ').nth(1).map(str::to_owned) else {
+                        return;
+                    };
+                    let inside = format!("http://127.0.0.1:{port}/secret");
+                    let deep = format!("http://app.localhost:{port}/deep");
+                    // A page on another site, so in a process of its own.
+                    let across = |path: &str| {
+                        format!(
+                            "<main>outer<iframe src='http://127.0.0.1:{port}{path}'></iframe></main>"
+                        )
+                    };
+                    let (status, body) = match path.as_str() {
+                        "/nests" => ("200 OK", across("/middle")),
+                        "/middle" => ("200 OK", format!("<iframe src='{deep}'></iframe>")),
+                        "/moves" => ("200 OK", across("/leaves")),
+                        "/leaves" => ("200 OK", format!("<script>location = '{deep}'</script>")),
+                        "/go" => ("302 Found", String::new()),
+                        "/frame" => (
+                            "200 OK",
+                            format!("<main>start<iframe src='{inside}'></iframe></main>"),
+                        ),
+                        _ => ("200 OK", "<main>the router's page</main>".to_owned()),
+                    };
+                    lock(&seen).push(path);
+                    let out = format!(
+                        "HTTP/1.1 {status}\r\nLocation: {inside}\r\nContent-Type: text/html\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = tcp.write_all(out.as_bytes()).await;
+                });
+            }
+        });
+        let at =
+            |host: &str, path: &str| Url::parse(&format!("http://{host}:{port}{path}")).unwrap();
+        let load = |allow: &[&str]| Load {
+            isolated: true,
+            public_outside_scope: true,
+            scope: Scope::new(allow.iter().map(|h| (*h).to_owned())),
+            ..Load::default()
+        };
+        let secrets = || lock(&asked).iter().filter(|p| *p == "/secret").count();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        for host in ["127.0.0.1", "localhost"] {
+            let e = b.open(&at(host, "/secret"), load(&[])).await.unwrap_err();
+            assert_eq!(Failure::of(&e).code, Code::SiteNotAllowed, "{e:#}");
+        }
+        assert!(lock(&asked).is_empty(), "{:?}", lock(&asked));
+        // `localhost` allowed and `127.0.0.1` not: neither a redirect nor a frame gets there.
+        let only = load(&["localhost"]);
+        let e = b.open(&at("localhost", "/go"), only.clone()).await;
+        let e = e.unwrap_err();
+        assert!(e.to_string().starts_with("127.0.0.1 is an address"), "{e}");
+        let page = b.open(&at("localhost", "/frame"), only).await.unwrap();
+        assert!(page.html.contains("start"), "{}", page.html);
+        assert_eq!(secrets(), 0);
+        // Allowed, it loads.
+        let page = b
+            .open(&at("127.0.0.1", "/secret"), load(&["127.0.0.1"]))
+            .await;
+        assert!(page.unwrap().html.contains("router"));
+        assert_eq!(secrets(), 1);
+        // Inside another site's frame too: a frame of its own, and where it goes next.
+        let deeps = || lock(&asked).iter().filter(|p| *p == "/deep").count();
+        for (allow, expected) in [
+            (&["localhost", "127.0.0.1"][..], 0),
+            (&["localhost", "127.0.0.1", "app.localhost"][..], 2),
+        ] {
+            for path in ["/nests", "/moves"] {
+                b.open(&at("localhost", path), load(allow)).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            assert_eq!(deeps(), expected, "{allow:?}: {:?}", lock(&asked));
+        }
+        b.shutdown().await;
     }
 
     /// ssoxy's own browser quits when idle and starts again on the same profile (ADR 0078). Each
@@ -3070,7 +3577,7 @@ pub(crate) mod tests {
                     icon and click \"Allow *.duckduckgo.com\".";
         let refused = anyhow::Error::from(ssoxy_extension::NotAllowed(text.into()));
         let url = Url::parse("https://html.duckduckgo.com/html/?q=x").unwrap();
-        let f = Failure::of(&not_allowed(&url, refused));
+        let f = Failure::of(&not_allowed(&url, refused, None));
         assert_eq!(f.code, Code::SiteNotAllowed);
         assert_eq!(f.user.as_deref(), Some(text));
         assert!(!f.message.contains("Open https"), "{f:?}");

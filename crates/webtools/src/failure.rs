@@ -176,6 +176,11 @@ impl Failure {
                                 ..h.0.clone()
                             })
                     })
+                    .or_else(|| {
+                        cause
+                            .downcast_ref::<crate::browser::Unread>()
+                            .map(|u| u.0.clone())
+                    })
                     .or_else(|| cause.downcast_ref::<Refusal>().map(Failure::from))
                     .or_else(|| {
                         let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;
