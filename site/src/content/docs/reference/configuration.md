@@ -141,8 +141,8 @@ own browser, so a site works the same everywhere or fails the same way:
   ([ADR 0094](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0094-pages-that-need-no-session-never-ask.md)).
 - `ssoxy allow add <host>...` adds hosts and keeps your comments and layout; `ssoxy allow remove`
   takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them (`--json` for the file and the list as data). A
-  URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`
-  writes the list too, which also lets `ssoxy run`, `mcp`, `request` and `cookies` read that host's cookies.
+  URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`,
+  and **Allow** on its card, write the list too, which also lets `ssoxy run`, `mcp`, `request` and `cookies` read that host's cookies.
 - `ssoxy web` with the extension loads every page in your browser behind the extension's own
   permission for the site ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)),
   so `allow` doesn't gate it: that permission is a gate only you can open, so it is the one check

@@ -310,10 +310,13 @@ permission beyond the Accessibility one ssoxy already uses to type.
 ### The overlay
 
 The overlay card (`ssoxy overlay`, [ADR 0057](docs/adr/0057-overlay.md)) is one process per user that
-draws what ssoxy waits for. It approves nothing: its buttons are four fixed ones that only report a
-click back to the ssoxy process that showed the card, and a question that needs your yes is still a
-dialog or the extension's popup. A program running as you can connect to it and show a card, as it
-could already show its own window, but cannot make one that asks you to approve anything.
+draws what ssoxy waits for. Its buttons are five fixed ones that only report a click back to the
+ssoxy process that showed the card. One approves something, **Allow**, which makes that process add
+the host on the card to `allow` ([ADR 0095](docs/adr/0095-allow-from-the-card.md)): it takes a
+pointer click only, so an agent that controls your screen could press it, as it could in ssoxy's
+own dialog. The extension's permission is granted only in its popup. A program running as you can
+connect to the overlay and show a card, as it could already show its own window; a click on it goes
+to that program, not to ssoxy.
 
 - The endpoint is a named pipe (Windows) whose ACL names only your account, refuses remote clients
   and is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so no other user can take its name before it;
@@ -729,7 +732,8 @@ only the user can open, from a click in the extension's popup, and a tab there s
 site: a redirect to another one ends the load (ADR 0030, ADR 0040;
 [#225](https://github.com/felipecrs/ssoxy/issues/225) asks whether `allow` should gate it too). When the user
 answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
-`allow`. Only the MCP host's form answers it: no tool argument can add a host.
+`allow`. Only the MCP host's form, or your click on ssoxy's card, answers it: no tool argument can
+add a host.
 
 Under the extension, a page on a site the user hasn't allowed in it first loads in ssoxy's quiet
 client with no session at all (ADR 0066), so that an agent can read the public web without a click
@@ -777,7 +781,8 @@ What stops an agent from widening it, and what doesn't:
 - No MCP tool writes `allow` without the user's yes, and no tool argument is a yes. It is written
   after their answer to the question a web tool asks in their MCP host ("Always allow"), or to the
   one `request_access` asks there or, when the host can't ask, in ssoxy's own dialog
-  ([ADR 0093](docs/adr/0093-one-mcp-server.md)). `request_access` takes exact hosts only, up to 20,
+  ([ADR 0093](docs/adr/0093-one-mcp-server.md)), or after their click on **Allow** on ssoxy's card
+  ([ADR 0095](docs/adr/0095-allow-from-the-card.md)). `request_access` takes exact hosts only, up to 20,
   and its question names each one. Its answer is a required choice, so an MCP host that accepts
   by itself a form with nothing to fill in grants nothing. A "no" holds until the server
   restarts, so the agent can't keep asking.

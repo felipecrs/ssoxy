@@ -25,8 +25,9 @@ It depends on what else the agent has.
   a site's session only when its host is in [`allow`](/reference/configuration/#allowed-sites). So
   does ssoxy's own browser, where your **Allow once**, or your yes to an action run, also lets a
   session in, for that call or run. Only you add to `allow`: `ssoxy allow add`, **Always allow** when
-  a web tool asks in your MCP host, or your yes when an agent calls `request_access`, whose question
-  names every host. No tool argument can.
+  a web tool asks in your MCP host, **Allow** on [ssoxy's card](/reference/dialogs-and-notifications/#notifications),
+  or your yes when an agent calls `request_access`, whose question names every host. No tool
+  argument can.
 - **Limits.** [`limits`](/reference/configuration/#limits) narrows an allowed host to `GET` and
   `HEAD`, to paths you name, or both, and `ssoxy web` runs no action on a narrowed host. The
   ssoxy program enforces it, and only you write it.
@@ -62,6 +63,8 @@ No dialog asks before each use of a site you already allowed.
   rebinding), and so may what a loaded page fetches. Both go
   [by range](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#ssoxy-web), so a global IPv6
   address of your machine or network still gets through.
+- **An agent that controls your screen.** It can click **Allow** on ssoxy's card, or answer
+  ssoxy's dialogs, as you would.
 - **Broad entries.** `*.example.com` covers every host under it, and `*` in `allow` covers every site.
 - **A host that answers for you.** The form for an action run comes with every item ticked, so an
   MCP host that accepts forms on its own, with their defaults, confirms the run. **Allow once**,

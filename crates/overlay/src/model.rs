@@ -22,6 +22,9 @@ pub enum Phase {
     NeedsYou { reason: String },
     /// The extension has no permission for the site yet (ADR 0049): the user clicks Allow in it.
     AllowInExtension,
+    /// A page needs the user's session and the host isn't in `allow`: the card's **Allow** button
+    /// adds it (ADR 0095).
+    NotInAllow,
     /// It worked. `note` is one short line ("Cookies found. Carrying on.").
     Done { note: String },
     /// It did not. `why` is one short line, the first line of ssoxy's own error.
@@ -34,7 +37,8 @@ pub enum Phase {
 }
 
 /// What a card's buttons can be. A closed list with fixed labels: whoever shows a card cannot make
-/// the overlay say anything else on a button, so it can never offer to approve something.
+/// the overlay say anything else on a button. The one that approves, `Allow`, is never the default
+/// and no key presses it (ADR 0095).
 /// The overlay only reports a click; the ssoxy process that showed the card does what it means.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +47,7 @@ pub enum ButtonKind {
     OpenBrowser,
     OpenPage,
     StopWaiting,
+    Allow,
 }
 
 impl ButtonKind {
@@ -52,6 +57,7 @@ impl ButtonKind {
             Self::OpenBrowser => "Open browser",
             Self::OpenPage => "Open page",
             Self::StopWaiting => "Stop waiting",
+            Self::Allow => "Allow",
         }
     }
 }
@@ -97,6 +103,7 @@ impl Card {
             Phase::NoCookie { .. } => format!("No sign-in cookie yet for {host}"),
             Phase::NeedsYou { .. } => format!("{host} needs you"),
             Phase::AllowInExtension => format!("Allow {host} in the ssoxy extension"),
+            Phase::NotInAllow => format!("Let ssoxy use your session on {host}?"),
             Phase::Done { .. } => format!("Signed in to {host}"),
             Phase::Failed { .. } => format!("Could not read your session for {host}"),
             Phase::TimedOut => format!("Stopped waiting for {host}"),
@@ -123,6 +130,9 @@ impl Card {
             Phase::AllowInExtension => format!(
                 "Click the ssoxy icon in {browser}, then Allow. ssoxy carries on by itself."
             ),
+            Phase::NotInAllow => "Allow adds it to your allow list: every agent and command can \
+                                  then use your session there, until you remove it."
+                .into(),
             Phase::Done { note } => note.clone(),
             Phase::Failed { why } => why.clone(),
             Phase::TimedOut => format!("Nothing after {clock}. Run the command again to retry."),
@@ -172,6 +182,7 @@ impl Card {
             | Phase::Renewing
             | Phase::WaitingSignIn
             | Phase::AllowInExtension
+            | Phase::NotInAllow
             | Phase::TimedOut => {}
         }
         self.buttons.truncate(3);
@@ -208,6 +219,7 @@ impl Phase {
             Self::NoCookie { .. } => vec![ButtonKind::OpenSignIn, ButtonKind::StopWaiting],
             Self::NeedsYou { .. } => vec![ButtonKind::OpenPage],
             Self::AllowInExtension => vec![ButtonKind::OpenBrowser],
+            Self::NotInAllow => vec![ButtonKind::Allow],
             Self::Done { .. } | Self::Failed { .. } | Self::TimedOut => vec![],
         }
     }

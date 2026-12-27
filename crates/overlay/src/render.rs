@@ -287,11 +287,16 @@ impl Scene {
 /// Lays a card's text out in egui, to know its height before anything is drawn.
 fn lay_out(ui: &egui::Ui, card: &Card, waited: Duration, pal: &Palette) -> Laid {
     let p = ui.painter();
+    // The host is what the user says yes to: never cut (ADR 0095).
+    let title_rows = match card.phase {
+        Phase::NotInAllow => usize::MAX,
+        _ => TITLE_ROWS,
+    };
     let title = p.layout_job(text_job(
         &card.title(),
         FontId::new(13.0, semibold()),
         color(pal.fg),
-        TITLE_ROWS,
+        title_rows,
     ));
     let detail = p.layout_job(text_job(
         &card.detail(waited),
@@ -381,14 +386,23 @@ fn draw_card(
     for (n, (kind, label)) in laid.buttons.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(label.size().x + 24.0, BUTTON_H));
         x += r.width() + 8.0;
+        // Allow only takes a pointer: not focusable, so neither Enter nor Space can press it, and
+        // never the filled button, which reads as the default (ADR 0095).
+        let allows = *kind == ButtonKind::Allow;
+        let sense = match (live, allows) {
+            (false, _) => Sense::hover(),
+            (true, true) => Sense::CLICK,
+            (true, false) => Sense::click(),
+        };
         let resp = ui.interact(
             r,
             egui::Id::new(("overlay-button", index, *kind as u8)),
-            if live { Sense::click() } else { Sense::hover() },
+            sense,
         );
         let hot = live && resp.hovered();
         hit.pointing |= hot;
-        let (fill, ink) = if n == 0 {
+        let filled = n == 0 && !allows;
+        let (fill, ink) = if filled {
             (
                 if hot {
                     shade(pal.accent, 0.82)
@@ -408,7 +422,7 @@ fn draw_card(
             )
         };
         p.rect_filled(r, 7.0, fill);
-        if n > 0 {
+        if !filled {
             p.rect_stroke(
                 r,
                 7.0,
@@ -496,7 +510,9 @@ fn icon(p: &egui::Painter, c: Pos2, phase: &Phase, since: Duration, opts: &Optio
         | Phase::WaitingSignIn
         | Phase::AllowInExtension
         | Phase::Notice { .. } => pal.accent,
-        Phase::NoCookie { .. } | Phase::NeedsYou { .. } | Phase::TimedOut => pal.warn,
+        Phase::NoCookie { .. } | Phase::NeedsYou { .. } | Phase::NotInAllow | Phase::TimedOut => {
+            pal.warn
+        }
         Phase::Done { .. } => pal.ok,
         Phase::Failed { .. } => pal.bad,
     };
@@ -513,7 +529,7 @@ fn icon(p: &egui::Painter, c: Pos2, phase: &Phase, since: Duration, opts: &Optio
             spinner(p, c, tone, since, calm);
             pulse(p, c, tone, since, calm);
         }
-        Phase::NeedsYou { .. } => {
+        Phase::NeedsYou { .. } | Phase::NotInAllow => {
             pulse(p, c, tone, since, calm);
             p.circle_filled(c, 14.0, color(tone));
             line(p, &[v(0.0, -6.0), v(0.0, 1.5)], 2.4, white);

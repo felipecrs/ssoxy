@@ -179,7 +179,7 @@ impl Scene {
                 Phase::Opening | Phase::AllowInExtension | Phase::Renewing => (true, false),
                 Phase::Notice { .. } => (false, false),
                 Phase::WaitingSignIn | Phase::NoCookie { .. } => (true, true),
-                Phase::NeedsYou { .. } => (true, false),
+                Phase::NeedsYou { .. } | Phase::NotInAllow => (true, false),
                 Phase::Done { .. } => (
                     since < anim::CHECK + Duration::from_millis(300) || since < anim::RING,
                     false,

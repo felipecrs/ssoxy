@@ -24,7 +24,8 @@ more. It defends against callers that don't share your access:
 - Other sites never get your cookies: ssoxy reads only the browser the extension runs in, or the
   one you pick with `--browser`, and sends cookies only to the site you name.
 - `ssoxy run`, `mcp <url>`, `request` and `cookies` read a site's cookies only if its host is in
-  your `allow` list, which only you write (`ssoxy allow add`, or your yes to a question): a command
+  your `allow` list, which only you write (`ssoxy allow add`, your yes to a question, or **Allow**
+  on ssoxy's card): a command
   for a site outside it stops with `site_not_allowed` before reading anything. `ssoxy web`
   [has its own rules](/concepts/threat-model/#what-stops-it). [The allow list](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#the-allow-list)
   says what an agent with a shell can still do.

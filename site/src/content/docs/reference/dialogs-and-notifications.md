@@ -101,6 +101,7 @@ While ssoxy waits for you, the card says where the wait stands:
 | Signed in | The session showed up. The card turns green and leaves after two seconds. |
 | Stopped waiting | Ten minutes passed. Run the command again to retry. When you stop the wait yourself (the × or the stop button) the card just closes. |
 | Allow this site in the ssoxy extension | A site is waiting for your yes in the extension's popup. The card names the browser the extension runs in and has one button, which brings that browser forward (your default browser when ssoxy doesn't know which one); it goes away when you have answered, and ssoxy carries on by itself. |
+| Let ssoxy use your session on this site? | A page in ssoxy's own browser needs your session and the host isn't in [`allow`](/reference/configuration/#allowed-sites). **Allow** adds it, as `ssoxy allow add` does, and ssoxy loads the page again. The × leaves your list as it is and the card doesn't come back until ssoxy restarts. A tool call that has to answer first takes the card with it, and the next one shows it again. |
 
 A card for a wait waits only as long as ssoxy does: it goes away when the command ends. The cards
 that say how something ended, and the notices below, stay a few seconds so you can read them, even
@@ -109,10 +110,14 @@ after the command exited. The × on a card, or Esc once you have clicked it, sto
 One process shows up to eight waits at a time. A ninth is not shown: ssoxy says so on stderr and
 the wait goes on without a card.
 
-The card never approves anything. Its buttons are a fixed few (open the sign-in page, open the
-browser, open the page, stop waiting) and the text on them can't be changed by what a site or a tool
-says. Questions that need your yes, such as taking the screen, are the [dialogs](#dialogs) above, and
-a site is allowed only in the extension or with `ssoxy allow`.
+One card button approves something: **Allow**, for the host its card names in full. No key presses
+it, it is never the default, and no tool argument or command-line flag answers it. An agent that
+controls your screen could click it, as it could in the dialog that `request_access` shows
+([ADR 0095](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0095-allow-from-the-card.md)).
+The other buttons open the sign-in page, the browser or the page, or stop waiting. The text on a
+button can't be changed by what a site or a tool says. Other questions that need your yes, such as
+taking the screen, are the [dialogs](#dialogs) above, and the extension's permission for a site is
+granted only in the extension.
 
 Plain notices, with a title and a line, show on the same card when you must act or should know:
 

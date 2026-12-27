@@ -231,6 +231,13 @@ pub fn pasteable(host: &str) -> bool {
     }
 }
 
+/// Whether the user can be asked to allow `host`, on ssoxy's card or by `request_access`: one
+/// exact name, never a pattern, and nothing a shell reads in the `ssoxy allow add` line they may
+/// paste.
+pub fn askable(host: &str) -> bool {
+    pasteable(host) && check_pattern(host).is_ok()
+}
+
 /// The command that allows `host`, as ssoxy suggests it. A host a shell would read is left out.
 pub fn add_command(host: &str) -> String {
     let host = if pasteable(host) { host } else { "<host>" };

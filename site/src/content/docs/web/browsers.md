@@ -357,6 +357,12 @@ adds it to `allow` in your config file, keeping its comments and layout, and use
 anything the agent passes. Other hosts tell the agent to ask you, and so does HTTP 401; a bare 403
 from an API host doesn't.
 
+Where that question doesn't come (the host asks none, the page is a bot check or a 401, or you run
+`ssoxy web` yourself), ssoxy's [card](/reference/dialogs-and-notifications/#notifications) has an
+**Allow** button that adds the host to `allow`, and the waiting call loads the page again. It shows
+when somebody can be asked and notifications are on. ssoxy copies your cookies when a page asks you
+to sign in or answers 401 or 403, so a bot check or consent page may show again after **Allow**.
+
 ## Signed-in sites
 
 Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser

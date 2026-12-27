@@ -1,0 +1,48 @@
+# ADR 0095: ssoxy's card can add a host to `allow`
+
+Status: accepted (2026-12-27). Comes from [#396](https://github.com/felipecrs/ssoxy/issues/396).
+Amends [ADR 0057](0057-overlay.md), whose card approved nothing.
+
+## Context
+
+When ssoxy's own browser met a sign-in, consent or bot check page, or an HTTP 401, on a host
+outside `allow`, the card named `ssoxy allow add <host>`. The user had to stop, open a terminal and
+paste it. ssoxy could already write `allow` after a yes, but only through an MCP host that asks
+questions, and only for a sign-in or consent page.
+
+## Decision
+
+The card has an **Allow** button wherever that hint would name the command. A click writes `allow`
+as **Always allow** does, and the call that waited loads the page again.
+
+A card button has no browser user gesture behind it, unlike the extension's permission, so an agent
+that controls the screen could press it. That is accepted: the same agent can already press
+**Allow** in ssoxy's own dialog, which `request_access` shows where the MCP host can't ask
+([ADR 0093](0093-one-mcp-server.md)). The button is held to this:
+
+- No MCP tool, tool argument or CLI flag answers it. Only a pointer click on the card does.
+- It is never the default: it isn't drawn as the filled button, and it takes no keyboard focus, so
+  neither Enter nor Space can press it.
+- The card shows the whole host, however long, and offers only one exact host that `ssoxy allow add`
+  takes and that a shell reads as it is.
+
+It follows the rules the other ways of asking have:
+
+- It shows only where somebody can be asked (an MCP host that asks, or a person there without
+  `--ask never`, [ADR 0049](0049-wait-for-the-allow.md)) and a card can be drawn (`--notify never`,
+  `CI` and `SSOXY_NO_OPEN` keep it away).
+- A host the user declined in this run gets no card.
+- A tool call still answers in time ([ADR 0091](0091-a-call-answers-before-its-host-gives-up.md)):
+  the card goes with its wait, and the next call shows it again. The ×, or five minutes without a
+  click, ends the offer for the run. Neither is a "no": `request_access` still asks.
+- [`limits`](0092-read-only-hosts-and-paths.md) are untouched: a narrowed host stays narrowed.
+- A page that loads without asking ([ADR 0094](0094-pages-that-need-no-session-never-ask.md))
+  brings no card, and neither does an action's own read, which offers no wider session.
+
+## Consequences
+
+- A card can appear under the pointer and be clicked by mistake, as any notification can.
+- The overlay gained a phase and a button. An overlay of an older ssoxy that is still running hangs
+  up on them, so that card isn't shown until it exits: ten seconds with no card and no client.
+- `ssoxy run`, `request` and `mcp <url>` stop at once for a host outside `allow`, with no call that
+  waits, so their notice has no button.

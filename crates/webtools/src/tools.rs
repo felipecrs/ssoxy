@@ -18,6 +18,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 use url::Url;
 
+/// The overlay, as the cards that allow a site use it. A test puts a screen of its own in place.
+#[cfg(not(test))]
+use ssoxy_core::overlay as screen;
+#[cfg(test)]
+use tests::screen;
+
 pub mod actions;
 mod check;
 mod draft;
@@ -207,6 +213,11 @@ type Sharing = Arc<OnceCell<Result<Arc<Rendered>, Failure>>>;
 /// One question about allowing a host in the extension, and its answer once given: `Err` says why not.
 type Asking = Arc<OnceCell<bool>>;
 
+/// One card that offers to add a host to `allow` (ADR 0095), and what came of it: `Some(once)`
+/// the user clicked **Allow** (`once`: `allow` couldn't be written), `None` they closed the card
+/// or left it for five minutes.
+type Offering = Arc<OnceCell<Option<bool>>>;
+
 /// What a call that waits for the user to allow a host in the extension does next.
 enum Wait {
     /// Load the page again: the user has had [`POLL`] more to allow it.
@@ -249,9 +260,9 @@ struct Waiting {
     _logged: Option<ssoxy_core::log::Wait>,
 }
 
-/// The card for a host that waits to be allowed in the extension (ADR 0049, ADR 0057): it says what
-/// to click, and goes when the wait ends. The user's click in the extension is the only thing that
-/// allows a host; the card has no button for it, only one that brings the browser up.
+/// A card for a host that waits for the user (ADR 0057): it goes when the wait ends. For the
+/// extension's permission (ADR 0049) it says what to click there, the only thing that grants it,
+/// and its button only brings the browser up. For `allow` its button is the grant (ADR 0095).
 struct AllowCard {
     id: String,
     host: String,
@@ -264,16 +275,16 @@ impl AllowCard {
     /// Shows the card, or `None` when there is no overlay to show it on. `open` brings the browser up,
     /// for as long as the card is there, whenever the user clicks "Open browser".
     fn show(host: &str, browser: &str, open: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
-        use ssoxy_core::overlay::{self, Card, Phase};
-        let id = overlay::card_id("allow", host);
-        overlay::forget(&id);
-        if !overlay::show(&Card::new(&id, host, browser, Phase::AllowInExtension)) {
+        use ssoxy_core::overlay::{Card, Phase, card_id};
+        let id = card_id("allow", host);
+        screen::forget(&id);
+        if !screen::show(&Card::new(&id, host, browser, Phase::AllowInExtension)) {
             return None;
         }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         tokio::spawn(answer_clicks(
             id.clone(),
-            Arc::new(overlay::event),
+            Arc::new(screen::event),
             open,
             stop.clone(),
         ));
@@ -285,20 +296,36 @@ impl AllowCard {
         })
     }
 
+    /// The card whose **Allow** adds `host` to `allow` (ADR 0095), or `None` when no card can
+    /// be shown.
+    fn for_list(host: &str) -> Option<Self> {
+        use ssoxy_core::overlay::{Card, Phase, card_id};
+        let id = card_id("list", host);
+        screen::forget(&id);
+        // `available` holds `--notify never` and `CI`, which `show` alone doesn't.
+        let card = Card::new(&id, host, "", Phase::NotInAllow);
+        (screen::available() && screen::show(&card)).then(|| Self {
+            id,
+            host: host.to_owned(),
+            allowed: false,
+            stop: Default::default(),
+        })
+    }
+
     /// The user allowed the host: the card says so for a moment and leaves.
     fn allowed(&mut self) {
-        use ssoxy_core::overlay::{self, Card, Phase};
+        let title = format!("Allowed {}", self.host);
+        self.say(title, "ssoxy goes on with the page by itself.");
+    }
+
+    /// Ends the card with a notice, which leaves by itself.
+    fn say(&mut self, title: String, text: &str) {
+        use ssoxy_core::overlay::{Card, Phase};
         self.allowed = true;
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        overlay::show(&Card::new(
-            &self.id,
-            &self.host,
-            "",
-            Phase::Notice {
-                title: format!("Allowed {}", self.host),
-                text: "ssoxy goes on with the page by itself.".into(),
-            },
-        ));
+        let text = text.into();
+        let phase = Phase::Notice { title, text };
+        screen::show(&Card::new(&self.id, &self.host, "", phase));
     }
 }
 
@@ -306,7 +333,7 @@ impl Drop for AllowCard {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if !self.allowed {
-            ssoxy_core::overlay::close(&self.id);
+            screen::close(&self.id);
         }
     }
 }
@@ -634,8 +661,11 @@ pub struct Web<B> {
     session: Mutex<Scope>,
     /// Writes a host the user always allows into the config file.
     save_allow: Option<SaveAllow>,
-    /// Hosts the user said no to, this run: not asked again.
-    not_allowed: Mutex<HashSet<String>>,
+    /// Hosts the user said no to, this run: not asked again. The pictures' browser holds the
+    /// same set.
+    not_allowed: Arc<Mutex<HashSet<String>>>,
+    /// The card that offers to add a host to `allow`, by host: its loads share it.
+    offered: Mutex<HashMap<String, Offering>>,
     /// The question about allowing a host in the extension, by host, from the first load that
     /// asks it: a load meanwhile waits for its answer instead of asking again. An answer of yes
     /// leaves the map, so a later refusal asks anew; a no stays for the run.
@@ -985,7 +1015,8 @@ impl<B: Browse> Web<B> {
             sites,
             session: Mutex::new(session),
             save_allow: None,
-            not_allowed: Mutex::default(),
+            not_allowed: Default::default(),
+            offered: Mutex::default(),
             extension_asks: Mutex::default(),
             extension_silent: Mutex::default(),
             extension_told: Mutex::default(),
@@ -1016,7 +1047,9 @@ impl<B: Browse> Web<B> {
     /// Takes the pictures of `screenshot` with `own`, the tools over ssoxy's own browser, when this
     /// loads pages in the user's browser, which gives no picture without the `debugger` permission
     /// that the extension never asks for.
-    pub fn with_pictures(mut self, own: Web<B>) -> Self {
+    pub fn with_pictures(mut self, mut own: Web<B>) -> Self {
+        // A no to `request_access` here is a no on a picture's card too.
+        own.not_allowed = self.not_allowed.clone();
         self.pictures = Some(Arc::new(own));
         self
     }
@@ -2099,19 +2132,23 @@ impl<B: Browse> Web<B> {
                 | Refusal::Denied { status: 401, .. }
         );
         // An action stays on its own origins: it never offers the user a wider session.
-        if session_helps
-            && !acting
-            && let Some(answer) = self.ask_allow(host, Some(&e)).await
-        {
-            return match answer {
-                Ok(text) => {
+        if session_helps && !acting {
+            match self.ask_allow(host, Some(&e)).await {
+                Some(Ok(text)) => {
                     f.message += &text;
                     f.user = None;
                     f.agent = Some("Use another source.".into());
-                    f.into()
+                    return f.into();
                 }
-                Err(granted) => granted,
-            };
+                Some(Err(granted)) => return granted,
+                // Not asked, or unanswered: the hint below names `allow add`, and a card can
+                // do it for them.
+                None => {
+                    if let Some(granted) = self.offer_on_card(host, &mut f.message).await {
+                        return granted;
+                    }
+                }
+            }
         }
         f.user = session_helps.then(|| {
             format!(
@@ -2208,6 +2245,107 @@ impl<B: Browse> Web<B> {
                 }
             }
         })
+    }
+
+    /// Offers to add `host` to `allow` from a card on screen (ADR 0095), where somebody can be
+    /// asked: the [`Granted`] that loads the page again once they click **Allow**. Every load of
+    /// the host shares the one card. Its × ends the offer for this run, as five minutes with no
+    /// click do; a call that has to answer first (ADR 0091) says so in `message`, and the next
+    /// one shows the card again.
+    async fn offer_on_card(&self, host: &str, message: &mut String) -> Option<anyhow::Error> {
+        // Who can be asked, as for the extension's permission (ADR 0049).
+        let somebody = ASK.try_with(|_| ()).is_ok() || (self.attended && !self.ask_never);
+        if !somebody
+            || self.save_allow.is_none()
+            || self.declined(host)
+            || !ssoxy_core::allow::askable(host)
+        {
+            return None;
+        }
+        let cell = lock(&self.offered)
+            .entry(host.to_owned())
+            .or_default()
+            .clone();
+        let now = tokio::time::Instant::now();
+        let full = now + ANSWER_WITHIN;
+        let deadline = answer_by().map_or(full, |at| full.min(at));
+        // No card that would be gone before anybody reads it, as after a question to the MCP
+        // host that took all of the call's time.
+        if deadline < now + POLL {
+            return None;
+        }
+        let _pending = Pending::new(Code::SiteNotAllowed);
+        let waiting = format!("Waiting for the user to click Allow for {host} on ssoxy's card");
+        let click = cell.get_or_try_init(|| self.card_click(host));
+        let clicked = reporting(&waiting, Duration::ZERO, click);
+        match tokio::time::timeout_at(deadline, clicked).await {
+            Ok(Ok(&Some(once))) => {
+                // Not saved: that click was for these loads alone, and the next asks again.
+                if once {
+                    lock(&self.offered).remove(host);
+                }
+                Some(anyhow::Error::from(Granted {
+                    host: host.to_owned(),
+                    once,
+                }))
+            }
+            // Closed, or no card to show.
+            Ok(_) => None,
+            // Nobody clicked, and the card went with the wait.
+            Err(_) if deadline < full => {
+                message.push_str(
+                    " ssoxy stopped waiting for a click on its Allow card so that this answer \
+                     reaches you: call again, and the card shows again.",
+                );
+                None
+            }
+            Err(_) => {
+                let _ = cell.set(None);
+                None
+            }
+        }
+    }
+
+    /// Keeps the card for `host` up until the user clicks **Allow**, which writes `allow` as
+    /// `ssoxy allow add` does (`Some(false)`; `Some(true)` when it couldn't be written), or
+    /// closes it (`None`). An error when no card can be shown, or the overlay goes away.
+    async fn card_click(&self, host: &str) -> Result<Option<bool>, ()> {
+        use ssoxy_core::overlay::{ButtonKind, Event};
+        let mut card = AllowCard::for_list(host).ok_or(())?;
+        let add = ssoxy_core::allow::add_command(host);
+        ssoxy_core::eprintln!(
+            "ssoxy: {host} needs your session: click Allow on ssoxy's card, or run `{add}`."
+        );
+        // The card is what tells them: no notice beside it.
+        lock(&self.told).insert(host.to_owned());
+        let _logged = ssoxy_core::log::wait(ssoxy_core::log::WaitFor::Allow, host);
+        loop {
+            match screen::event(&card.id) {
+                Some(Event::Clicked(ButtonKind::Allow)) => break,
+                Some(Event::Dismissed) => return Ok(None),
+                _ => {}
+            }
+            if !screen::alive() {
+                // An older overlay hangs up on a card it doesn't know: the notice tells them.
+                lock(&self.told).remove(host);
+                return Err(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        match self.allow_for_good(host).await {
+            Ok(()) => {
+                card.allowed();
+                Ok(Some(false))
+            }
+            Err(e) => {
+                note(format!("ssoxy could not add {host} to `allow`: {e:#}"));
+                card.say(
+                    format!("Could not save {host}"),
+                    "ssoxy uses your session for this call only.",
+                );
+                Ok(Some(true))
+            }
+        }
     }
 
     /// The page in the held tab `tab` once the user has answered it (`e`: a captcha, a sign-in,
@@ -4476,6 +4614,155 @@ pub(crate) mod tests {
             lock(&self.asked).push(text.to_owned());
             Box::pin(async move { self.yes })
         }
+    }
+
+    /// The overlay as the cards that allow a site see it, for one test thread: none unless the
+    /// test puts one up, and never the real one.
+    pub(super) mod screen {
+        use ssoxy_core::overlay::{Card, Event};
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+
+        #[derive(Default)]
+        pub(crate) struct Screen {
+            pub shown: Vec<Card>,
+            pub closed: Vec<String>,
+            /// What the user does, in order.
+            pub events: VecDeque<Event>,
+        }
+
+        thread_local! {
+            pub(crate) static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+        }
+
+        pub fn available() -> bool {
+            SCREEN.with_borrow(Option::is_some)
+        }
+        pub fn alive() -> bool {
+            available()
+        }
+        pub fn show(card: &Card) -> bool {
+            SCREEN.with_borrow_mut(|s| s.as_mut().map(|s| s.shown.push(card.clone())).is_some())
+        }
+        pub fn close(id: &str) {
+            SCREEN.with_borrow_mut(|s| s.as_mut().map(|s| s.closed.push(id.to_owned())));
+        }
+        pub fn event(_: &str) -> Option<Event> {
+            SCREEN.with_borrow_mut(|s| s.as_mut()?.events.pop_front())
+        }
+        pub fn forget(_: &str) {}
+    }
+
+    /// Puts up a screen on which the user does `events`.
+    fn screen_with(events: impl IntoIterator<Item = ssoxy_core::overlay::Event>) {
+        screen::SCREEN.set(Some(screen::Screen {
+            events: events.into_iter().collect(),
+            ..Default::default()
+        }));
+    }
+
+    fn on_screen<T>(read: impl FnOnce(&screen::Screen) -> T) -> T {
+        screen::SCREEN.with_borrow(|s| read(s.as_ref().expect("a screen")))
+    }
+
+    /// ssoxy's own browser over `page` for a host that isn't in `allow`, with a person there,
+    /// and what was saved into `allow`.
+    fn web_with_card(page: Page) -> (Web<Fake>, Arc<Mutex<Vec<String>>>) {
+        let signed_in = Page::from_html(
+            "https://intranet.example/",
+            "<main><p>The intranet.</p></main>",
+        );
+        let fake = Fake {
+            pages: [("intranet.example", page)].into(),
+            seeded: [("intranet.example", signed_in)].into(),
+            ..Fake::default()
+        };
+        let saved: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = saved.clone();
+        let web = web_with(Via::Own, fake)
+            .with_cookies(Arc::new(Session))
+            .saving_allow(Arc::new(move |host: &str| {
+                lock(&into).push(host.to_owned());
+                Ok(())
+            }))
+            .attended(true);
+        (web, saved)
+    }
+
+    fn intranet_signin() -> Page {
+        Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>")
+    }
+
+    /// ADR 0095: **Allow** on the card writes `allow`, and the call that waited loads the page.
+    #[tokio::test(start_paused = true)]
+    async fn allow_on_the_card_writes_allow_and_the_call_goes_on() {
+        use ssoxy_core::overlay::{ButtonKind, Event, Phase};
+        screen_with([Event::Clicked(ButtonKind::Allow)]);
+        let (w, saved) = web_with_card(intranet_signin());
+        let got = w
+            .fetch("https://intranet.example/", Extract::Auto, 0, 100)
+            .await;
+        let got = got.unwrap().content;
+        assert!(got.contains("The intranet."), "{got}");
+        assert_eq!(*lock(&saved), ["intranet.example"]);
+        on_screen(|s| {
+            let card = &s.shown[0];
+            assert_eq!(card.host, "intranet.example");
+            assert_eq!(card.phase, Phase::NotInAllow);
+            assert_eq!(card.buttons, [ButtonKind::Allow]);
+            assert!(matches!(s.shown[1].phase, Phase::Notice { .. }));
+            assert!(s.closed.is_empty());
+        });
+    }
+
+    /// ADR 0091: the call answers in time and the card goes with it; the next call shows it
+    /// again, until the user closes it. Nothing is written without the click.
+    #[tokio::test(start_paused = true)]
+    async fn a_card_nobody_clicks_goes_with_its_call_and_a_closed_one_stays_gone() {
+        use ssoxy_core::overlay::Event;
+        screen_with([]);
+        let (w, saved) = web_with_card(intranet_signin());
+        let fetch = async || {
+            let call = Call::answering_within(Some(Duration::from_secs(45)));
+            let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
+            format!("{:#}", CALL.scope(call, fetch).await.err().unwrap())
+        };
+        let e = fetch().await;
+        assert!(e.contains("call again, and the card shows again"), "{e}");
+        on_screen(|s| assert_eq!((s.shown.len(), s.closed.len()), (1, 1)));
+        screen::SCREEN.with_borrow_mut(|s| {
+            s.as_mut().unwrap().events.push_back(Event::Dismissed);
+        });
+        fetch().await;
+        fetch().await;
+        on_screen(|s| assert_eq!(s.shown.len(), 2));
+        assert!(lock(&saved).is_empty());
+        assert!(!lock(&w.session).allows("intranet.example"));
+    }
+
+    /// A captcha page offers it too. A no earlier in the run, `--ask never` and nobody there
+    /// offer nothing.
+    #[tokio::test(start_paused = true)]
+    async fn the_card_is_for_a_person_who_has_not_said_no() {
+        use ssoxy_core::overlay::Event;
+        let url = "https://intranet.example/";
+        let captcha = || Page {
+            url: Url::parse(url).unwrap(),
+            ..sorry()
+        };
+        let shown = async |w: Web<Fake>| {
+            screen_with([Event::Dismissed]);
+            let _ = w.fetch(url, Extract::Auto, 0, 100).await;
+            on_screen(|s| s.shown.len())
+        };
+        assert_eq!(shown(web_with_card(captcha()).0).await, 1);
+        let (w, _) = web_with_card(captcha());
+        w.decline(&["intranet.example".to_owned()]);
+        assert_eq!(shown(w).await, 0);
+        let w = web_with_card(captcha()).0.ask_never(true);
+        assert_eq!(shown(w).await, 0);
+        let w = web_with_card(captcha()).0.attended(false);
+        assert_eq!(shown(w).await, 0);
     }
 
     pub(crate) fn fixture(name: &str, url: &str) -> Page {

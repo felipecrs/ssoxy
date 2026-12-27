@@ -123,6 +123,7 @@ fn each_state_dark() {
             },
         ),
         ("allow_in_extension", Phase::AllowInExtension),
+        ("not_in_allow", Phase::NotInAllow),
         (
             "done",
             Phase::Done {
@@ -151,6 +152,18 @@ fn each_state_dark() {
             &drawn(vec![waited(card("a", phase), 45)], MS(1300), DARK),
         );
     }
+}
+
+/// The user says yes to a host, so all of it shows, however long (ADR 0095).
+#[test]
+fn the_host_to_allow_is_never_cut() {
+    let host = format!(
+        "accounts.google.com.sign-in.{}.{}.evil.example",
+        "a".repeat(63),
+        "b".repeat(63)
+    );
+    let card = Card::new("a", &host, "", Phase::NotInAllow);
+    matches_golden("not_in_allow_long_dark", &drawn(vec![card], MS(1300), DARK));
 }
 
 #[test]

@@ -96,3 +96,21 @@ fn esc_dismisses_the_front_card() {
     );
     assert_eq!(s.escape(MS(1110)), None);
 }
+
+#[test]
+fn a_pointer_presses_allow_though_it_takes_no_focus() {
+    let mut s = Scene::new();
+    s.show(
+        Card::new("a", "grafana.example.com", "", Phase::NotInAllow),
+        MS(0),
+    );
+    s.frame(MS(1000), &OPTS);
+    s.frame(MS(1016), &OPTS);
+    assert_eq!(
+        click(&mut s, (92.0, 127.0), 1100),
+        [Action::Click {
+            id: "a".into(),
+            button: ButtonKind::Allow
+        }]
+    );
+}

@@ -427,12 +427,6 @@ impl<B: Acts + 'static> Server<B> {
     }
 }
 
-/// A host that can be asked about: one exact name, never a pattern, and nothing a shell reads in
-/// the `ssoxy allow add` line the user may paste (a URL's host may hold `;`, `$` or `&`).
-fn askable(host: &str) -> bool {
-    ssoxy_core::allow::pasteable(host) && ssoxy_core::allow::check_pattern(host).is_ok()
-}
-
 /// The addresses of one question, one per host.
 fn addresses(urls: &[String]) -> Result<Vec<(Url, String)>> {
     if urls.is_empty() || urls.len() > ACCESS_MAX {
@@ -444,7 +438,7 @@ fn addresses(urls: &[String]) -> Result<Vec<(Url, String)>> {
     let mut found: Vec<(Url, String)> = Vec::new();
     for url in urls {
         let (url, host) = address(url)?;
-        if !askable(&host) {
+        if !ssoxy_core::allow::askable(&host) {
             return Err(invalid(
                 "access is asked for exact hosts",
                 "Pass an address on each site. A pattern is the user's to add to `allow`.",
