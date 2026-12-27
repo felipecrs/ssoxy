@@ -20,6 +20,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use url::Url;
 
 /// The hosts an action's pages keep to, with the user's session: its origins'.
 fn scope(action: &Action) -> Scope {
@@ -238,6 +239,24 @@ impl<B: Acts> Web<B> {
         };
         a.check_params(params)
             .map_err(|e| Failure::new(Code::InvalidInput, format!("{e:#}")))?;
+        // A click sends what the site's script says, which ssoxy can't hold to `limits`.
+        let limited = (a.origins.iter())
+            .filter_map(Url::host_str)
+            .find(|host| self.limits.of_host(host).is_some());
+        if let Some(host) = limited {
+            let why = format!(
+                "ssoxy's `limits` narrow {host}, and ssoxy runs no action on a narrowed host. \
+                 Nothing was done."
+            );
+            return Err(Failure::new(Code::NotPermitted, why)
+                .host(host)
+                .agent("Tell the user (see `user`), and don't try another way.")
+                .user(format!(
+                    "`{action}` on {host} needs more than your `limits` allow: run it yourself, \
+                     or remove the limit in ssoxy's config file"
+                ))
+                .into());
+        }
         let items = match &a.list {
             None => vec![Item::once(a)],
             Some(_) => {
@@ -1188,6 +1207,28 @@ pub(crate) mod tests {
         let meliuz = got.actions.last().unwrap();
         assert!(meliuz.params.contains_key("store"));
         assert!(meliuz.items.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_limited_host_takes_its_paths_and_no_action() {
+        let mut config = ssoxy_core::settings::Config::default();
+        let paths = vec!["/cupom/*".to_owned()];
+        let limit = ssoxy_core::limits::Limit {
+            paths,
+            ..Default::default()
+        };
+        config.limits.insert("www.meliuz.com.br".into(), limit);
+        let w = web("meliuz-amazon.html", Via::User)
+            .with_limits(ssoxy_core::limits::Limits::of(&config));
+        let fetch = |url| w.fetch(url, Default::default(), 0, 100);
+
+        assert!(fetch("https://www.meliuz.com.br/cupom/x").await.is_ok());
+        let outside = fetch("https://www.meliuz.com.br/conta").await;
+        assert_eq!(code(&outside.map(drop).unwrap_err()), Code::NotPermitted);
+        let plan = w
+            .plan_action("meliuz", "activate_cashback", &store("x"), &[])
+            .await;
+        assert_eq!(code(&plan.map(drop).unwrap_err()), Code::NotPermitted);
     }
 
     /// A hostile list page: 60 rows, each with a 10,000-character link, title and note padded

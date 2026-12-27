@@ -600,6 +600,8 @@ pub struct Web<B> {
     /// What a point of each program is worth in the prices' currency, from the config's
     /// `points-value`: how a points offer counts in a cashback-aware price.
     points_value: BTreeMap<String, f64>,
+    /// [`Web::with_limits`].
+    limits: ssoxy_core::limits::Limits,
     /// Under the user's browser, the tools over ssoxy's own, for the one tool that can't use theirs:
     /// `screenshot` (ADR 0069).
     pictures: Option<Arc<Web<B>>>,
@@ -919,6 +921,7 @@ impl<B: Browse> Web<B> {
             },
             grace: PASS_BY_ITSELF,
             points_value: BTreeMap::new(),
+            limits: Default::default(),
             pictures: None,
         }
     }
@@ -928,6 +931,12 @@ impl<B: Browse> Web<B> {
     /// that the extension never asks for.
     pub fn with_pictures(mut self, own: Web<B>) -> Self {
         self.pictures = Some(Arc::new(own));
+        self
+    }
+
+    /// Holds page loads and actions to the config's `limits` (ADR 0092).
+    pub fn with_limits(mut self, limits: ssoxy_core::limits::Limits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -1374,6 +1383,23 @@ impl<B: Browse> Web<B> {
         let permitted = scope.allows(host);
         let isolated = redirect || !permitted || !session_path;
         let via = self.browser.via();
+        // A page load is a `GET`. In the user's browser it goes as the browser is signed in; in
+        // ssoxy's, an isolated page takes no session to hold to `limits`.
+        let carries = via == Via::User || !isolated;
+        if carries {
+            self.limits.check("GET", url)?;
+        }
+        let mut load = load;
+        // What a page fetches for ssoxy, its own request again or a linked file, can't be held to
+        // `paths`: it isn't asked to. A site's `page_request` then reads the page's HTML instead.
+        if carries && self.limits.path_scoped(host) {
+            if load.probe_request.is_some() {
+                let why = "a probe's `request` could read outside its `paths`".to_owned();
+                return Err(self.limits.refusal(host, why).into());
+            }
+            load.page_request = None;
+            load.linked = None;
+        }
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
             _ => scope,
@@ -1544,6 +1570,10 @@ impl<B: Browse> Web<B> {
             }
             let e = match verdict {
                 Ok(()) => {
+                    // A redirect in the tab may have ended outside them: give none of it.
+                    if carries {
+                        self.limits.check("GET", &page.url)?;
+                    }
                     trace_loaded(host, by);
                     if via == Via::User && page.tier == Tier::Quiet {
                         // Under the extension, the quiet tier means no session (ADR 0066): the

@@ -50,6 +50,9 @@ front, asks you in the host's form, and goes on from the same item once the page
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.
 
+ssoxy runs no action on a host that [`limits`](/reference/configuration/#limits) narrows: it can't
+check what a click sends, so the call fails with `not_permitted` before anything opens.
+
 ## From the shell
 
 `run` asks you to type `yes`:

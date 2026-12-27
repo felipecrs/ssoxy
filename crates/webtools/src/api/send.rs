@@ -67,8 +67,10 @@ impl Requests for Spawn {
         req: &'a Prepared,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
-            // The list in the config file is read now: the user may have added the site since.
-            allowed(ssoxy_core::allow::Allow::load(), &req.url, &self.config)?;
+            // The config file is read now: the user may have added the site since.
+            let read = ssoxy_core::allow::Allow::load()
+                .and_then(|allow| Ok((allow, ssoxy_core::limits::Limits::load()?)));
+            allowed(read, req, &self.config)?;
             match tokio::time::timeout(WITHIN, self.run(req)).await {
                 Ok(done) => done,
                 Err(_) => Err(Failure::new(
@@ -82,18 +84,25 @@ impl Requests for Spawn {
     }
 }
 
-/// `Ok` when the user allowed `url`'s host. When the allow list can't be read, the failure names
-/// the file and nothing of what the parser said: its messages quote the value they choked on, and
-/// the file holds the user's settings.
-fn allowed(allow: Result<ssoxy_core::allow::Allow>, url: &url::Url, config: &str) -> Result<()> {
-    let allow = allow.map_err(|_| {
+/// `Ok` when the user allowed `req`'s host and their `limits` permit it. When the config can't be
+/// read, the failure names the file and nothing of what the parser said: its messages quote the
+/// value they choked on, and the file holds the user's settings.
+fn allowed(
+    read: Result<(ssoxy_core::allow::Allow, ssoxy_core::limits::Limits)>,
+    req: &Prepared,
+    config: &str,
+) -> Result<()> {
+    let (allow, limits) = read.map_err(|_| {
         Failure::new(
             Code::Other,
-            format!("ssoxy could not read the allow list in {config}"),
+            format!("ssoxy could not read the config file {config}"),
         )
-        .user(format!("fix {config}: ssoxy reads `allow` there"))
+        .user(format!(
+            "fix {config}: ssoxy reads `allow` and `limits` there"
+        ))
     })?;
-    allow.check(url)
+    allow.check(&req.url)?;
+    Ok(limits.check(&req.method, &req.url)?)
 }
 
 impl Spawn {
@@ -250,7 +259,15 @@ fn user_must(words: &str, host: &str) -> Failure {
             .filter_map(|l| l.strip_prefix("ssoxy: "))
             .flat_map(|l| l.split(": "))
     };
-    let f = if lines().any(|l| l.starts_with(ssoxy_core::expiry::EXPIRED_PREFIX)) {
+    let f = if lines().any(|l| l.starts_with(ssoxy_core::limits::REFUSED_PREFIX)) {
+        Failure::new(
+            Code::NotPermitted,
+            format!("the user's `limits` refused the request to {host}"),
+        )
+        .user(format!(
+            "widen the `limits` of {host} in ssoxy's config file if it should be possible"
+        ))
+    } else if lines().any(|l| l.starts_with(ssoxy_core::expiry::EXPIRED_PREFIX)) {
         Failure::needs_user(
             crate::failure::Reason::SignIn,
             format!("the user's session on {host} expired or was never there"),
@@ -400,9 +417,16 @@ mod tests {
 
     #[test]
     fn an_allow_list_that_cant_be_read_says_the_file_and_not_the_parser() {
-        let url = url::Url::parse("https://a.test/").unwrap();
+        let req = Prepared {
+            url: url::Url::parse("https://a.test/").unwrap(),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            sapisid_origin: None,
+            secrets: Vec::new(),
+        };
         let parser = anyhow::anyhow!("invalid type: string \"AIzaInventedKey\", expected a map");
-        let e = allowed(Err(parser), &url, "C:/c.jsonc").unwrap_err();
+        let e = allowed(Err(parser), &req, "C:/c.jsonc").unwrap_err();
         let f = Failure::of(&e);
         let all = serde_json::to_string(&f).unwrap();
         assert!(!all.contains("AIza"), "{all}");
@@ -417,6 +441,10 @@ mod tests {
 
     #[test]
     fn each_refusal_of_request_gets_its_own_remedy() {
+        // `request` prints the proxy's answer as it is.
+        let refusal = ssoxy_core::limits::Limits::default().refusal("a.test", "it is GET".into());
+        let said = format!("ssoxy: {refusal}\n");
+        assert_eq!(user_must(&said, "a.test").code, Code::NotPermitted);
         // What the command really prints, made by what makes it, not typed again here.
         let allow_list = stderr_of(
             ssoxy_core::allow::NotAllowed {

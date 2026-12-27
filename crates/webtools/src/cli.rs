@@ -1823,7 +1823,8 @@ fn build(
     .attended(attended)
     .ask_never(b.ask == ssoxy_core::ask::Ask::Never)
     .saving_allow(Arc::new(save_allow))
-    .with_points_value(config.points_value.clone());
+    .with_points_value(config.points_value.clone())
+    .with_limits(ssoxy_core::limits::Limits::of(config));
     let web = match cookies {
         Some(source) => web.with_cookies(source),
         None => web,

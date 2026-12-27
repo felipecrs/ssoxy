@@ -17,6 +17,7 @@ const HIDDEN: &[&str] = &["env", "command", "settings"];
 /// key added to the config names itself as a gap here, never silently missing from the tab.
 pub const READ_ONLY: &[(&str, &str)] = &[
     ("allow", "the Sites tab (`a`, `x`)"),
+    ("limits", "the file: no command widens them"),
     ("points-value", "the file"),
     ("login-cookie", "the file"),
     (

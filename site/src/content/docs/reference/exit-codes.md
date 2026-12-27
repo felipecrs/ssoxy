@@ -55,7 +55,7 @@ With `--report`, which prints the body of an issue for one broken entry: `0` it 
 ## `request` and `setup`
 
 `ssoxy request` has its own, since its "command" is one HTTP request: `0` for a status below 400,
-`1` when you have to act (the session expired, or the site isn't allowed in `allow` or in the extension), `22` for 400 or more (curl's `--fail` code),
+`1` when you have to act (the session expired, the site isn't allowed in `allow` or in the extension, or `limits` refused the request), `22` for 400 or more (curl's `--fail` code),
 `2` for wrong arguments and `70` when ssoxy fails. See
 [Make one request](/guides/request/#exit-codes). Its stdout is the site's answer as it sent it, and
 its `--json` is curl's (a JSON body to send), so it prints no envelope: ssoxy's own failures are
