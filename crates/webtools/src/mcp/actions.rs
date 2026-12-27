@@ -31,7 +31,7 @@ const CONFIRM: &str = "confirm";
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ListActionsArgs {
-    /// A site's id, such as `gog` or `meliuz`. Leave it out to see every site's actions, with
+    /// A site's id, such as `mercadolivre` or `meliuz`. Leave it out to see every site's actions, with
     /// their params, without loading any page.
     pub site: Option<String>,
     /// Only this action of the site.

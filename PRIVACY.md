@@ -41,7 +41,7 @@ name, directly or through the proxy server your system is configured with.
   address, and during a read the page's address and title too. If the tab, its window or the
   browser closes during a read, the page can stay in that saved group; you can delete it from the
   saved groups.
-- Actions you start in `ssoxy web` (such as claiming a free game) on the sites you allow.
+- Actions you start in `ssoxy web` (such as activating coupons) on the sites you allow.
   The extension opens a tab in the ssoxy group, loads the action's pages there, reads them, and
   clicks one element at a time after the program has checked what it is; it never types into a
   page. While the action runs, browser rules block any top-level load in its tabs to a site

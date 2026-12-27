@@ -7866,10 +7866,10 @@ pub(crate) mod tests {
     /// ADR 0085: under the extension, a site of the user's browser is read there once the user
     /// allows it, never by ssoxy's quiet client with no session (ADR 0066), as a site with no mark
     /// is while the extension refuses it. A host outside the catalog's sessions (an actions-only
-    /// site's, as Epic's) is a page that may.
+    /// site's, as Méliuz's) is a page that may.
     #[tokio::test]
     async fn the_extension_refuses_a_site_of_the_users_browser_no_quiet_read_in_its_place() {
-        let url = "https://store.epicgames.com/en-US/p/x";
+        let url = "https://www.meliuz.com.br/desconto/x";
         let open = || Page::from_html(url, "<main><p>Open to all.</p></main>");
         // A site with no mark is read with no session, as ADR 0066 says.
         let w = gated(
@@ -7886,17 +7886,17 @@ pub(crate) mod tests {
             *lock(&w.browser.anonymous_seen),
             [("unmarked.test".to_owned(), true)]
         );
-        // Epic's is not.
+        // Méliuz's is not.
         let w = gated(
-            "store.epicgames.com",
-            vec![("store.epicgames.com", long(url))],
+            "www.meliuz.com.br",
+            vec![("www.meliuz.com.br", long(url))],
             open(),
         );
         let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
         assert_eq!(Failure::of(&e).code, Code::SiteNotAllowed, "{e:#}");
         assert_eq!(
             *lock(&w.browser.anonymous_seen),
-            [("store.epicgames.com".to_owned(), false)]
+            [("www.meliuz.com.br".to_owned(), false)]
         );
     }
 
@@ -7904,13 +7904,13 @@ pub(crate) mod tests {
     /// the one that counts, not the first page's.
     #[tokio::test]
     async fn a_redirect_to_a_site_of_the_users_browser_is_not_read_with_no_session() {
-        let url = "https://store.epicgames.com/next";
+        let url = "https://www.meliuz.com.br/next";
         let pages = vec![
             ("t.example", Page::from_html(url, "")),
-            ("store.epicgames.com", long(url)),
+            ("www.meliuz.com.br", long(url)),
         ];
         let w = gated(
-            "store.epicgames.com",
+            "www.meliuz.com.br",
             pages,
             Page::from_html(url, "<p>Open to all.</p>"),
         );
@@ -7920,7 +7920,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(Failure::of(&e).code, Code::SiteNotAllowed, "{e:#}");
         let seen = lock(&w.browser.anonymous_seen).clone();
-        assert_eq!(seen, [("store.epicgames.com".to_owned(), false)]);
+        assert_eq!(seen, [("www.meliuz.com.br".to_owned(), false)]);
     }
 
     /// The other way round: a page of a site of the user's browser that sends it on to a site with
@@ -7972,14 +7972,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// ADR 0085: a site of actions only, such as Epic's, has the hosts its actions act on, so a
+    /// ADR 0085: a site of actions only, such as Méliuz, has the hosts its actions act on, so a
     /// page there is its page and carries its mark. None of its hosts is a catalog host, so
     /// `allow` has nothing to say about them either way.
     #[tokio::test]
     async fn a_page_on_the_host_of_an_actions_only_site_of_the_users_browser_is_refused() {
-        let url = "https://store.epicgames.com/en-US/p/x";
+        let url = "https://www.meliuz.com.br/desconto/x";
         let fake = Fake {
-            pages: [("store.epicgames.com", long(url))].into(),
+            pages: [("www.meliuz.com.br", long(url))].into(),
             ..Fake::default()
         };
         let w = web_with(Via::Own, fake);
@@ -7987,9 +7987,8 @@ pub(crate) mod tests {
         let f = Failure::of(&e);
         assert_eq!(f.code, Code::ExtensionRequired, "{e:#}");
         assert!(
-            f.message.starts_with(
-                "Epic Games Store turns automated browsers away (on store.epicgames.com):"
-            ),
+            f.message
+                .starts_with("Méliuz turns automated browsers away (on www.meliuz.com.br):"),
             "{}",
             f.message
         );

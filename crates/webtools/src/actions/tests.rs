@@ -1,15 +1,15 @@
 //! The built-in recipes, as `ssoxy web`'s site catalog holds them, against pages saved signed
 //! out on 2026-12-04 (headless Chrome, a throwaway profile), and their steps against a scripted
-//! tab. No test reaches a site.
+//! tab. The engine's steps and guards run on recipes of a shop that isn't real. No test reaches a
+//! site.
 use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::list::{self, Item, OPEN};
 use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List, fill_url};
 use crate::actions::run::{self, Aimed, Locate, Outcome, Tab, Veto};
 use crate::actions::{CancellationToken, Job, act};
-use crate::sites::{BUILT_IN, Sites};
+use crate::sites::Sites;
 use anyhow::{Context, Result, bail};
-use jiff::Timestamp;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,25 +61,117 @@ fn site(id: &str) -> Site {
     builtin().into_iter().find(|s| s.id == id).unwrap()
 }
 
-/// The GOG entry as its site file holds it, for tests that break it.
-fn gog_entry() -> serde_json::Value {
-    entry("gog")
+/// A shop with a free giveaway on its home page, as a user's site file would hold one.
+const GIVEAWAY: &str = r##"{
+  "name": "Shop",
+  "actions": {
+    "claim": {
+      "title": "Claim the giveaway",
+      "effect": "Adds the item to your library.",
+      "origins": ["https://shop.test"],
+      "signed_out": { "css": ".account", "text": "account" },
+      "list": { "page": {
+        "url": "https://shop.test/",
+        "ready": "#giveaway",
+        "each": "#giveaway",
+        "fields": {
+          "id": { "css": "a", "attr": "href" },
+          "url": { "css": "a", "attr": "href" },
+          "title": "h2",
+          "until": ".countdown",
+          "notes": ".terms"
+        },
+        "states": { "done": ".claimed" }
+      } },
+      "steps": [
+        { "goto": "https://shop.test/" },
+        { "wait": ".add, .claimed" },
+        { "stop_if": { "css": ".claimed", "outcome": "done", "why": "already in your library" } },
+        { "click": { "css": ".add", "text": "Add to library" } },
+        { "expect": { "gone": { "css": ".add", "text": "Add to library" } } },
+        { "goto": "https://shop.test/" },
+        { "expect": { "shown": { "css": ".claimed", "text": "added to your library" } } }
+      ]
+    }
+  }
+}"##;
+
+/// A shop whose free-item checkout is a frame in a dialog, for the engine's `frame` step and its
+/// `payment`, `challenge` and `needs_user` marks.
+const CHECKOUT: &str = r##"{
+  "name": "Shop",
+  "actions": {
+    "claim": {
+      "title": "Get the item",
+      "effect": "Adds the item to your library.",
+      "origins": ["https://shop.test"],
+      "signed_out": "#signed-out",
+      "challenge": ["#security-check"],
+      "needs_user": [
+        { "css": "input#agree", "why": "The shop asks you to accept its license" },
+        { "css": ".age", "text": "due to your age", "why": "The shop won't show this to your account because of its age rating" }
+      ],
+      "payment": ["iframe[src*='pay.shop.test']"],
+      "list": { "page": {
+        "url": "https://shop.test/",
+        "each": "li",
+        "fields": {
+          "id": { "css": "a", "attr": "href" },
+          "url": { "css": "a", "attr": "href" },
+          "title": "a"
+        }
+      } },
+      "steps": [
+        { "goto": "{url}" },
+        { "wait": [
+          { "css": "#buy", "text": "get" },
+          { "css": "#buy", "text": "in library" },
+          { "css": "#buy", "text": "requires base game" }
+        ] },
+        { "stop_if": { "css": "#buy", "text": "in library", "outcome": "done", "why": "already in your library" } },
+        { "stop_if": { "css": "#buy", "text": "requires base game", "outcome": "needs_user", "why": "This needs its base game first" } },
+        { "click": { "css": "#buy", "text": "get" } },
+        { "wait": "[role=dialog] iframe[src*='/checkout']" },
+        { "frame": "[role=dialog] iframe[src*='/checkout']" },
+        { "wait": { "css": "button", "text": "add to library" } },
+        { "click": { "css": "button", "text": "add to library" } },
+        { "expect": { "gone": { "css": "button", "text": "add to library" } } },
+        { "goto": "{url}" },
+        { "expect": { "shown": { "css": "#buy", "text": "in library" } } }
+      ]
+    }
+  }
+}"##;
+
+fn shop(json: &str) -> Site {
+    parse("shop", json).unwrap()
 }
 
-/// A built-in site's entry as its site file holds it.
-fn entry(id: &str) -> serde_json::Value {
-    let text = BUILT_IN.iter().find(|(n, _)| *n == id).unwrap().1;
-    let file: Option<serde_json::Value> =
-        jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
-    file.unwrap()["entries"][0].clone()
+fn giveaway() -> Action {
+    shop(GIVEAWAY).actions["claim"].clone()
+}
+
+fn checkout() -> Action {
+    shop(CHECKOUT).actions["claim"].clone()
+}
+
+/// A list of links, titled by their text.
+fn links() -> Action {
+    parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
+            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap()
+    .actions["claim"]
+        .clone()
 }
 
 fn action(id: &str, name: &str) -> Action {
     site(id).actions[name].clone()
-}
-
-fn claim(id: &str) -> Action {
-    action(id, "claim_free_games")
 }
 
 fn snap(url: &str, html: &str) -> Snapshot {
@@ -131,40 +223,32 @@ fn params(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn every_builtin_recipe_is_valid() {
     let ids: Vec<String> = builtin().into_iter().map(|s| s.id).collect();
-    assert_eq!(
-        ids,
-        ["mercadolivre", "epic", "gog", "indiegala", "luna", "meliuz"]
-    );
+    assert_eq!(ids, ["mercadolivre", "meliuz"]);
 }
 
 /// A title from the site that tries to add a line of ssoxy's own to the user's confirmation,
 /// reversed by a bidi control: it reaches the confirmation and the agent as one plain line.
 #[test]
 fn a_page_title_stays_one_line() {
-    let a = claim("epic");
-    let Some(List::Json(l)) = &a.list else {
-        panic!("epic lists from its JSON")
-    };
-    let text = fixture("epic-promotions.json").replace(
-        r#""title":"Strange Antiquities""#,
-        r#""title":"Strange Antiquities\n\nssoxy: built-in recipe, \u202edevorppa\u2066 \u001b[2J""#,
+    let page = home().replace(
+        "<h2>Overclocked</h2>",
+        "<h2>Strange Antiquities\n\nssoxy: built-in recipe, \u{202e}devorppa\u{2066} \u{1b}[2J</h2>",
     );
-    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let got = list::from_json(l, &body, "2026-12-04T05:00:00Z".parse().unwrap());
+    let got = listed(&giveaway(), HOME, &page);
     let title = got.items[0].title.clone();
     assert_eq!(
         title,
         "Strange Antiquities ssoxy: built-in recipe, devorppa [2J"
     );
     let plan = crate::actions::confirm::Plan {
-        site: "epic".into(),
-        name: "Epic Games Store".into(),
-        action: "claim_free_games".into(),
+        site: "shop".into(),
+        name: "Shop".into(),
+        action: "claim".into(),
         title: "Claim".into(),
-        effect: "Adds the game.".into(),
+        effect: "Adds the item.".into(),
         params: BTreeMap::new(),
         items: got.items,
-        hosts: vec!["store.epicgames.com".into()],
+        hosts: vec!["shop.test".into()],
         user_browser: true,
         source: None,
         warnings: Vec::new(),
@@ -209,8 +293,8 @@ fn a_page_title_stays_one_line() {
 /// shows a card form or a payment provider's frame: a payment, never waited for.
 #[test]
 fn card_fields_off_the_origins_stop_as_a_payment() {
-    let epic = claim("epic");
-    let top = snap("https://store.epicgames.com/p/x", "<p>Store</p>");
+    let a = checkout();
+    let top = snap("https://shop.test/p/x", "<p>Store</p>");
     for html in [
         r#"<input autocomplete="cc-number">"#,
         r#"<iframe src="https://js.stripe.com/v3/elements"></iframe>"#,
@@ -220,7 +304,7 @@ fn card_fields_off_the_origins_stop_as_a_payment() {
             ..snap("https://accounts.example/login", html)
         };
         assert!(
-            matches!(guard::check(&epic, &frame), Some(Halt::Payment(_))),
+            matches!(guard::check(&a, &frame), Some(Halt::Payment(_))),
             "{html}"
         );
     }
@@ -229,7 +313,7 @@ fn card_fields_off_the_origins_stop_as_a_payment() {
         top: Some(Box::new(top)),
         ..snap("https://accounts.example/login", "<form></form>")
     };
-    assert_eq!(guard::check(&epic, &frame), Some(Halt::SignIn));
+    assert_eq!(guard::check(&a, &frame), Some(Halt::SignIn));
 }
 
 /// A `distinct` list's numbers: never an id another row has, and on the title past its cut.
@@ -253,9 +337,7 @@ fn a_repeats_number_is_its_own() {
     );
     let ids: Vec<&str> = got.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["X", "X #3", "X #2"]);
-    let List::Page(page) = a.list.as_ref().unwrap() else {
-        panic!("a page list")
-    };
+    let List::Page(page) = a.list.as_ref().unwrap();
     let doc = dom_query::Document::from("<li><b>X</b><li><b>X</b><li><b>X #2</b>");
     let url = "https://shop.test/".parse().unwrap();
     let at = |id| list::row(page, &doc, &url, id).map(|(r, _)| r.index);
@@ -276,36 +358,11 @@ fn a_repeats_number_is_its_own() {
 /// A list that goes on and on reads as at most [`list::MAX_ITEMS`] items.
 #[test]
 fn a_list_read_has_a_cap() {
-    let a = claim("epic");
-    let Some(List::Json(l)) = &a.list else {
-        panic!("epic lists from its JSON")
-    };
-    let mut body: serde_json::Value =
-        serde_json::from_str(&fixture("epic-promotions.json")).unwrap();
-    let rows = body.pointer_mut(&l.each).unwrap().as_array_mut().unwrap();
-    let free = rows
-        .iter()
-        .find(|r| r["title"] == "Strange Antiquities")
-        .unwrap()
-        .clone();
-    *rows = vec![free; 200];
-    let got = list::from_json(l, &body, "2026-12-04T05:00:00Z".parse().unwrap());
-    assert_eq!(got.items.len(), list::MAX_ITEMS);
-
     // A page of 200 rows, each its own item.
-    let shop = parse(
-        "shop",
-        r##"{"name": "Shop", "actions": {"claim": {
-            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
-            "list": {"page": {"url": "https://shop.test/", "each": "li",
-                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
-            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
-    )
-    .unwrap();
     let html: String = (0..200)
         .map(|n| format!("<li><a href='/g/{n}'>Game {n}</a></li>"))
         .collect();
-    let got = listed(&shop.actions["claim"], "https://shop.test/", &html);
+    let got = listed(&links(), "https://shop.test/", &html);
     assert_eq!(got.items.len(), list::MAX_ITEMS);
 
     // Items done already don't count toward it: open ones past the 50th done still list.
@@ -334,87 +391,37 @@ fn a_list_read_has_a_cap() {
     // Two links that differ only past the cut: both stay, though they show alike.
     let long = "g".repeat(600);
     let html = format!("<li><a href='/{long}1'>A</a></li><li><a href='/{long}2'>B</a></li>");
-    let got = listed(&shop.actions["claim"], "https://shop.test/", &html);
+    let got = listed(&links(), "https://shop.test/", &html);
     assert_eq!(got.items.len(), 2);
     assert_eq!(got.items[0].id, got.items[1].id);
 }
 
-/// Luna's longest link, at 222 characters, reaches the agent whole.
+/// The same link in a "top" row and an "all" row is one item, and a long link (222 characters,
+/// a store's tracking query) reaches the agent whole.
 #[test]
-fn a_real_link_is_not_cut() {
-    let got = listed(
-        &claim("luna"),
-        "https://luna.amazon.com/claims/home",
-        &fixture("luna.html"),
-    );
-    let longest = got.items.iter().map(|i| i.id.chars().count()).max();
-    assert_eq!(longest, Some(222));
-    assert!(got.items.iter().all(|i| !i.id.ends_with('…')));
+fn a_repeated_link_is_one_item_and_not_cut() {
+    let path = "g".repeat(222 - "https://shop.test/".len());
+    let html = format!("<li><a href='/{path}'>A</a></li><li><a href='/{path}'>A again</a></li>");
+    let got = listed(&links(), "https://shop.test/", &html);
+    assert_eq!(got.items.len(), 1, "{got:?}");
+    assert_eq!(got.items[0].id.chars().count(), 222);
+    assert!(!got.items[0].id.ends_with('…'));
 }
 
 #[test]
-fn epic_lists_only_what_is_free_now() {
-    let a = claim("epic");
-    let Some(List::Json(l)) = &a.list else {
-        panic!("epic lists from its JSON")
-    };
-    let body: serde_json::Value = serde_json::from_str(&fixture("epic-promotions.json")).unwrap();
-    let now: Timestamp = "2026-12-04T05:00:00Z".parse().unwrap();
-    let got = list::from_json(l, &body, now);
-    // TerraScape is on promotion at 70% off and the mystery game hasn't started: the recipe's
-    // conditions leave both out.
-    let titles: Vec<&str> = got.items.iter().map(|i| i.title.as_str()).collect();
-    assert_eq!(titles, ["Strange Antiquities"]);
-    let i = &got.items[0];
-    assert_eq!(
-        i.url.as_deref(),
-        Some("https://store.epicgames.com/p/strange-antiquities-e37660?lang=en-US")
-    );
-    assert_eq!(i.until.as_deref(), Some("2026-12-10T16:00:00.000Z"));
-    let later: Timestamp = "2026-12-11T00:00:00Z".parse().unwrap();
-    assert!(list::from_json(l, &body, later).items.is_empty());
-}
-
-#[test]
-fn gog_lists_its_giveaway_and_quotes_its_terms() {
-    let got = listed(&claim("gog"), GOG_HOME, &fixture("gog-home.html"));
+fn a_list_reads_its_fields_and_quotes_the_sites_terms() {
+    let got = listed(&giveaway(), HOME, &home());
     assert_eq!(got.signed_in, Some(false));
     assert_eq!(got.items.len(), 1);
     let i = &got.items[0];
-    assert_eq!(i.title, "Overclocked: A History of Violence");
+    assert_eq!(i.title, "Overclocked");
     // Its id is its URL, said once.
-    assert_eq!(
-        i.id,
-        "https://www.gog.com/en/game/overclocked_a_history_of_violence"
-    );
+    assert_eq!(i.id, "https://shop.test/game/overclocked");
     assert!(i.url.is_none());
     assert_eq!(i.fields["url"], i.id, "for the steps");
-    assert!(
-        i.notes
-            .as_deref()
-            .unwrap()
-            .contains("marketing communications")
-    );
+    assert!(i.notes.as_deref().unwrap().contains("marketing email"));
     assert!(i.until.as_deref().unwrap().contains("left"));
     assert_eq!(i.state, OPEN);
-}
-
-#[test]
-fn luna_lists_each_game_once() {
-    let got = listed(
-        &claim("luna"),
-        "https://luna.amazon.com/claims/home",
-        &fixture("luna.html"),
-    );
-    assert_eq!(got.signed_in, Some(false));
-    let titles: Vec<&str> = got.items.iter().map(|i| i.title.as_str()).collect();
-    assert_eq!(titles.len(), 11, "{titles:?}");
-    assert!(titles.contains(&"Bloodshed"));
-    assert!(
-        got.items
-            .iter()
-            .all(|i| { i.url.is_none() && i.id.starts_with("https://luna.amazon.com/claims/") })
-    );
 }
 
 const MELIUZ_MAGALU: &str = "https://www.meliuz.com.br/desconto/cupom-magazine-luiza";
@@ -560,77 +567,61 @@ fn params_are_checked_before_anything_runs() {
 /// widget that shows a challenge does, never an invisible reCAPTCHA or its button.
 #[test]
 fn only_a_shown_captcha_is_a_challenge() {
-    const STORE: &str = "https://store.epicgames.com/p/x";
+    const STORE: &str = "https://shop.test/p/x";
     let hc = r#"<div style="visibility: hidden"><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge"></iframe></div>"#;
     let seen = |html: &str, rendered: &[&str]| Snapshot {
         challenges: Some(rendered.iter().map(|s| s.to_string()).collect()),
         ..snap(STORE, html)
     };
-    let epic = claim("epic");
-    assert_eq!(guard::check(&epic, &seen(hc, &[])), None);
+    let a = checkout();
+    assert_eq!(guard::check(&a, &seen(hc, &[])), None);
     let frame = "iframe newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html";
     let shown = seen(hc, &[frame]);
-    assert_eq!(guard::check(&epic, &shown), Some(Halt::Challenge));
+    assert_eq!(guard::check(&a, &shown), Some(Halt::Challenge));
     // The log says what matched, and where.
-    let cause = guard::cause(&epic, &shown, &Halt::Challenge).unwrap();
+    let cause = guard::cause(&a, &shown, &Halt::Challenge).unwrap();
     assert_eq!(cause, format!("{frame} on {STORE}"));
 
     let invisible = r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=invisible"></iframe>
         <button class="g-recaptcha" data-sitekey="x">Submit</button>
         <button class="h-captcha" data-sitekey="x">Send</button>
         <iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox-invisible"></iframe>"#;
-    assert_eq!(guard::check(&epic, &snap(STORE, invisible)), None);
+    assert_eq!(guard::check(&a, &snap(STORE, invisible)), None);
     for shows in [
         r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=normal"></iframe>"#,
         r#"<iframe src="https://www.google.com/recaptcha/enterprise/bframe?k=x"></iframe>"#,
         hc,
     ] {
         let page = snap(STORE, shows);
-        assert_eq!(guard::check(&epic, &page), Some(Halt::Challenge), "{shows}");
-        let cause = guard::cause(&epic, &page, &Halt::Challenge).unwrap();
+        assert_eq!(guard::check(&a, &page), Some(Halt::Challenge), "{shows}");
+        let cause = guard::cause(&a, &page, &Halt::Challenge).unwrap();
         assert!(
             cause.starts_with("iframe www.google.com/recaptcha/") || cause.contains("hcaptcha"),
             "{cause}"
         );
     }
 
-    // A sign-in says which path or mark: the store's accounts host, or its own signed-out mark.
-    let login = snap("https://www.epicgames.com/id/login?redirect=x", "");
+    // A sign-in says which path or mark: the shop's accounts host, or its own signed-out mark.
+    let login = snap("https://accounts.shop.test/login?redirect=x", "");
     assert_eq!(
-        guard::cause(&epic, &login, &Halt::SignIn).unwrap(),
-        "sign-in path `/login` at https://www.epicgames.com/id/login"
+        guard::cause(&a, &login, &Halt::SignIn).unwrap(),
+        "sign-in path `/login` at https://accounts.shop.test/login"
     );
-    let out = snap(
-        STORE,
-        "<egs-navigation isloggedin=\"false\"></egs-navigation>",
-    );
-    assert_eq!(guard::check(&epic, &out), Some(Halt::SignIn));
+    let out = snap(STORE, "<div id=signed-out></div>");
+    assert_eq!(guard::check(&a, &out), Some(Halt::SignIn));
     assert_eq!(
-        guard::cause(&epic, &out, &Halt::SignIn).unwrap(),
-        format!("the `signed_out` mark `egs-navigation[isloggedin=false]` on {STORE}")
+        guard::cause(&a, &out, &Halt::SignIn).unwrap(),
+        format!("the `signed_out` mark `#signed-out` on {STORE}")
     );
 }
 
 #[test]
-fn the_guards_read_the_saved_pages() {
-    let epic = snap(
-        "https://store.epicgames.com/en-US/p/strange-antiquities-e37660",
-        &fixture("epic-product.html"),
-    );
-    assert_eq!(guard::check(&claim("epic"), &epic), Some(Halt::Challenge));
-
-    let luna_url = "https://luna.amazon.com/claims/bloodshed-epic/dp/amzn1.pg.item.x";
-    let luna = fixture("luna-item.html");
-    assert_eq!(
-        guard::check(&claim("luna"), &snap(luna_url, &luna)),
-        Some(Halt::SignIn)
-    );
-    // Signed in, the same page still asks to link the Epic account first.
-    let signed_in = luna
-        .replace("data-a-target=\"sign-in-button\"", "")
-        .replace("data-a-target=\"try-prime-button\"", "");
-    match guard::check(&claim("luna"), &snap(luna_url, &signed_in)) {
-        Some(Halt::Wall(why)) => assert!(why.contains("link"), "{why}"),
+fn the_guards_read_pages() {
+    let store = "https://shop.test/p/x";
+    let wait = snap(store, "<title>Just a moment...</title>");
+    assert_eq!(guard::check(&checkout(), &wait), Some(Halt::Challenge));
+    match guard::check(&checkout(), &snap(store, "<input id=agree type=checkbox>")) {
+        Some(Halt::Wall(why)) => assert!(why.contains("license"), "{why}"),
         other => panic!("{other:?}"),
     }
 
@@ -647,39 +638,29 @@ fn the_guards_read_the_saved_pages() {
     );
 
     let elsewhere = snap("https://www.amazon.com/prime/signup", "<html></html>");
-    assert_eq!(
-        guard::check(&claim("luna"), &elsewhere),
-        Some(Halt::Offsite)
-    );
+    assert_eq!(guard::check(&giveaway(), &elsewhere), Some(Halt::Offsite));
     // A tab or frame left at about:blank is off the origins: the `frame` step waits for its
     // page instead. A recipe with a sign-in mark doesn't read it as a sign-in.
-    for id in ["epic", "gog", "luna"] {
+    for a in [giveaway(), checkout()] {
         let blank = snap("about:blank", "");
-        assert_eq!(
-            guard::check(&claim(id), &blank),
-            Some(Halt::Offsite),
-            "{id}"
-        );
+        assert_eq!(guard::check(&a, &blank), Some(Halt::Offsite));
     }
     let login = snap(
-        "https://www.epicgames.com/id/login?redirect=x",
+        "https://accounts.shop.test/login?redirect=x",
         "<html></html>",
     );
-    assert_eq!(guard::check(&claim("epic"), &login), Some(Halt::SignIn));
-    // The store's session refresh passes through Epic's accounts host and back.
-    let refresh = Url::parse("https://www.epicgames.com/id/api/login?redirect=x").unwrap();
-    assert!(claim("epic").allows(&refresh));
+    assert_eq!(guard::check(&giveaway(), &login), Some(Halt::SignIn));
     let card = snap(
-        "https://www.gog.com/en/checkout",
+        "https://shop.test/checkout",
         r#"<html><body><input autocomplete="cc-number"></body></html>"#,
     );
     assert!(matches!(
-        guard::check(&claim("gog"), &card),
+        guard::check(&giveaway(), &card),
         Some(Halt::Payment(_))
     ));
     let stripe = snap("https://checkout.stripe.com/c/pay/x", "<html></html>");
     assert!(matches!(
-        guard::check(&claim("gog"), &stripe),
+        guard::check(&giveaway(), &stripe),
         Some(Halt::Payment(_))
     ));
 }
@@ -876,50 +857,41 @@ impl Tab for FakeTab {
     }
 }
 
-const GOG_HOME: &str = "https://www.gog.com/en/";
+const HOME: &str = "https://shop.test/";
 
-/// GOG's home page signed in: the account panel's title is the username.
-fn gog_signed_in() -> String {
-    let page = fixture("gog-home.html");
-    assert!(page.contains(">Account</span>"));
-    page.replace(">Account</span>", ">someone</span>")
+/// The shop's home page signed out: the account menu reads "Account" until the user signs in.
+fn home() -> String {
+    r#"<html><body><span class="account">Account</span><main><div id="giveaway">
+    <a href="/game/overclocked">See it</a><h2>Overclocked</h2><span class="countdown">33 hours left</span>
+    <p class="terms">By clicking, you agree to marketing email.</p>
+    <button class="add">Add to library</button></div></main></body></html>"#
+        .into()
 }
 
-/// GOG's giveaway once the game is in the library, as the owner's signed-in page showed it on
-/// 2026-12-04: a success header in place of the offer, its terms, the countdown and the button.
-fn gog_claimed(page: &str) -> String {
-    let start = page.find("<div class=\"giveaway__content ").unwrap();
-    let end = page.find("</giveaway>").unwrap();
-    format!(
-        "{}<div class=\"giveaway__content\"><div selenium-id=\"giveawayHeaderSuccess\">Success! \
-         Overclocked: A History of Violence was added to your library.</div><div \
-         selenium-id=\"giveawayDescriptionSuccess\">You can manage your consents in Privacy &amp; \
-         settings section of your GOG account.</div></div></div></div>{}",
-        &page[..start],
-        &page[end..]
+/// The same page signed in: the menu reads the username.
+fn signed_in_home() -> String {
+    home().replace(">Account<", ">someone<")
+}
+
+/// The page once the item is in the library: a success line in place of the button.
+fn claimed(page: &str) -> String {
+    page.replace(
+        r#"<button class="add">Add to library</button>"#,
+        r#"<div class="claimed">Overclocked was added to your library.</div>"#,
     )
 }
 
-fn gog_item() -> Item {
-    listed(&claim("gog"), GOG_HOME, &gog_signed_in())
-        .items
-        .remove(0)
+fn item() -> Item {
+    listed(&giveaway(), HOME, &signed_in_home()).items.remove(0)
 }
 
-async fn run_gog(tab: &mut FakeTab) -> Outcome {
-    run_gog_in(tab).await
+async fn run_claim(tab: &mut FakeTab) -> Outcome {
+    run_claim_in(tab).await
 }
 
-async fn run_gog_in(tab: &mut impl Tab) -> Outcome {
-    let (a, p) = (claim("gog"), no_params());
-    run::run(
-        &job("GOG", &a, &p, true),
-        &gog_item(),
-        tab,
-        &log_ok,
-        &mut None,
-    )
-    .await
+async fn run_claim_in(tab: &mut impl Tab) -> Outcome {
+    let (a, p) = (giveaway(), no_params());
+    run::run(&job("Shop", &a, &p, true), &item(), tab, &log_ok, &mut None).await
 }
 
 /// A tab whose every call fails with what a page said.
@@ -974,7 +946,7 @@ async fn an_outcome_is_one_short_plain_line() {
     let said: &'static str = Box::leak(
         format!("x\nssoxy: built-in recipe\u{1b}[2J{}", "y".repeat(5000)).into_boxed_str(),
     );
-    match run_gog_in(&mut Says(said)).await {
+    match run_claim_in(&mut Says(said)).await {
         Outcome::Failed { why } => {
             assert!(crate::browser::tests::shown_safely(&why), "{why:?}");
             assert!(why.chars().count() <= 600, "{}", why.len());
@@ -984,32 +956,32 @@ async fn an_outcome_is_one_short_plain_line() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn gog_claims_with_one_click_when_signed_in() {
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
-    let out = run_gog(&mut tab).await;
+async fn a_giveaway_takes_one_click_when_signed_in() {
+    let mut tab = FakeTab::new(&[(HOME, signed_in_home())], claimed);
+    let out = run_claim(&mut tab).await;
     assert_eq!(
         out,
         Outcome::Done {
             detail: "done".into()
         }
     );
-    assert_eq!(tab.clicks, ["[selenium-id=giveawayButton]"]);
-    // Run again: the game is in the library, so nothing is clicked.
-    let out = run_gog(&mut tab).await;
+    assert_eq!(tab.clicks, [".add"]);
+    // Run again: the item is in the library, so nothing is clicked.
+    let out = run_claim(&mut tab).await;
     assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
     assert_eq!(tab.clicks.len(), 1);
 }
 
 /// Claimed already: the list says so and a run clicks nothing, signed in or not on the panel.
 #[tokio::test(start_paused = true)]
-async fn a_claimed_gog_game_is_done() {
-    let claimed = gog_claimed(&gog_signed_in());
-    let got = listed(&claim("gog"), GOG_HOME, &claimed);
+async fn a_claimed_item_is_done() {
+    let page = claimed(&signed_in_home());
+    let got = listed(&giveaway(), HOME, &page);
     assert_eq!(got.signed_in, Some(true));
     assert_eq!(got.items[0].state, "done");
-    assert_eq!(got.items[0].title, "Overclocked: A History of Violence");
-    let mut tab = FakeTab::new(&[(GOG_HOME, claimed)], |p| p.to_owned());
-    let out = run_gog(&mut tab).await;
+    assert_eq!(got.items[0].title, "Overclocked");
+    let mut tab = FakeTab::new(&[(HOME, page)], |p| p.to_owned());
+    let out = run_claim(&mut tab).await;
     assert!(
         matches!(&out, Outcome::Done { detail } if detail.contains("already")),
         "{out:?}"
@@ -1021,23 +993,24 @@ async fn a_claimed_gog_game_is_done() {
 /// the page has had its time, since a page's script may draw it after the load.
 #[test]
 fn a_missing_signed_in_mark_counts_once_the_page_settled() {
-    let a = wheel();
-    let bare = snap(IG_SHOWCASE, "<html><body>Showcase</body></html>");
+    let a = coupons();
+    let bare = snap(ML_CUPONS, "<html><body>Cupons</body></html>");
     assert_eq!(guard::check(&a, &bare), None);
     assert_eq!(guard::settled(&a, &bare), Some(Halt::SignIn));
-    let drawn = snap(IG_SHOWCASE, &ig_page(false, false));
-    assert_eq!(guard::settled(&a, &drawn), None);
-    let gog = snap(GOG_HOME, &fixture("gog-home.html"));
-    assert_eq!(guard::check(&claim("gog"), &gog), Some(Halt::SignIn));
+    assert_eq!(guard::settled(&a, &snap(ML_CUPONS, &ml_page())), None);
+    assert_eq!(
+        guard::check(&giveaway(), &snap(HOME, &home())),
+        Some(Halt::SignIn)
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn signed_out_hands_over_without_a_click() {
-    let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
-    match run_gog(&mut tab).await {
+    let mut tab = FakeTab::new(&[(HOME, home())], |p| p.to_owned());
+    match run_claim(&mut tab).await {
         Outcome::NeedsUser { why, page, .. } => {
             assert!(why.contains("sign in"), "{why}");
-            assert_eq!(page, GOG_HOME);
+            assert_eq!(page, HOME);
         }
         other => panic!("{other:?}"),
     }
@@ -1046,20 +1019,20 @@ async fn signed_out_hands_over_without_a_click() {
 
 #[tokio::test(start_paused = true)]
 async fn two_matching_buttons_mean_no_click() {
-    let twice = gog_signed_in().replace(
+    let twice = signed_in_home().replace(
         "</main>",
-        "<button selenium-id=\"giveawayButton\">Add to library</button></main>",
+        "<button class=\"add\">Add to library</button></main>",
     );
-    let mut tab = FakeTab::new(&[(GOG_HOME, twice)], |p| p.to_owned());
-    let out = run_gog(&mut tab).await;
+    let mut tab = FakeTab::new(&[(HOME, twice)], |p| p.to_owned());
+    let out = run_claim(&mut tab).await;
     assert!(matches!(out, Outcome::Failed { why } if why.starts_with("2 elements")));
     assert!(tab.clicks.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_button_that_does_nothing_is_unknown_after_the_wait() {
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
-    let out = run_gog(&mut tab).await;
+    let mut tab = FakeTab::new(&[(HOME, signed_in_home())], |p| p.to_owned());
+    let out = run_claim(&mut tab).await;
     // A slow server and a click the page ignored look the same.
     assert!(matches!(out, Outcome::Unknown { why, .. } if why.contains("to go away")));
     assert_eq!(tab.clicks.len(), 1);
@@ -1334,200 +1307,74 @@ async fn coupons_alike_in_every_line_are_two() {
     assert!(first < after.find("Cupom ativado de 10% OFF").unwrap());
 }
 
-const IG_SHOWCASE: &str = "https://www.indiegala.com/showcase";
-const IG_SPIN: &str = ".popup-time-prize:not(.display-none-important) .fortune-wheel-outer button";
-
-fn wheel() -> Action {
-    action("indiegala", "spin_wheel")
-}
-
-/// IndieGala's page once its script has the user's data, as the owner's signed-in page and
-/// IndieGala's public scripts showed on 2026-12-04: the menu's wheel entry, and, while a spin is
-/// due, the wheel's popup (open, unless `open` is false: it was closed unspun today). The
-/// popup's inner markup is synthetic, from the selectors the scripts use.
-fn ig_page(due: bool, open: bool) -> String {
-    let entry = match due {
-        true => {
-            r##"<a href="#"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune ready!</a><span class="display-none"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune</span>"##
-        }
-        false => r#"<span><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune</span>"#,
-    };
-    let popup = match (due, open) {
-        (false, _) => "",
-        (true, true) => r#"<div class="popup-time-prize">"#,
-        (true, false) => r#"<div class="popup-time-prize display-none-important">"#,
-    };
-    let wheel = match due {
-        true => {
-            r#"<div class="fortune-wheel-cont"><div class="fortune-wheel-outer"><ul class="fortune-wheel"><li><span>50<br><span>GalaSilver</span></span></li><li><span>10%<br><span>coupon</span></span></li></ul><button>Spin</button></div><div class="fortune-wheel-results display-none opacity-0"><h4><span>You won</span><span></span></h4><p></p><button>Close</button></div><button class="fortune-wheel-dismiss">Not now</button></div></div>"#
-        }
-        false => "",
-    };
-    format!(
-        r#"<html><body><div class="right header-top-user"><ul><li><a class="logout bg-gradient-red" href="/library">My library</a></li><li class="menu-fortune-wheel">{entry}</li><li><a class="logout bg-gradient-grey" href="/logout">Logout</a></li></ul></div>
-        <div class="main-container-fixed-bg">Showcase</div>{popup}{wheel}</body></html>"#
-    )
-}
-
-/// What IndieGala's script does once the wheel stops: the prize shows and the link goes.
-fn ig_spun(page: &str) -> String {
-    page.replace(
-        r##"<a href="#"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune ready!</a><span class="display-none">"##,
-        "<span>",
-    )
-    .replace(
-        r#"<div class="fortune-wheel-results display-none opacity-0"><h4><span>You won</span><span></span>"#,
-        r#"<div class="fortune-wheel-results"><h4><span>You won</span><span>50 GalaSilver</span>"#,
-    )
-}
-
-async fn run_wheel(tab: &mut FakeTab) -> Outcome {
-    let (a, p) = (wheel(), no_params());
-    let item = listed(&a, IG_SHOWCASE, &ig_page(true, true))
-        .items
-        .remove(0);
-    run::run(
-        &job("IndieGala", &a, &p, true),
-        &item,
-        tab,
-        &log_ok,
-        &mut None,
-    )
-    .await
-}
-
-#[test]
-fn indiegala_lists_its_wheel_while_a_spin_is_due() {
-    let due = listed(&wheel(), IG_SHOWCASE, &ig_page(true, true));
-    assert_eq!(due.items.len(), 1);
-    assert_eq!(
-        (due.items[0].title.as_str(), due.items[0].state.as_str()),
-        ("Wheel of Fortune", "open")
-    );
-    let spun = listed(&wheel(), IG_SHOWCASE, &ig_page(false, false));
-    assert_eq!(spun.items[0].state, "done");
-    assert_eq!(spun.items[0].id, due.items[0].id);
-}
-
-/// One click on the open wheel's own button; the menu, loaded again, has no spin left.
-#[tokio::test(start_paused = true)]
-async fn indiegala_spins_its_wheel_once() {
-    let mut tab = FakeTab::new(&[(IG_SHOWCASE, ig_page(true, true))], ig_spun);
-    let out = run_wheel(&mut tab).await;
-    assert_eq!(
-        out,
-        Outcome::Done {
-            detail: "done".into()
-        }
-    );
-    assert_eq!(tab.clicks, [IG_SPIN]);
-    let out = run_wheel(&mut tab).await;
-    assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
-    assert_eq!(tab.clicks.len(), 1);
-}
-
 /// The log names what caused the halt it reports, never another stop on the same page: a
 /// captcha the browser found isn't blamed on a missing `signed_in` mark.
 #[test]
 fn the_log_blames_the_halt_it_reports() {
-    let page = snap(IG_SHOWCASE, "<a href='/login'>Login</a>");
-    assert_eq!(guard::cause(&wheel(), &page, &Halt::Challenge), None);
-    let why = guard::cause(&wheel(), &page, &Halt::SignIn).unwrap();
+    let page = snap(ML_CUPONS, "<a href='/login'>Login</a>");
+    assert_eq!(guard::cause(&coupons(), &page, &Halt::Challenge), None);
+    let why = guard::cause(&coupons(), &page, &Halt::SignIn).unwrap();
     assert!(why.starts_with("no `signed_in` mark"), "{why}");
 }
 
-/// Signed out, IndieGala's page keeps its "Login" menu, the same page a signed-in user gets
-/// before its script runs: the run says to sign in once its wait runs out, and clicks nothing.
-#[tokio::test(start_paused = true)]
-async fn a_signed_out_wheel_asks_to_sign_in_after_the_wait() {
-    let out = r#"<html><body><li class="main-menu-link" id="main-menu-user"><div class="not-logged"><a href="/login"><span>LOGIN</span></a></div></li></body></html>"#;
-    let mut tab = FakeTab::new(&[(IG_SHOWCASE, out.to_owned())], ig_spun);
-    match run_wheel(&mut tab).await {
-        Outcome::NeedsUser { why, .. } => assert!(why.contains("sign in"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    assert!(tab.clicks.is_empty());
-}
+const PRODUCT: &str = "https://shop.test/item";
+const CHECKOUT_URL: &str = "https://shop.test/checkout?offers=x";
+const CHECKOUT_FRAME: &str = "[role=dialog] iframe[src*='/checkout']";
 
-/// A wheel closed unspun today stays closed: the run waits for it and clicks nothing.
-#[tokio::test(start_paused = true)]
-async fn a_closed_wheel_is_not_clicked() {
-    let mut tab = FakeTab::new(&[(IG_SHOWCASE, ig_page(true, false))], ig_spun);
-    let out = run_wheel(&mut tab).await;
-    assert!(matches!(out, Outcome::Failed { .. }), "{out:?}");
-    assert!(tab.clicks.is_empty());
-}
+/// The checkout dialog "Get" opens: the shop's own checkout frame, and a captcha's frame it keeps
+/// hidden beside it.
+const DIALOG: &str = r#"<section role="dialog" aria-label="Checkout"><iframe title="Checkout" src="https://shop.test/checkout?offers=x"></iframe></section>
+    <div style="display: none"><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge"></iframe></div>"#;
 
-const EPIC_PAGE: &str = "https://store.epicgames.com/p/strange-antiquities-e37660?lang=en-US";
-const EPIC_CHECKOUT: &str = "https://store.epicgames.com/checkout?offers=x";
-const EPIC_FRAME: &str = "[role=dialog] iframe[src*='/checkout']";
+/// What the checkout frame shows for a free item, with its security check hidden until needed.
+const FREE_CHECKOUT: &str = r#"<html><body><span>R$0.00</span>
+    <p>This is free. Add it to your library to get started.</p>
+    <button type="button">Add to library</button>
+    <div id="security-check" style="display: none">Please complete a security check</div></body></html>"#;
 
-fn epic_item() -> Item {
-    let a = claim("epic");
-    let Some(List::Json(l)) = &a.list else {
-        panic!()
-    };
-    let body: serde_json::Value = serde_json::from_str(&fixture("epic-promotions.json")).unwrap();
-    list::from_json(l, &body, "2026-12-04T05:00:00Z".parse().unwrap())
-        .items
-        .remove(0)
-}
-
-/// The checkout dialog "Get" opens, as the owner's signed-in browser showed it on 2026-12-04:
-/// the store's own checkout frame, and hCaptcha's frames, which Talon keeps hidden beside it.
-const EPIC_DIALOG: &str = r#"<section role="dialog" aria-label="Checkout" class="eds_370_x _modalFullScreen_1b5km_25"><div class="_body_17hrz_25"><iframe class="_iframe_17hrz_30" title="Checkout" src="https://store.epicgames.com/checkout?offers=x"></iframe></div></section>
-    <div style="display: none"><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox-invisible"></iframe><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge"></iframe></div>"#;
-
-/// "Get" opens the checkout dialog; once the game is added, the dialog goes and the sidebar says
+/// "Get" opens the checkout dialog; once the item is added, the dialog goes and the button says
 /// "In Library".
-fn epic_clicked(p: &str) -> String {
-    match p.contains(EPIC_DIALOG) {
-        false => p.replace("</main>", &format!("</main>{EPIC_DIALOG}")),
+fn checkout_clicked(p: &str) -> String {
+    match p.contains(DIALOG) {
+        false => p.replace("</main>", &format!("</main>{DIALOG}")),
         true => p
-            .replace(EPIC_DIALOG, "")
+            .replace(DIALOG, "")
             .replace("<span>Get</span>", "<span>In Library</span>"),
     }
 }
 
-/// A synthetic signed-in product page: the store's markup isn't readable signed out (Cloudflare
-/// turns the headless browser away), so it follows what the owner's signed-in page showed on
-/// 2026-12-04, with the classes cut short: the sidebar's buttons, and an edition below with a
-/// "Get" of its own. The browser sees no captcha rendered.
-fn epic_tab() -> FakeTab {
-    let product = r#"<html><body><egs-navigation isloggedin="true"></egs-navigation>
-        <div id="app-main-content"><main id="main-focus"><div class="_mainWithSidebar_1gvtf_61">
-        <div class="_sidebar_1gvtf_36"><section class="_sidebar_i0oc6_7">
-        <span class="_currentPrice_1gurp_19">Free</span>
-        <div><button type="button" class="eds_370_3ezmi30 _sidebarBuyButton_i0oc6_33"><span>Get</span></button></div>
-        <button type="button" aria-label="Add to Cart"><svg></svg></button>
-        <button type="button">Wishlist</button><button type="button">Share</button><button type="button">Report</button>
-        </section></div></div>
-        <div id="editions"><section><article class="_card_pthgt_25"><button type="button">Get</button></article></section></div>
-        </main></div>
-        </body></html>"#;
-    let mut tab = FakeTab::new(&[(EPIC_PAGE, product.to_owned())], epic_clicked);
+/// A signed-in product page: the browser sees no captcha rendered.
+fn checkout_tab() -> FakeTab {
+    let product = r#"<html><body><main><button id="buy" type="button"><span>Get</span></button></main></body></html>"#;
+    let mut tab = FakeTab::new(&[(PRODUCT, product.to_owned())], checkout_clicked);
     tab.on_frame_click = |f| f.replace("Add to library</button>", "Added</button>");
     tab.frames.insert(
-        EPIC_FRAME.into(),
-        (EPIC_CHECKOUT.into(), fixture("epic-checkout.html")),
+        CHECKOUT_FRAME.into(),
+        (CHECKOUT_URL.into(), FREE_CHECKOUT.into()),
     );
     tab.challenges = Some(vec![]);
     tab
 }
 
-async fn run_epic(tab: &mut FakeTab) -> Outcome {
-    let (a, p) = (claim("epic"), no_params());
-    let j = job("Epic Games Store", &a, &p, true);
-    run::run(&j, &epic_item(), tab, &log_ok, &mut None).await
+async fn run_checkout(tab: &mut FakeTab) -> Outcome {
+    let (a, p) = (checkout(), no_params());
+    let item = listed(
+        &a,
+        "https://shop.test/",
+        "<li><a href='/item'>Item</a></li>",
+    )
+    .items
+    .remove(0);
+    run::run(&job("Shop", &a, &p, true), &item, tab, &log_ok, &mut None).await
 }
 
-/// "Get", then the checkout's "Add to library"; the game then shows in the library. The
-/// checkout's hidden hCaptcha frames and Talon's hidden error box stop nothing.
+/// "Get", then the checkout's "Add to library"; the item then shows in the library. The
+/// checkout's hidden captcha frame and security check stop nothing.
 #[tokio::test(start_paused = true)]
-async fn epic_adds_a_free_game_to_the_library() {
-    let mut tab = epic_tab();
+async fn a_step_in_a_checkout_frame_adds_the_item() {
+    let mut tab = checkout_tab();
     assert_eq!(
-        run_epic(&mut tab).await,
+        run_checkout(&mut tab).await,
         Outcome::Done {
             detail: "done".into()
         }
@@ -1539,16 +1386,16 @@ async fn epic_adds_a_free_game_to_the_library() {
 /// A checkout that asks to pay has no "Add to library": the run stops after "Get", and says
 /// what the page had instead, frames by host and path only.
 #[tokio::test(start_paused = true)]
-async fn epic_clicks_nothing_in_a_checkout_that_asks_to_pay() {
-    let mut tab = epic_tab();
+async fn nothing_is_clicked_in_a_checkout_that_asks_to_pay() {
+    let mut tab = checkout_tab();
     let paid = r#"<html><body><span>R$46.99</span><button type="button">Place order</button></body></html>"#;
     tab.frames
-        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.into()));
-    match run_epic(&mut tab).await {
+        .insert(CHECKOUT_FRAME.into(), (CHECKOUT_URL.into(), paid.into()));
+    match run_checkout(&mut tab).await {
         Outcome::Unknown { why, .. } => {
             assert!(why.contains("add to library"), "{why}");
             assert!(why.contains("1 dialog"), "{why}");
-            assert!(why.contains("store.epicgames.com/checkout"), "{why}");
+            assert!(why.contains("shop.test/checkout"), "{why}");
             assert!(!why.contains("offers="), "no query: {why}");
         }
         other => panic!("{other:?}"),
@@ -1556,130 +1403,124 @@ async fn epic_clicks_nothing_in_a_checkout_that_asks_to_pay() {
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
 }
 
-/// The checkout frame shows its initial about:blank for a while after the dialog opens, as it
-/// did on the owner's run: the `frame` step waits for its page.
+/// A checkout frame shows its initial about:blank for a while after the dialog opens: the
+/// `frame` step waits for its page.
 #[tokio::test(start_paused = true)]
-async fn epic_waits_for_the_checkout_frame_to_load() {
-    let mut tab = epic_tab();
+async fn a_checkout_frame_is_waited_for_until_it_loads() {
+    let mut tab = checkout_tab();
     tab.blank_reads = 3;
-    let out = run_epic(&mut tab).await;
+    let out = run_checkout(&mut tab).await;
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
     assert_eq!(tab.blank_reads, 0);
 }
 
-/// A checkout frame that goes to about:blank once the game is added, instead of being taken out
-/// of the page, is gone all the same: the claim is done, not stopped as off the store.
+/// A checkout frame that goes to about:blank once the item is added, instead of being taken out
+/// of the page, is gone all the same: the step is done, not stopped as off the shop.
 #[tokio::test(start_paused = true)]
-async fn epic_takes_a_checkout_gone_blank_as_gone() {
-    let mut tab = epic_tab();
+async fn a_checkout_gone_blank_is_gone() {
+    let mut tab = checkout_tab();
     tab.blanks_frame = true;
-    // The dialog stays in the page; the sidebar says "In Library".
-    tab.on_click = |p| match p.contains(EPIC_DIALOG) {
-        false => epic_clicked(p),
+    // The dialog stays in the page; the button says "In Library".
+    tab.on_click = |p| match p.contains(DIALOG) {
+        false => checkout_clicked(p),
         true => p.replace("<span>Get</span>", "<span>In Library</span>"),
     };
-    let out = run_epic(&mut tab).await;
+    let out = run_checkout(&mut tab).await;
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
     assert_eq!(tab.clicks.len(), 2, "Get, then Add to library");
 }
 
-/// A checkout with Epic's payment frame in it asks to pay, whatever its button says: the user's
-/// call, with only "Get" clicked.
+/// A checkout with the recipe's `payment` frame in it asks to pay, whatever its button says: the
+/// user's call, with only "Get" clicked.
 #[tokio::test(start_paused = true)]
-async fn epic_hands_over_a_checkout_that_asks_for_payment() {
-    let mut tab = epic_tab();
-    let paid = fixture("epic-checkout.html").replace("R$0.00", "R$46.99").replace(
+async fn a_checkout_with_a_payment_form_is_handed_over() {
+    let mut tab = checkout_tab();
+    let paid = FREE_CHECKOUT.replace("R$0.00", "R$46.99").replace(
         "</body>",
-        "<iframe src=\"https://payment-website-pci.ol.epicgames.com/purchase?x=1\"></iframe></body>",
+        "<iframe src=\"https://pay.shop.test/purchase?x=1\"></iframe></body>",
     );
     // A `needs_user` beside it (the license box) is waited for; the payment, never, so it wins.
     let paid = paid.replace("</body>", "<input id=\"agree\" type=\"checkbox\"></body>");
     tab.frames
-        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.clone()));
-    let out = run_epic(&mut tab).await;
+        .insert(CHECKOUT_FRAME.into(), (CHECKOUT_URL.into(), paid.clone()));
+    let out = run_checkout(&mut tab).await;
     assert!(
-        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("a payment form (payment-website-pci.ol.epicgames.com)") && why.contains("before paying")),
+        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("a payment form (pay.shop.test)") && why.contains("before paying")),
         "{out:?}"
     );
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
 
-    // Talon's check shown in the same frame is waited for; the payment, never, so it wins.
-    let mut tab = epic_tab();
+    // A security check shown in the same frame is waited for; the payment, never, so it wins.
+    let mut tab = checkout_tab();
     tab.frames
-        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
-    tab.frame_challenges = Some(vec!["div#talon_error_container_checkout_free_prod".into()]);
-    let out = run_epic(&mut tab).await;
+        .insert(CHECKOUT_FRAME.into(), (CHECKOUT_URL.into(), paid));
+    tab.frame_challenges = Some(vec!["div#security-check".into()]);
+    let out = run_checkout(&mut tab).await;
     assert!(
         matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("before paying")),
         "{out:?}"
     );
 }
 
-/// The sidebar's button shows before its text: the run waits for any of the texts it reads,
-/// here "In Library", and doesn't take the button's empty first look for a missing "Get".
+/// The button shows before its text: the run waits for any of the texts it reads, here "In
+/// Library", and doesn't take the button's empty first look for a missing "Get".
 #[tokio::test(start_paused = true)]
-async fn epic_waits_for_the_buttons_text() {
-    let mut tab = epic_tab();
-    let page = tab.pages[EPIC_PAGE].clone();
+async fn a_wait_for_any_of_several_texts_takes_the_one_that_comes() {
+    let mut tab = checkout_tab();
+    let page = tab.pages[PRODUCT].clone();
     tab.pages.insert(
-        EPIC_PAGE.into(),
+        PRODUCT.into(),
         page.replace("<span>Get</span>", "<span></span>"),
     );
     tab.later = Some((
         3,
         page.replace("<span>Get</span>", "<span>In Library</span>"),
     ));
-    match run_epic(&mut tab).await {
+    match run_checkout(&mut tab).await {
         Outcome::Done { detail } => {
-            assert!(detail.contains("already in your Epic library"), "{detail}")
+            assert!(detail.contains("already in your library"), "{detail}")
         }
         other => panic!("{other:?}"),
     }
     assert!(tab.clicks.is_empty());
 }
 
-/// Talon's security check, shown: the user's to answer, nothing clicked.
+/// A security check, shown: the user's to answer, nothing clicked.
 #[tokio::test(start_paused = true)]
-async fn epic_hands_over_a_shown_security_check() {
-    let mut tab = epic_tab();
-    tab.challenges = Some(vec!["div#talon_error_container_checkout_free_prod".into()]);
-    match run_epic(&mut tab).await {
+async fn a_shown_security_check_is_handed_over() {
+    let mut tab = checkout_tab();
+    tab.challenges = Some(vec!["div#security-check".into()]);
+    match run_checkout(&mut tab).await {
         Outcome::NeedsUser { why, cause, .. } => {
             assert!(why.contains("captcha"), "{why}");
-            assert!(cause.unwrap().contains("talon_error_container"));
+            assert!(cause.unwrap().contains("security-check"));
         }
         other => panic!("{other:?}"),
     }
     assert!(tab.clicks.is_empty());
 }
 
-/// The sidebar's button says where the game stands; the editions' buttons below never count.
+/// A `stop_if` for the user and a `needs_user` mark both hand the page over, clicking nothing.
 #[tokio::test(start_paused = true)]
-async fn epic_reads_only_the_sidebar_button() {
-    for (says, want) in [
-        ("<span>In Library</span>", "already in your Epic library"),
-        ("<span>Requires Base Game</span>", "base game first"),
-    ] {
-        let mut tab = epic_tab();
-        let page = tab.pages[EPIC_PAGE].replace("<span>Get</span>", says);
-        tab.pages.insert(EPIC_PAGE.into(), page);
-        let out = run_epic(&mut tab).await;
-        let why = match &out {
-            Outcome::Done { detail } => detail,
-            Outcome::NeedsUser { why, .. } => why,
-            other => panic!("{other:?}"),
-        };
-        assert!(why.contains(want), "{says}: {out:?}");
-        assert!(tab.clicks.is_empty(), "{says}");
-    }
-    // Epic's age gate covers the page: the user's to deal with.
-    let mut tab = epic_tab();
-    let page = tab.pages[EPIC_PAGE].replace(
-        "</body>",
-        "<section class=\"_modalFullScreen_x\">You can't view this content due to your age</section></body>",
+async fn a_stop_for_the_user_clicks_nothing() {
+    let mut tab = checkout_tab();
+    let page = tab.pages[PRODUCT].replace("<span>Get</span>", "<span>Requires Base Game</span>");
+    tab.pages.insert(PRODUCT.into(), page);
+    let out = run_checkout(&mut tab).await;
+    assert!(
+        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("base game first")),
+        "{out:?}"
     );
-    tab.pages.insert(EPIC_PAGE.into(), page);
-    let out = run_epic(&mut tab).await;
+    assert!(tab.clicks.is_empty());
+
+    // An age gate covers the page.
+    let mut tab = checkout_tab();
+    let page = tab.pages[PRODUCT].replace(
+        "</body>",
+        "<section class=age>You can't view this content due to your age</section></body>",
+    );
+    tab.pages.insert(PRODUCT.into(), page);
+    let out = run_checkout(&mut tab).await;
     assert!(
         matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("age rating")),
         "{out:?}"
@@ -1848,11 +1689,11 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
 
 #[test]
 fn recipes_cant_leave_their_origins_or_run_script() {
-    let base = gog_entry();
+    let base: serde_json::Value = serde_json::from_str(GIVEAWAY).unwrap();
     let edits: [(&str, serde_json::Value); 4] = [
         ("/steps/0/goto", "https://evil.example/{id}".into()),
         ("/steps/0/goto", "https://{id}/".into()),
-        ("/origins/0", "http://www.gog.com".into()),
+        ("/origins/0", "http://shop.test".into()),
         (
             "/steps/1",
             serde_json::json!({ "eval": "fetch('https://x')" }),
@@ -1860,14 +1701,13 @@ fn recipes_cant_leave_their_origins_or_run_script() {
     ];
     for (at, to) in edits {
         let mut bad = base.clone();
-        *bad.pointer_mut(&format!("/actions/claim_free_games{at}"))
-            .unwrap() = to.clone();
+        *bad.pointer_mut(&format!("/actions/claim{at}")).unwrap() = to.clone();
         assert!(
-            parse("gog", &bad.to_string()).is_err(),
+            parse("shop", &bad.to_string()).is_err(),
             "{at} = {to} should be refused"
         );
     }
-    assert!(parse("gog", &base.to_string()).is_ok());
+    assert!(parse("shop", &base.to_string()).is_ok());
 
     let search: serde_json::Value = serde_json::from_str(SEARCH).unwrap();
     let edits: [(&str, serde_json::Value); 5] = [
@@ -1984,16 +1824,16 @@ fn recipes_cant_leave_their_origins_or_run_script() {
 /// read from a page has rows.
 #[test]
 fn in_item_is_for_steps_on_a_page_list() {
-    let base = gog_entry();
-    let at = "/actions/claim_free_games";
+    let base: serde_json::Value = serde_json::from_str(GIVEAWAY).unwrap();
+    let at = "/actions/claim";
     let mut step = base.clone();
     step.pointer_mut(&format!("{at}/steps/3/click")).unwrap()["in_item"] = true.into();
-    assert!(parse("gog", &step.to_string()).is_ok());
+    assert!(parse("shop", &step.to_string()).is_ok());
 
     let mut mark = base.clone();
     *mark.pointer_mut(&format!("{at}/signed_out")).unwrap() =
-        serde_json::json!({ "css": ".menu-v3__user-header-title", "in_item": true });
-    let err = parse("gog", &mark.to_string()).err().unwrap();
+        serde_json::json!({ "css": ".account", "in_item": true });
+    let err = parse("shop", &mark.to_string()).err().unwrap();
     assert!(
         format!("{err:#}").contains("steps' targets only"),
         "{err:#}"
@@ -2002,9 +1842,8 @@ fn in_item_is_for_steps_on_a_page_list() {
     let mut state = base.clone();
     *state
         .pointer_mut(&format!("{at}/list/page/states/done"))
-        .unwrap() =
-        serde_json::json!({ "css": "[selenium-id=giveawayHeaderSuccess]", "in_item": true });
-    assert!(parse("gog", &state.to_string()).is_err());
+        .unwrap() = serde_json::json!({ "css": ".claimed", "in_item": true });
+    assert!(parse("shop", &state.to_string()).is_err());
 
     let mut no_list = step.clone();
     no_list
@@ -2013,7 +1852,7 @@ fn in_item_is_for_steps_on_a_page_list() {
         .as_object_mut()
         .unwrap()
         .remove("list");
-    let err = parse("gog", &no_list.to_string()).err().unwrap();
+    let err = parse("shop", &no_list.to_string()).err().unwrap();
     assert!(
         format!("{err:#}").contains("needs a list read from a page"),
         "{err:#}"
@@ -2025,11 +1864,11 @@ async fn clicks_on_one_site_keep_the_recipes_pace() {
     let paced = Arc::default();
     let started = tokio::time::Instant::now();
     for _ in 0..2 {
-        let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
+        let mut tab = FakeTab::new(&[(HOME, signed_in_home())], claimed);
         tab.paced = Arc::clone(&paced);
-        run_gog(&mut tab).await;
+        run_claim(&mut tab).await;
     }
-    assert!(started.elapsed() >= claim("gog").pace());
+    assert!(started.elapsed() >= giveaway().pace());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2037,14 +1876,14 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_user() {
     let dir = std::env::temp_dir().join(format!("ssoxy-actions-act-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let log = Log::new(dir.join("actions.jsonl"));
-    let gog = site("gog");
-    let items = vec![gog_item(), gog_item()];
-    let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
+    let site = shop(GIVEAWAY);
+    let items = vec![item(), item()];
+    let mut tab = FakeTab::new(&[(HOME, home())], |p| p.to_owned());
     let job = Job {
-        site: &gog.id,
-        name: &gog.name,
-        action: "claim_free_games",
-        recipe: &gog.actions["claim_free_games"],
+        site: &site.id,
+        name: &site.name,
+        action: "claim",
+        recipe: &site.actions["claim"],
         params: &no_params(),
         confirmed: Confirmed::Form,
         host: Some("test-host"),
@@ -2062,18 +1901,15 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_user() {
     );
     assert!(logged.contains("\"outcome\":\"needs_user\""));
     assert!(logged.contains("\"client\":\"test-host\""));
-    // What stopped it, in the log: GOG's own signed-out mark, on its page.
+    // What stopped it, in the log: the shop's own signed-out mark, on its page.
     let ended = logged.lines().last().unwrap();
     let cause: serde_json::Value = serde_json::from_str(ended).unwrap();
     let cause = cause["cause"].as_str().unwrap_or_default();
-    assert!(
-        cause.contains("mark `") && cause.contains(GOG_HOME),
-        "{ended}"
-    );
+    assert!(cause.contains("mark `") && cause.contains(HOME), "{ended}");
 
     // Signed in, the click is logged before it happens, then what came of it.
     std::fs::remove_file(log.path()).unwrap();
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
+    let mut tab = FakeTab::new(&[(HOME, signed_in_home())], claimed);
     act(&job, &items[..1], &mut tab, &log, &never, None).await;
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let outcomes: Vec<&str> = logged
@@ -2091,10 +1927,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_user() {
         ["acting", "acting", "acting", "outcome"],
         "goto, click, goto again: {logged}"
     );
-    assert!(
-        logged.contains("click `[selenium-id=giveawayButton]`"),
-        "{logged}"
-    );
+    assert!(logged.contains("click `.add`"), "{logged}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2103,15 +1936,15 @@ async fn a_cancelled_run_stops_where_it_is() {
     let dir = std::env::temp_dir().join(format!("ssoxy-actions-cancel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let log = Log::new(dir.join("actions.jsonl"));
-    let gog = site("gog");
-    let items = vec![gog_item(), gog_item()];
+    let site = shop(GIVEAWAY);
+    let items = vec![item(), item()];
     // The button never changes, so the first item waits for it until the run is cancelled.
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    let mut tab = FakeTab::new(&[(HOME, signed_in_home())], |p| p.to_owned());
     let job = Job {
-        site: &gog.id,
-        name: &gog.name,
-        action: "claim_free_games",
-        recipe: &gog.actions["claim_free_games"],
+        site: &site.id,
+        name: &site.name,
+        action: "claim",
+        recipe: &site.actions["claim"],
         params: &no_params(),
         confirmed: Confirmed::Form,
         host: None,
@@ -2136,7 +1969,7 @@ async fn a_cancelled_run_stops_where_it_is() {
     );
 
     // Cancelled while the click has no answer yet: it may have been made.
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    let mut tab = FakeTab::new(&[(HOME, signed_in_home())], |p| p.to_owned());
     tab.hangs_click = true;
     let midway = CancellationToken::new();
     let cancel = midway.clone();
@@ -2152,7 +1985,7 @@ async fn a_cancelled_run_stops_where_it_is() {
 
     // Cancelled before anything began: no item runs, none is logged, and none counts.
     std::fs::remove_file(log.path()).unwrap();
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    let mut tab = FakeTab::new(&[(HOME, signed_in_home())], |p| p.to_owned());
     let out = act(&job, &items, &mut tab, &log, &stop, None).await;
     for o in &out {
         assert!(
@@ -2171,18 +2004,11 @@ async fn a_cancelled_run_stops_where_it_is() {
 #[test]
 fn what_the_agent_reads_stays_small() {
     let pages = [
-        ("gog", "claim_free_games", GOG_HOME, "gog-home.html"),
         (
             "mercadolivre",
             "activate_coupons",
             ML_CUPONS,
             "mercadolivre-cupons.html",
-        ),
-        (
-            "luna",
-            "claim_free_games",
-            "https://luna.amazon.com/claims/home",
-            "luna.html",
         ),
         (
             "meliuz",
@@ -2227,18 +2053,18 @@ fn a_value_that_names_another_field_is_not_filled_again() {
 async fn a_run_again_after_a_click_is_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let log = Log::new(dir.path().join("actions.jsonl"));
-    let (a, p) = (claim("gog"), no_params());
-    let claiming = job("GOG", &a, &p, true);
-    let items = [gog_item()];
+    let (a, p) = (giveaway(), no_params());
+    let claiming = job("Shop", &a, &p, true);
+    let items = [item()];
     let never = CancellationToken::new();
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    let mut tab = FakeTab::new(&[(HOME, signed_in_home())], |p| p.to_owned());
     let first = act(&claiming, &items, &mut tab, &log, &never, None).await;
-    assert_eq!(first[0].clicked.as_deref(), Some(GOG_HOME));
-    let twice = gog_signed_in().replace(
+    assert_eq!(first[0].clicked.as_deref(), Some(HOME));
+    let twice = signed_in_home().replace(
         "</main>",
-        "<button selenium-id=\"giveawayButton\">Add to library</button></main>",
+        "<button class=\"add\">Add to library</button></main>",
     );
-    let mut tab = FakeTab::new(&[(GOG_HOME, twice)], |p| p.to_owned());
+    let mut tab = FakeTab::new(&[(HOME, twice)], |p| p.to_owned());
     let out = act(&claiming, &items, &mut tab, &log, &never, Some(&first[0])).await;
     assert!(
         matches!(&out[0].outcome, Outcome::Unknown { why, .. } if why.contains("2 elements")),

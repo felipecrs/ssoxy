@@ -1,7 +1,7 @@
 //! The recipe format: one thing an agent may do in the user's signed-in session on one site, as
 //! data. See docs/adr/0019-agent-actions.md.
 //!
-//! A recipe can't run script or type. It reads pages and public JSON, clicks what matches a
+//! A recipe can't run script or type. It reads pages, clicks what matches a
 //! selector, and checks what the page says. Everything it does happens on its own `origins`; its
 //! `params` only go into URLs.
 use anyhow::{Result, bail, ensure};
@@ -28,11 +28,11 @@ pub const PARAM_MAX_LEN: usize = 200;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Action {
-    /// What the action does, as a heading: "Claim the free game on GOG".
+    /// What the action does, as a heading: "Activate the coupons on Mercado Livre".
     pub title: String,
     /// What it changes in the user's account, in a sentence the user reads before saying yes.
     pub effect: String,
-    /// The only origins its pages, frames and clicks may be on, such as `https://www.gog.com`.
+    /// The only origins its pages, frames and clicks may be on, such as `https://www.meliuz.com.br`.
     #[schemars(with = "Vec<String>")]
     pub origins: Vec<Url>,
     /// Values the agent supplies, by name. The user sees each one, verbatim, before saying yes.
@@ -96,7 +96,7 @@ pub struct Limits {
 pub struct Wall {
     #[serde(flatten)]
     pub target: Target,
-    /// What the user has to do, said to them: "Link your Epic Games account on Luna".
+    /// What the user has to do, said to them: "Link your account at the store".
     pub why: String,
 }
 
@@ -106,8 +106,6 @@ pub struct Wall {
 pub enum List {
     /// A rendered page, one item per element.
     Page(PageList),
-    /// A public JSON endpoint, one item per array element.
-    Json(JsonList),
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -129,39 +127,9 @@ pub struct PageList {
     /// Rows whose `id` reads the same are different things, such as two coupons worded alike:
     /// each after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a
     /// number whose id another row already has; on the title it goes after the title's cut.
-    /// Without it they are one thing shown twice (Luna's "top" and "all" rows), listed once.
+    /// Without it they are one thing shown twice (a "top" row and an "all" row), listed once.
     #[serde(default)]
     pub distinct: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct JsonList {
-    pub url: String,
-    /// JSON pointer to the array of items.
-    pub each: String,
-    /// Each field: JSON pointers into an item, the first one that has a value wins.
-    pub fields: BTreeMap<String, Vec<String>>,
-    /// Fields made from other fields: `"url": "https://store.example/p/{slug}"`.
-    #[serde(default)]
-    pub templates: BTreeMap<String, String>,
-    /// All must hold for an item to be listed.
-    #[serde(default)]
-    pub when: Vec<Cond>,
-    /// States other than `open`, by name: the first whose conditions all hold wins.
-    #[serde(default)]
-    pub states: BTreeMap<String, Vec<Cond>>,
-}
-
-/// A condition on a JSON item.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct Cond {
-    pub pointer: String,
-    /// The value equals this.
-    #[serde(default)]
-    pub equals: Option<serde_json::Value>,
-    /// The value is a date already past (true) or still ahead (false).
-    #[serde(default)]
-    pub past: Option<bool>,
 }
 
 /// A value read from an item's element: an attribute, or its text when `attr` is left out. A
@@ -173,8 +141,6 @@ pub enum Field {
         /// Under the item; the item itself when left out.
         css: Option<String>,
         attr: Option<String>,
-        /// Words to cut from the end, like " giveaway" after GOG's game names.
-        strip: Option<String>,
         /// Read every element `css` matches, in page order, and join their values with this:
         /// for an id no one element holds, like a coupon's title and what it applies to. Each
         /// element's text has a space between its text nodes ("Compra mínima" "R$" "200").
@@ -188,7 +154,6 @@ impl<'de> Deserialize<'de> for Field {
         struct Full {
             css: Option<String>,
             attr: Option<String>,
-            strip: Option<String>,
             join: Option<String>,
         }
         use serde::de::Error;
@@ -199,7 +164,6 @@ impl<'de> Deserialize<'de> for Field {
                 Field::Full {
                     css: f.css,
                     attr: f.attr,
-                    strip: f.strip,
                     join: f.join,
                 }
             }
@@ -388,7 +352,6 @@ impl JsonSchema for Field {
                     "properties": {
                         "css": { "type": "string" },
                         "attr": { "type": "string" },
-                        "strip": { "type": "string" },
                         "join": { "type": "string" }
                     }
                 }
@@ -497,22 +460,11 @@ impl Action {
                 }
                 self.template_on_origins(&p.url, "the list page")?;
             }
-            Some(List::Json(j)) => {
-                for f in ["id", "title"] {
-                    ensure!(
-                        j.fields.contains_key(f) || j.templates.contains_key(f),
-                        "the list has no `{f}` field"
-                    );
-                }
-                // A public endpoint, read without the user's session: any https host.
-                self.template_fixed_host(&j.url, "the list")?;
-            }
             None => {}
         }
         // A state's name is each item's `state` in what the agent reads.
         let states: Vec<&String> = match &self.list {
             Some(List::Page(p)) => p.states.keys().collect(),
-            Some(List::Json(j)) => j.states.keys().collect(),
             None => vec![],
         };
         for n in states {

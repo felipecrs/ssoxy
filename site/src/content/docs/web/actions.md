@@ -1,14 +1,13 @@
 ---
 title: Act for you
-description: "Actions: ssoxy claims free games or turns on cashback for you, once you confirm each run, and never pays."
+description: "Actions: ssoxy activates coupons or turns on cashback for you, once you confirm each run, and never pays."
 sidebar:
   order: 5
 ---
 
 An action is one thing ssoxy can do for you on one site, written as data in the site's catalog
-entry. Built in: claim the free games on Epic, GOG and Luna (Prime Gaming), turn on
-Méliuz cashback at a store, activate Mercado Livre's coupons, and spin IndieGala's daily
-Wheel of Fortune. Why it works this way is in
+entry. Built in: turn on Méliuz cashback at a store and activate Mercado Livre's coupons. Why it
+works this way is in
 [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md).
 
 The agent finds what it can do with `list_actions`, then asks for a run with `run_action`. ssoxy
@@ -39,7 +38,7 @@ copied in from your browser at a sign-in once you confirm the run; an action's l
 before you confirm anything, gets your session only for a host in your
 [`allow` list](/reference/configuration/#allowed-sites), so `ssoxy allow add` the sites you want
 listed signed in. On a site that loads only in your own
-browser (Epic, Méliuz), an action fails with `extension_required`. With the `extension` method
+browser (Méliuz), an action fails with `extension_required`. With the `extension` method
 (the default), they run in your browser through the extension, on the sites you allowed in its
 popup, and fail with `extension_not_connected` when ssoxy can't reach it, as a page load does (see
 [Errors](/web/errors/)). Either way a
@@ -66,7 +65,7 @@ check what a click sends, so the call fails with `not_permitted` before anything
 ```sh
 ssoxy web actions list
 ssoxy web actions list meliuz --param store=cupom-magazine-luiza
-ssoxy web actions run gog claim_free_games
+ssoxy web actions run mercadolivre activate_coupons
 ssoxy web actions run meliuz activate_cashback --param store=cupom-magazine-luiza
 ```
 

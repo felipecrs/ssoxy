@@ -26,7 +26,7 @@ pub use tokio_util::sync::CancellationToken;
 
 /// One confirmed run: which action, on which site, with which values, and how the user said yes.
 pub struct Job<'a> {
-    /// The site's catalog id, such as `gog`, which the log and the daily limit count by.
+    /// The site's catalog id, such as `meliuz`, which the log and the daily limit count by.
     pub site: &'a str,
     /// The site's name as people know it, for messages.
     pub name: &'a str,

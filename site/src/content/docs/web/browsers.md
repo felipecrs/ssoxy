@@ -36,8 +36,6 @@ Two settings decide it, and they are about different things:
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
   extension versions. When the extension runs in more than one browser, `--browser`, the config
   file's `web.browser` or its `browser` picks one.
-  The one other plain request is an action's list that is a public JSON endpoint (ADR 0019): data, not
-  a page.
 - `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
   with your session copied in for the sites you allowed, started without a window on the first
   request that needs it, on a new temporary profile that ssoxy deletes
@@ -60,8 +58,8 @@ Two settings decide it, and they are about different things:
   `screenshot`, `search_website`), gets an `extension_required` error that says how to switch to
   `extension`. They are Google Shopping, which showed ssoxy's browser a captcha when it was tried;
   Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away, so its browser was not
-  tried; Shopee and Facebook Marketplace, whose lists only your own browser reads; and Epic and
-  Méliuz, whose actions need your own tab, and whose hosts are theirs. A page is of the entry whose
+  tried; Shopee and Facebook Marketplace, whose lists only your own browser reads; and Méliuz,
+  whose actions need your own tab, and whose hosts are its own. A page is of the entry whose
   address it fits, not of the first entry on its host: Google Shopping shares `www.google.com` with
   Google, which has no mark, and its address is Google's with `udm=28`, so `fetch` of
   `https://www.google.com/search?q=x&udm=28` is refused and `https://www.google.com/search?q=x` is

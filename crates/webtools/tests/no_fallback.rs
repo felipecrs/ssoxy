@@ -231,15 +231,9 @@ fn nothing_in_webtools_makes_a_plain_request() {
             .any(|l| l.split(['=', ' ']).next() == Some(client));
         assert!(!named, "webtools depends on `{client}`, an HTTP client");
     }
-    // The plain requests there are, and neither loads a page: the list of an action whose recipe
-    // says it is a public JSON endpoint (ADR 0019, ADR 0030's last line), which reads data with no
-    // session under every method, and `web catalog add`'s download of a site file the user named.
-    // TODO: the owner decides whether the first goes through the user's browser under `extension`
-    // (ADR 0058).
-    let allowed = [
-        ("webtools/src/tools/actions.rs", "ssoxy_core::upstream"),
-        ("webtools/src/cli.rs", "ssoxy_core::upstream"),
-    ];
+    // The one plain request there is, and it loads no page: `web catalog add`'s download of a
+    // site file the user named.
+    let allowed = [("webtools/src/cli.rs", "ssoxy_core::upstream")];
     for (file, text) in sources() {
         if !file.starts_with("webtools/src/") {
             continue;
