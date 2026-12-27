@@ -203,7 +203,7 @@ pub struct Site {
     pub units: BTreeMap<String, u64>,
     /// For a `stay` or `flight` whose addresses have no `{adults}`: how many adults its prices
     /// are for when nothing in its address (the `url` or a `protobuf` template) asks for them, or
-    /// how many its page means when a link leaves the guests out.
+    /// how many its page means when it states the dates and not the guests.
     #[serde(default)]
     pub adults: Option<u8>,
     /// For a `flight`: the results page of a trip with a return, with `{return}` too. Without
@@ -338,7 +338,8 @@ pub struct PlacePage {
     /// `guests`.
     #[serde(default)]
     pub fields: BTreeMap<String, Rules>,
-    /// Fields of the whole page: `address`, `neighborhood`.
+    /// Fields of the whole page: `address`, `neighborhood`, and `checkin`, `checkout` and
+    /// `adults` as a results page's.
     #[serde(default)]
     pub page: BTreeMap<String, Rules>,
 }
@@ -698,9 +699,6 @@ pub struct Rule {
     /// URLs: drop these query parameters, which only track the click.
     #[serde(default)]
     strip_params: Vec<String>,
-    /// The link has a protobuf message in a query parameter: read a field of it, such as the
-    /// dates Google's link says it priced.
-    protobuf: Option<proto::Read>,
     /// JSON items: the value is a number written in small units, so divide it by this and round it
     /// to two decimals: a price of `7836000` in hundred-thousandths is `78.36` with `100000`.
     divide: Option<f64>,
@@ -1792,9 +1790,6 @@ impl Site {
                     if r.unwrap.iter().any(|u| u.param.is_empty()) {
                         bail!("`unwrap` names a query parameter, such as \"url\"");
                     }
-                    if let Some(p) = &r.protobuf {
-                        p.check()?;
-                    }
                     Ok(())
                 };
                 checked().with_context(|| format!("field `{name}`"))?;
@@ -2310,14 +2305,6 @@ impl Rule {
     }
 
     fn finish(&self, raw: &str, ctx: &Ctx) -> Option<String> {
-        let decoded;
-        let raw = match &self.protobuf {
-            Some(p) => {
-                decoded = p.read(raw)?;
-                decoded.as_str()
-            }
-            None => raw,
-        };
         let s = dom::squash(raw);
         let s = match &self.matches {
             Some(re) => {
@@ -3393,12 +3380,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("field `price`"), "{e}");
-        let bad = r#"{"css": "a", "attr": "href", "protobuf": {"param": "ts", "path": "a"}}"#;
-        let e = site(&format!(r#", "page": {{"checkin": {bad}}}"#), "stay").unwrap_err();
-        assert!(
-            e.contains("field `checkin`") && e.contains("joined by dots"),
-            "{e}"
-        );
     }
 
     #[test]

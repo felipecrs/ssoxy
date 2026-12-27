@@ -4,6 +4,8 @@
     "flights": [
       {
         "airline": "Gol",
+        "from": "CNF",
+        "to": "LIS",
         "price": 2859.0,
         "currency": "BRL",
         "depart": "06:05",
@@ -15,6 +17,8 @@
       },
       {
         "airline": "Tap Air Portugal",
+        "from": "CNF",
+        "to": "LIS",
         "price": 3486.0,
         "currency": "BRL",
         "depart": "18:15",
@@ -26,6 +30,8 @@
       },
       {
         "airline": "Azul",
+        "from": "CNF",
+        "to": "LIS",
         "price": 3616.0,
         "currency": "BRL",
         "depart": "14:35",
