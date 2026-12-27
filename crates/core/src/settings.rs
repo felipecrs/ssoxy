@@ -126,7 +126,7 @@ pub struct Config {
     /// that get it, and the `post` paths a read-only host still takes. A key is a host as `allow`
     /// writes it, or `*`, and the most specific one counts. It only narrows: the host must be in
     /// `allow` as before. No command writes it. Read when a command starts.
-    #[serde(default, skip_serializing)]
+    #[serde(default, skip_serializing, deserialize_with = "crate::limits::hosts")]
     pub limits: BTreeMap<String, Limit>,
     /// What `ssoxy hook` does for the agent plugin (ADR 0046).
     #[serde(default, skip_serializing_if = "Option::is_none")]

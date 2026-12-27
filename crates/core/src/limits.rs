@@ -10,6 +10,7 @@ use crate::settings::{Config, Paths};
 use anyhow::{Result, bail};
 use hyper::header::HeaderMap;
 use percent_encoding::percent_decode;
+use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use url::Url;
@@ -133,6 +134,32 @@ fn names_method(name: &[u8]) -> bool {
         name = rest;
     }
     matches!(name, [b'_' | b'.', rest @ ..] if rest == b"method")
+}
+
+/// `limits` as written. A host written twice is refused: the second would silently replace the
+/// first, and with it what the first narrowed.
+pub(crate) fn hosts<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Limit>, D::Error> {
+    struct Hosts;
+    impl<'de> Visitor<'de> for Hosts {
+        type Value = BTreeMap<String, Limit>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object of hosts")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut hosts = BTreeMap::new();
+            while let Some((host, limit)) = map.next_entry::<String, Limit>()? {
+                if hosts.contains_key(&host) {
+                    let why = format!("`limits` names {host:?} twice: keep one");
+                    return Err(A::Error::custom(why));
+                }
+                hosts.insert(host, limit);
+            }
+            Ok(hosts)
+        }
+    }
+    d.deserialize_map(Hosts)
 }
 
 /// Refuses a `limits` entry that names no host or path, or wouldn't narrow as it reads.
@@ -408,6 +435,16 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("X_HTTP_Method_Override", "DELETE".parse().unwrap());
         assert!(post("", "a=1", &headers).is_err());
+    }
+
+    #[test]
+    fn a_host_written_twice_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.jsonc");
+        let text = r#"{"limits": {"a.test": {"read-only": true}, "a.test": {"paths": ["/x"]}}}"#;
+        std::fs::write(&path, text).unwrap();
+        let e = format!("{:#}", Config::load(&path).unwrap_err());
+        assert!(e.contains("a.test") && e.contains("twice"), "{e}");
     }
 
     #[test]
