@@ -1045,15 +1045,12 @@ pub(crate) fn unregister(
         .with_context(|| format!("updating {}", hive_key(args.system, args.browser)))
         .map_err(|e| needs_admin(e, args.system))?;
     }
-    // The browsers that read the removed registration and now find none, or lose the file.
+    // The browsers that lose the file, or read the removed registration and now find none.
     let mut lost = args.browser.sharing(args.system);
-    let after: Vec<_> = before.iter().filter(|r| stays(r)).cloned().collect();
-    lost.extend(
-        stranded(&before, &after, Os::current())
-            .into_iter()
-            .filter(|&b| b != args.browser)
-            .filter(|b| default_user_data_dir(b.kind()).is_some_and(|d| d.is_dir())),
-    );
+    lost.extend(stranded_without(&before, args.browser, args.system));
+    if changes.dry_run {
+        say_lost(notes, &args, &lost, true);
+    }
     if !args.system {
         let id = args.browser.store().id();
         // On Windows, Chrome, Brave, Brave Origin and Chromium share the entry: keep it while
@@ -1112,6 +1109,46 @@ fn stranded(before: &[Registration], after: &[Registration], os: Os) -> Vec<Host
         .collect()
 }
 
+/// The other installed browsers that find no host once `gone`'s registration in `all` is removed:
+/// the user's, or with `system` the machine's.
+pub(crate) fn stranded_without(
+    all: &[Registration],
+    gone: HostBrowser,
+    system: bool,
+) -> Vec<HostBrowser> {
+    let stays = |r: &&Registration| !(r.browser == gone && r.system == system);
+    let after: Vec<_> = all.iter().filter(stays).cloned().collect();
+    let here = |b: &HostBrowser| default_user_data_dir(b.kind()).is_some_and(|d| d.is_dir());
+    stranded(all, &after, Os::current())
+        .into_iter()
+        .filter(|b| *b != gone && here(b))
+        .collect()
+}
+
+/// A line for each of `lost`, the other browsers that lose the host, or with `dry_run` would.
+fn say_lost(notes: &mut Vec<String>, args: &HostArgs, lost: &[HostBrowser], dry_run: bool) {
+    let finds = if dry_run {
+        "would no longer find"
+    } else {
+        "no longer finds"
+    };
+    for other in lost {
+        let sudo = if args.system && cfg!(unix) {
+            "sudo "
+        } else {
+            ""
+        };
+        let system = if args.system { "--system " } else { "" };
+        say!(
+            notes,
+            "{0} reads that same registration, so {0} {finds} the host either. If {0} still needs \
+             it, run `{sudo}ssoxy setup {system}--browser {1}`.",
+            other.kind().name(),
+            other.name()
+        );
+    }
+}
+
 /// Tells what `uninstall` removed and what it leaves to the user: `lost` names the other browsers
 /// that no longer find the host, `entry` says whether it removed the entry that has the browser add
 /// the extension, and `shared` which other browser still uses that entry.
@@ -1128,21 +1165,7 @@ fn say_unregistered(
         "Removed the ssoxy native messaging host for {}{whose}.",
         args.browser.name()
     );
-    for other in lost {
-        let sudo = if args.system && cfg!(unix) {
-            "sudo "
-        } else {
-            ""
-        };
-        let system = if args.system { "--system " } else { "" };
-        say!(
-            notes,
-            "{0} reads that same registration, so {0} no longer finds the host either. If {0} still \
-             needs it, run `{sudo}ssoxy setup {system}--browser {1}`.",
-            other.kind().name(),
-            other.name()
-        );
-    }
+    say_lost(notes, args, lost, false);
     if args.system {
         return;
     }

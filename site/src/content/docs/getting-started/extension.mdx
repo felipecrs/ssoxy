@@ -44,7 +44,7 @@ extension once per browser profile.
      brave` removes it for both, and the same goes for `brave-origin`. Brave on Linux reads its own
      `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts` (Brave Origin's is
      `~/.config/BraveSoftware/Brave-Origin/NativeMessagingHosts`), and on Windows the registry key
-     it always did, `Chromium`'s, which Brave Origin should read too, by the same code (not run):
+     it always did, `Chromium`'s, which Brave Origin reads too:
      `uninstall` for one of them keeps the key while another still has its manifest.
    - On Windows some browsers also read keys that another browser's `setup` wrote: Brave, Brave
      Origin and Chromium read `Chromium`'s, then Chrome's

@@ -5,7 +5,7 @@
 //! cookies but whether it may read them: it prints no cookie, name or value.
 use crate::install::{
     Changes, HostArgs, HostBrowser, Installed, Os, Registration, SetupArgs, UninstallArgs,
-    extension_written, register, registered, tell, unregister,
+    extension_written, register, registered, stranded_without, tell, unregister,
 };
 use crate::store::Store;
 use anyhow::Result;
@@ -60,6 +60,8 @@ pub struct HostManifest {
     pub shared_with: Vec<HostBrowser>,
     /// Why this browser's manifest is in Chrome's folder, when it is.
     pub note: Option<&'static str>,
+    /// The browser whose `setup` wrote it, when that isn't this one, which only reads it too.
+    pub by: Option<HostBrowser>,
 }
 
 /// What `setup` can see of one browser, without asking any process: for the dashboard, which shows
@@ -73,6 +75,9 @@ pub struct BrowserStatus {
     /// How it has the extension, as far as can be seen from outside: `the Chrome Web Store`,
     /// `unpacked (written by setup)` or none.
     pub copy: Option<String>,
+    /// The other installed browsers that would lose the host with `uninstall` of this one: they
+    /// read its registration.
+    pub stranded_by_uninstall: Vec<HostBrowser>,
 }
 
 /// [`BrowserStatus`] of each browser the extension runs in.
@@ -94,9 +99,11 @@ pub fn browsers() -> Vec<BrowserStatus> {
                         program: r.host.clone(),
                         shared_with: browser.sharing(r.system),
                         note: browser.reads_chromes(Os::current(), r.system),
+                        by: Some(r.browser).filter(|&by| by != browser),
                     })
                 })
                 .collect(),
+            stranded_by_uninstall: stranded_without(&registrations, browser, false),
             copy: match browser.store_copy() {
                 Some(store) => Some(store.name().to_owned()),
                 None if extension_written() => Some("unpacked (written by setup)".to_owned()),
