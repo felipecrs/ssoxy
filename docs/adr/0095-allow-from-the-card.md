@@ -23,6 +23,9 @@ that controls the screen could press it. That is accepted: the same agent can al
 - No MCP tool, tool argument or CLI flag answers it. Only a pointer click on the card does.
 - It is never the default: it isn't drawn as the filled button, and it takes no keyboard focus, so
   neither Enter nor Space can press it.
+- It ignores a press for one second after its card appears or moves. A new card takes the corner
+  the card before it had, so its **Allow** can land exactly where a button was, and a click already
+  on its way would allow a host nobody read.
 - The card shows the whole host, however long, and offers only one exact host that `ssoxy allow add`
   takes and that a shell reads as it is.
 
@@ -35,14 +38,20 @@ It follows the rules the other ways of asking have:
 - A tool call still answers in time ([ADR 0091](0091-a-call-answers-before-its-host-gives-up.md)):
   the card goes with its wait, and the next call shows it again. The ×, or five minutes without a
   click, ends the offer for the run. Neither is a "no": `request_access` still asks.
+- A host added to `allow` while its card waits, by `ssoxy allow add` for one, ends the wait.
 - [`limits`](0092-read-only-hosts-and-paths.md) are untouched: a narrowed host stays narrowed.
 - A page that loads without asking ([ADR 0094](0094-pages-that-need-no-session-never-ask.md))
   brings no card, and neither does an action's own read, which offers no wider session.
 
 ## Consequences
 
-- A card can appear under the pointer and be clicked by mistake, as any notification can.
+- A `ssoxy web` command that stopped at once with `site_not_allowed` now waits for the card, up to
+  five minutes. `--ask never`, `--notify never`, `CI` and `SSOXY_NO_OPEN` still stop it at once.
+- A click more than a second after a card settles is taken as meant.
+- An address of this machine or your network gets no button. Its notice comes from the load's own
+  guard ([ADR 0094](0094-pages-that-need-no-session-never-ask.md)) and names `ssoxy allow add`: what
+  that load needs is to reach your network, and the card asks about a session.
 - The overlay gained a phase and a button. An overlay of an older ssoxy that is still running hangs
   up on them, so that card isn't shown until it exits: ten seconds with no card and no client.
-- `ssoxy run`, `request` and `mcp <url>` stop at once for a host outside `allow`, with no call that
+- `ssoxy run`, `request`, `cookies` and `mcp <url>` stop at once for a host outside `allow`, with no call that
   waits, so their notice has no button.

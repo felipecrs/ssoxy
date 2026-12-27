@@ -471,6 +471,9 @@ pub enum Allow {
 /// Saves a host into `allow` in the config file: [`Web::saving_allow`].
 pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
+/// Whether the config file has a host in `allow` by now: [`Web::reading_allow`].
+pub type ReadAllow = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
 /// call, across every wait of the request.
 pub type Progress = Arc<dyn Fn(&str) + Send + Sync>;
@@ -661,6 +664,8 @@ pub struct Web<B> {
     session: Mutex<Scope>,
     /// Writes a host the user always allows into the config file.
     save_allow: Option<SaveAllow>,
+    /// Sees a host added to `allow` by other means while its card waits.
+    read_allow: Option<ReadAllow>,
     /// Hosts the user said no to, this run: not asked again. The pictures' browser holds the
     /// same set.
     not_allowed: Arc<Mutex<HashSet<String>>>,
@@ -1015,6 +1020,7 @@ impl<B: Browse> Web<B> {
             sites,
             session: Mutex::new(session),
             save_allow: None,
+            read_allow: None,
             not_allowed: Default::default(),
             offered: Mutex::default(),
             extension_asks: Mutex::default(),
@@ -1124,6 +1130,12 @@ impl<B: Browse> Web<B> {
     /// writes it into the config file. Without it, they can allow it only once.
     pub fn saving_allow(mut self, save: SaveAllow) -> Self {
         self.save_allow = Some(save);
+        self
+    }
+
+    /// Lets the wait for a click on the **Allow** card end once `read` finds the host in `allow`.
+    pub fn reading_allow(mut self, read: ReadAllow) -> Self {
+        self.read_allow = Some(read);
         self
     }
 
@@ -2307,8 +2319,8 @@ impl<B: Browse> Web<B> {
     }
 
     /// Keeps the card for `host` up until the user clicks **Allow**, which writes `allow` as
-    /// `ssoxy allow add` does (`Some(false)`; `Some(true)` when it couldn't be written), or
-    /// closes it (`None`). An error when no card can be shown, or the overlay goes away.
+    /// `ssoxy allow add` does (`Some(false)`; `Some(true)` when it couldn't be written), adds
+    /// the host themself (`Some(false)`), or closes it (`None`). An error when no card can be shown, or the overlay goes away.
     async fn card_click(&self, host: &str) -> Result<Option<bool>, ()> {
         use ssoxy_core::overlay::{ButtonKind, Event};
         let mut card = AllowCard::for_list(host).ok_or(())?;
@@ -2319,7 +2331,17 @@ impl<B: Browse> Web<B> {
         // The card is what tells them: no notice beside it.
         lock(&self.told).insert(host.to_owned());
         let _logged = ssoxy_core::log::wait(ssoxy_core::log::WaitFor::Allow, host);
+        let mut looked = tokio::time::Instant::now();
         loop {
+            // `ssoxy allow add` run elsewhere while the card waits.
+            if looked.elapsed() >= POLL {
+                looked = tokio::time::Instant::now();
+                if self.read_allow.as_ref().is_some_and(|listed| listed(host)) {
+                    self.grant(host);
+                    card.allowed();
+                    return Ok(Some(false));
+                }
+            }
             match screen::event(&card.id) {
                 Some(Event::Clicked(ButtonKind::Allow)) => break,
                 Some(Event::Dismissed) => return Ok(None),
@@ -4738,6 +4760,20 @@ pub(crate) mod tests {
         on_screen(|s| assert_eq!(s.shown.len(), 2));
         assert!(lock(&saved).is_empty());
         assert!(!lock(&w.session).allows("intranet.example"));
+    }
+
+    /// `ssoxy allow add` run while the card waits ends the wait, with nothing left to click.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_allowed_elsewhere_ends_the_cards_wait() {
+        screen_with([]);
+        let (w, saved) = web_with_card(intranet_signin());
+        let w = w.reading_allow(Arc::new(|host| host == "intranet.example"));
+        let got = w
+            .fetch("https://intranet.example/", Extract::Auto, 0, 100)
+            .await;
+        let got = got.unwrap().content;
+        assert!(got.contains("The intranet."), "{got}");
+        assert!(lock(&saved).is_empty());
     }
 
     /// A captcha page offers it too. A no earlier in the run, `--ask never` and nobody there

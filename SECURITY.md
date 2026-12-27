@@ -313,8 +313,8 @@ The overlay card (`ssoxy overlay`, [ADR 0057](docs/adr/0057-overlay.md)) is one 
 draws what ssoxy waits for. Its buttons are five fixed ones that only report a click back to the
 ssoxy process that showed the card. One approves something, **Allow**, which makes that process add
 the host on the card to `allow` ([ADR 0095](docs/adr/0095-allow-from-the-card.md)): it takes a
-pointer click only, so an agent that controls your screen could press it, as it could in ssoxy's
-own dialog. The extension's permission is granted only in its popup. A program running as you can
+pointer click only, and none in the first second after its card appears or moves. An agent that
+controls your screen could still press it, as it could in ssoxy's own dialog. The extension's permission is granted only in its popup. A program running as you can
 connect to the overlay and show a card, as it could already show its own window; a click on it goes
 to that program, not to ssoxy.
 

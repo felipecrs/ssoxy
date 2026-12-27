@@ -36,6 +36,9 @@ const BUTTON_H: f32 = 26.0;
 /// The most cards drawn at once; the rest are counted on a pill.
 pub const MAX_CARDS: usize = 4;
 const PILL_H: f32 = 26.0;
+/// How long **Allow** ignores a press after its card appears or moves: a click already on its way
+/// must not land on a host nobody read (ADR 0095).
+const ARM: Duration = Duration::from_secs(1);
 /// The most rows of title and of detail.
 const TITLE_ROWS: usize = 2;
 const DETAIL_ROWS: usize = 3;
@@ -81,6 +84,8 @@ pub struct Gui {
     soft: EguiSoftwareRender,
     events: Vec<egui::Event>,
     pointer: Option<Pos2>,
+    /// When the frame that last took a press was drawn.
+    pressed_at: Duration,
 }
 
 impl Default for Gui {
@@ -109,6 +114,7 @@ impl Default for Gui {
             soft: EguiSoftwareRender::new(ColorFieldOrder::Rgba),
             events: Vec::new(),
             pointer: None,
+            pressed_at: Duration::ZERO,
         }
     }
 }
@@ -183,6 +189,12 @@ impl Scene {
         let mut used = 0.0;
         let mut pointing = false;
         gui.ctx.set_pixels_per_point(opts.scale);
+        let pressed =
+            |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, .. });
+        if gui.events.iter().any(pressed) {
+            gui.pressed_at = now;
+        }
+        let mut tops = Vec::new();
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
@@ -226,6 +238,7 @@ impl Scene {
                 if let Some(c) = hit.click {
                     clicks.push((i, c));
                 }
+                tops.push(top);
                 top += laid.height + GAP;
             }
             if hidden > 0 {
@@ -262,6 +275,19 @@ impl Scene {
             &out.textures_delta,
             out.pixels_per_point,
         );
+        // The window holds to a corner of the screen, so a card has moved when its top or the
+        // window's height has.
+        for (e, top) in entries.iter_mut().zip(tops) {
+            if e.placed.is_none_or(|(at, _)| at != (top, used)) {
+                e.placed = Some(((top, used), now));
+            }
+        }
+        clicks.retain(|&(i, what)| {
+            what != Some(ButtonKind::Allow)
+                || entries[i]
+                    .placed
+                    .is_some_and(|(_, since)| gui.pressed_at >= since + ARM)
+        });
         // A click or a close happened: tell the sender, and start the card leaving.
         let ids: Vec<(String, Option<ButtonKind>)> = clicks
             .into_iter()
