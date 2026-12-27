@@ -548,6 +548,11 @@ pub(crate) fn answer_by() -> Option<tokio::time::Instant> {
     CALL.try_with(|c| c.answer_by).ok().flatten()
 }
 
+/// When the running call gives up a page still loading, if it has a limit: see [`Call`].
+fn loads_by() -> Option<tokio::time::Instant> {
+    CALL.try_with(|c| c.loads_by).ok().flatten()
+}
+
 /// The running call waits for the user, until this drops.
 pub(crate) struct Pending(Option<Arc<Call>>, Code);
 
@@ -2419,7 +2424,10 @@ impl<B: Browse> Web<B> {
         // Some checks need nobody (a proof of work, a script that sets a cookie and reloads): the
         // page is past one within seconds, as in any browser. Only looking, never acting on it.
         if matches!(e, Refusal::Challenge { .. }) {
-            let deadline = tokio::time::Instant::now() + self.grace;
+            // A check met late in a call is still answered as one: the looks end before the
+            // load is given up as `timed_out` (`in_time`), with time to bring the tab forward.
+            let grace = tokio::time::Instant::now() + self.grace;
+            let deadline = loads_by().map_or(grace, |by| grace.min(by - POLL));
             match self
                 .watch(tab, url, load, &found, &mut reads, deadline)
                 .await
@@ -8077,6 +8085,21 @@ pub(crate) mod tests {
         let got = got.await;
         assert!(got.is_ok(), "{:?}", got.err());
         assert!(!released(&w).contains(&1), "{:?}", released(&w));
+    }
+
+    /// A check met as the call's time for loads runs out is still the user's to answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_check_met_late_in_a_call_is_needs_user() {
+        let fake = Fake {
+            slow: Some(ssoxy_core::allow::READ_WITHIN - POLL * 2),
+            ..captcha_answered_late()
+        };
+        let w = web_with(Via::User, fake)
+            .with_grace(PASS_BY_ITSELF)
+            .attended(true);
+        let (f, _) = cut(w.search("x", Some("google"), 1)).await;
+        assert_eq!(f.code, Code::NeedsUser, "{f}");
+        assert!(f.message.contains("left the tab open"), "{f}");
     }
 
     /// The tab stays only when somebody was asked and the call's time ran out on them: with
