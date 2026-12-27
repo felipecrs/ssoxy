@@ -350,6 +350,38 @@ impl HostBrowser {
             .collect()
     }
 
+    /// The other browsers whose registration this one reads too: on Windows, those that write a
+    /// registry key it looks in. Brave, Brave Origin and Chromium look in Chromium's, then Chrome's
+    /// (Chromium's `launch_context_win.cc`); Edge in its own, then those two
+    /// ([Microsoft](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
+    /// On macOS and Linux a shared folder is one file, which each finds by its own path.
+    fn also_reads(self, os: Os) -> &'static [Self] {
+        use HostBrowser::*;
+        match (os, self) {
+            (Os::Windows, Brave) => &[BraveOrigin, Chromium, Chrome],
+            (Os::Windows, BraveOrigin) => &[Brave, Chromium, Chrome],
+            (Os::Windows, Chromium) => &[Brave, BraveOrigin, Chrome],
+            (Os::Windows, Edge) => &[Brave, BraveOrigin, Chromium, Chrome],
+            _ => &[],
+        }
+    }
+
+    /// The registrations of `all` that this browser reads, the user's first: its own, else another
+    /// browser's, which [`Registration::browser`] then names.
+    // shortcut: when several setups wrote one key, the registry isn't read for which it names now;
+    // read it if their manifests ever start different programs.
+    pub(crate) fn reads(self, all: &[Registration], os: Os) -> Vec<Registration> {
+        let from = std::iter::once(&self).chain(self.also_reads(os));
+        [false, true]
+            .into_iter()
+            .filter_map(|system| {
+                from.clone()
+                    .find_map(|&b| all.iter().find(|r| r.browser == b && r.system == system))
+                    .cloned()
+            })
+            .collect()
+    }
+
     /// Why the host's manifest is in Chrome's folder, when it is that of a browser other than
     /// Chrome: Brave and Brave Origin read Chrome's folders on macOS (the user's and the machine's)
     /// and Linux (the machine's), where they would not look in their own.
@@ -980,6 +1012,8 @@ pub(crate) fn unregister(
     notes: &mut Vec<String>,
 ) -> Result<Uninstalled> {
     let path = args.browser.manifest_path(args.system)?;
+    // Read before anything goes, to tell which browsers lose the host.
+    let before = registered();
     changes
         .remove(&path)
         .map_err(|e| needs_admin(e, args.system))?;
@@ -1011,6 +1045,15 @@ pub(crate) fn unregister(
         .with_context(|| format!("updating {}", hive_key(args.system, args.browser)))
         .map_err(|e| needs_admin(e, args.system))?;
     }
+    // The browsers that read the removed registration and now find none, or lose the file.
+    let mut lost = args.browser.sharing(args.system);
+    let after: Vec<_> = before.iter().filter(|r| stays(r)).cloned().collect();
+    lost.extend(
+        stranded(&before, &after, Os::current())
+            .into_iter()
+            .filter(|&b| b != args.browser)
+            .filter(|b| default_user_data_dir(b.kind()).is_some_and(|d| d.is_dir())),
+    );
     if !args.system {
         let id = args.browser.store().id();
         // On Windows, Chrome, Brave, Brave Origin and Chromium share the entry: keep it while
@@ -1031,10 +1074,10 @@ pub(crate) fn unregister(
             None => store::remove(args.browser, id, changes)?,
         };
         if !changes.dry_run {
-            say_unregistered(notes, &args, entry, shared);
+            say_unregistered(notes, &args, &lost, entry, shared);
         }
     } else if !changes.dry_run {
-        say_unregistered(notes, &args, false, None);
+        say_unregistered(notes, &args, &lost, false, None);
     }
     let ext = extension_dir()?;
     // The extension's files are the user's: `--system` runs as an administrator. A machine-wide
@@ -1062,12 +1105,20 @@ pub(crate) fn unregister(
     })
 }
 
-/// Tells what `uninstall` removed and what it leaves to the user: `entry` says whether it removed
-/// the entry that has the browser add the extension, and `shared` which other browser still uses
-/// that entry.
+/// The browsers that read a registration in `before` and none in `after`.
+fn stranded(before: &[Registration], after: &[Registration], os: Os) -> Vec<HostBrowser> {
+    let all = HostBrowser::value_variants().iter().copied();
+    all.filter(|b| !b.reads(before, os).is_empty() && b.reads(after, os).is_empty())
+        .collect()
+}
+
+/// Tells what `uninstall` removed and what it leaves to the user: `lost` names the other browsers
+/// that no longer find the host, `entry` says whether it removed the entry that has the browser add
+/// the extension, and `shared` which other browser still uses that entry.
 fn say_unregistered(
     notes: &mut Vec<String>,
     args: &HostArgs,
+    lost: &[HostBrowser],
     entry: bool,
     shared: Option<&HostBrowser>,
 ) {
@@ -1077,13 +1128,17 @@ fn say_unregistered(
         "Removed the ssoxy native messaging host for {}{whose}.",
         args.browser.name()
     );
-    for other in args.browser.sharing(args.system) {
-        let sudo = if args.system { "sudo " } else { "" };
+    for other in lost {
+        let sudo = if args.system && cfg!(unix) {
+            "sudo "
+        } else {
+            ""
+        };
         let system = if args.system { "--system " } else { "" };
         say!(
             notes,
-            "{0} reads that same file, so {0} no longer finds the host either. If {0} still needs \
-             it, run `{sudo}ssoxy setup {system}--browser {1}`.",
+            "{0} reads that same registration, so {0} no longer finds the host either. If {0} still \
+             needs it, run `{sudo}ssoxy setup {system}--browser {1}`.",
             other.kind().name(),
             other.name()
         );
@@ -1294,6 +1349,25 @@ mod tests {
             BraveOrigin.manifest_path(false).unwrap(),
             Brave.manifest_path(false).unwrap()
         );
+    }
+
+    /// What `uninstall` warns about: the browsers that read the removed registration and then find
+    /// none. Not those that still read another's.
+    #[test]
+    fn removing_a_registration_others_read_says_which_lose_the_host() {
+        use HostBrowser::*;
+        let of = |browser| Registration {
+            browser,
+            system: false,
+            host: None,
+            origins: Vec::new(),
+        };
+        let lost = |before: &[_], after: &[_]| stranded(before, after, Os::Windows);
+        assert_eq!(
+            lost(&[of(Brave)], &[]),
+            [Edge, Brave, BraveOrigin, Chromium]
+        );
+        assert!(lost(&[of(Chrome), of(Brave)], &[of(Chrome)]).is_empty());
     }
 
     /// Windows gives each browser its own manifest, so none shares a file.

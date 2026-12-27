@@ -4,7 +4,7 @@
 //! reads what the extension's host says about itself and asks the extension nothing about a site's
 //! cookies but whether it may read them: it prints no cookie, name or value.
 use crate::install::{
-    Changes, HostArgs, HostBrowser, Installed, Registration, SetupArgs, UninstallArgs,
+    Changes, HostArgs, HostBrowser, Installed, Os, Registration, SetupArgs, UninstallArgs,
     extension_written, register, registered, tell, unregister,
 };
 use crate::store::Store;
@@ -46,7 +46,7 @@ pub struct Setup {
     pub report: String,
 }
 
-/// A native messaging host manifest `setup` wrote for a browser, as a screen shows it.
+/// A native messaging host manifest `setup` wrote that a browser reads, as a screen shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostManifest {
     /// Registered for every user of the machine, not only this one.
@@ -83,17 +83,17 @@ pub fn browsers() -> Vec<BrowserStatus> {
         .map(|&browser| BrowserStatus {
             browser,
             present: default_user_data_dir(browser.kind()).is_some_and(|d| d.is_dir()),
-            manifests: registrations
-                .iter()
-                .filter(|r| r.browser == browser)
+            manifests: browser
+                .reads(&registrations, Os::current())
+                .into_iter()
                 .filter_map(|r| {
                     Some(HostManifest {
                         system: r.system,
-                        path: browser.manifest_path(r.system).ok()?,
+                        path: r.browser.manifest_path(r.system).ok()?,
                         program_exists: r.host.as_ref().is_some_and(|p| p.exists()),
                         program: r.host.clone(),
                         shared_with: browser.sharing(r.system),
-                        note: browser.reads_chromes(crate::install::Os::current(), r.system),
+                        note: browser.reads_chromes(Os::current(), r.system),
                     })
                 })
                 .collect(),
@@ -287,11 +287,7 @@ fn gather(sites: &[(String, Url)], wanted: bool, web: Option<WebUse>) -> Facts {
         .map(|&browser| BrowserFacts {
             browser,
             present: default_user_data_dir(browser.kind()).is_some_and(|d| d.is_dir()),
-            registrations: registrations
-                .iter()
-                .filter(|r| r.browser == browser)
-                .cloned()
-                .collect(),
+            registrations: browser.reads(&registrations, Os::current()),
             connected: up
                 .iter()
                 .find(|c| c.browser == Some(browser))
@@ -413,7 +409,11 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
     }
     for b in &facts.browsers {
         let registered = !b.registrations.is_empty();
-        if !(registered || b.present || b.connected.is_some()) {
+        // Only another browser's `setup` registered it: it isn't one set up for ssoxy, unless
+        // `ssoxy web` is to use it.
+        let borrowed = registered && b.registrations.iter().all(|r| r.browser != b.browser);
+        let set_up = registered && (!borrowed || web_browser == Some(b.browser));
+        if !(set_up || b.present || b.connected.is_some()) {
             continue;
         }
         let (name, id) = (b.browser.kind().name(), b.browser.name());
@@ -426,34 +426,43 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
         {
             Some(r) => {
                 let whose = if r.system { " for every user" } else { "" };
+                let by = match r.browser == b.browser {
+                    true => String::new(),
+                    false => format!(" by {}'s setup", r.browser.kind().name()),
+                };
+                // What is wrong with a borrowed one is missing for its writer, not for each reader.
                 match &r.host {
                     Some(host) if host.exists() => {
                         let _ = writeln!(
                             out,
-                            "  native messaging host: registered{whose}, starts {}",
+                            "  native messaging host: registered{by}{whose}, starts {}",
                             host.display()
                         );
                     }
                     Some(host) => {
                         let _ = writeln!(
                             out,
-                            "  native messaging host: registered{whose}, but {} is gone",
+                            "  native messaging host: registered{by}{whose}, but {} is gone",
                             host.display()
                         );
-                        missing.push(format!(
-                            "{name}: the registered host {} no longer exists: run `ssoxy setup \
-                             --browser {id}` again",
-                            host.display()
-                        ));
+                        if set_up {
+                            missing.push(format!(
+                                "{name}: the registered host {} no longer exists: run `ssoxy setup \
+                                 --browser {id}` again",
+                                host.display()
+                            ));
+                        }
                     }
                     None => {
                         let _ = writeln!(
                             out,
-                            "  native messaging host: registered{whose}, but its manifest can't be read"
+                            "  native messaging host: registered{by}{whose}, but its manifest can't be read"
                         );
-                        missing.push(format!(
-                            "{name}: the host's manifest is unreadable: run `ssoxy setup --browser {id}` again"
-                        ));
+                        if set_up {
+                            missing.push(format!(
+                                "{name}: the host's manifest is unreadable: run `ssoxy setup --browser {id}` again"
+                            ));
+                        }
                     }
                 }
             }
@@ -511,11 +520,15 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
                          or start {name}",
                         b.browser.extensions_page()
                     ),
+                    // The host line of a borrowed one doesn't say how.
+                    Copy::None if borrowed => {
+                        format!("not added: `ssoxy setup --browser {id}` does it")
+                    }
                     Copy::None => "not added".to_owned(),
                 };
                 let _ = writeln!(out, "  extension: {how}");
                 // Only a browser set up for ssoxy is missing something; one that isn't is just there.
-                if registered {
+                if set_up {
                     missing.push(format!("{name}: the extension is {how}"));
                 }
             }
@@ -767,6 +780,64 @@ mod tests {
         );
         assert_eq!(missing.len(), 1);
         assert!(text.contains("Missing:\n  1. register the host"), "{text}");
+    }
+
+    /// Windows: Brave Origin reads the registry key Brave's `setup` wrote (ADR 0083), so it has the
+    /// host, and is missing nothing for that.
+    #[test]
+    fn a_browser_reading_another_s_registry_key_has_its_host() {
+        let exe = std::env::current_exe().unwrap();
+        let all = [registration(HostBrowser::Brave, exe.to_str())];
+        let reading = |b: HostBrowser| {
+            let mut facts = browser(b);
+            facts.registrations = b.reads(&all, Os::Windows);
+            facts
+        };
+        let mut origin = reading(HostBrowser::BraveOrigin);
+        origin.connected = Some(Some(crate::MIN_EXTENSION.into()));
+        let mut f = facts(vec![reading(HostBrowser::Brave), origin.clone()], vec![]);
+        f.web = Some(WebUse {
+            browser: Some(HostBrowser::BraveOrigin),
+            render: None,
+        });
+        let (text, missing) = report_of(&f);
+        assert!(
+            text.contains("Brave Origin\n  native messaging host: registered by Brave's setup, "),
+            "{text}"
+        );
+        // Brave itself is set up and not connected: that is all there is to do.
+        assert!(
+            missing.len() == 1 && missing[0].starts_with("Brave: the extension is"),
+            "{missing:?}"
+        );
+        // A browser that only reads another's key was not set up: nothing is missing for it.
+        f.web = None;
+        f.browsers = vec![reading(HostBrowser::Chromium)];
+        f.browsers[0].connected = None;
+        let (text, missing) = report_of(&f);
+        assert!(
+            text.contains("extension: not added: `ssoxy setup --browser chromium` does it"),
+            "{text}"
+        );
+        assert!(
+            !missing.iter().any(|m| m.starts_with("Chromium")),
+            "{missing:?}"
+        );
+        // Unless `ssoxy web` is to use it.
+        f.web = Some(WebUse {
+            browser: Some(HostBrowser::Chromium),
+            render: None,
+        });
+        let (_, missing) = report_of(&f);
+        assert!(
+            missing[0].starts_with("Chromium: the extension is not added"),
+            "{missing:?}"
+        );
+        // Chrome reads only its own key, and Edge reads all of them.
+        assert!(HostBrowser::Chrome.reads(&all, Os::Windows).is_empty());
+        assert_eq!(HostBrowser::Edge.reads(&all, Os::Windows).len(), 1);
+        // On macOS and Linux a shared folder is the same file: nothing is borrowed.
+        assert!(HostBrowser::BraveOrigin.reads(&all, Os::Linux).is_empty());
     }
 
     #[test]
