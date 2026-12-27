@@ -99,13 +99,40 @@ fn hides_dots(path: &str) -> bool {
 /// Whether the request names another method in `_method`, as Rails and Laravel read it from a form
 /// or a body.
 fn renames_method(url: &Url, body: &[u8]) -> bool {
-    let form = |bytes| url::form_urlencoded::parse(bytes).any(|(name, _)| name == "_method");
+    let form =
+        |bytes| url::form_urlencoded::parse(bytes).any(|(name, _)| names_method(name.as_bytes()));
     let json = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body)
         .is_ok_and(|object| object.contains_key("_method"));
-    let multipart = [&b"name=\"_method\""[..], b"name=_method"]
-        .iter()
-        .any(|name| body.windows(name.len()).any(|w| w == *name));
+    let multipart = (body.windows(5).enumerate())
+        .filter(|(_, w)| w.eq_ignore_ascii_case(b"name="))
+        .any(|(i, _)| names_method(part_name(&body[i + 5..])));
     url.query().is_some_and(|q| form(q.as_bytes())) || form(body) || json || multipart
+}
+
+/// The value after a multipart part's `name=`, unquoted as PHP does it.
+fn part_name(mut value: &[u8]) -> &[u8] {
+    while let Some(rest) = value.strip_prefix(b"=") {
+        value = rest;
+    }
+    match value.trim_ascii_start() {
+        [quote @ (b'"' | b'\''), rest @ ..] => rest.split(|b| b == quote).next(),
+        value => (value.split(|b| *b == b';' || b.is_ascii_whitespace())).next(),
+    }
+    .unwrap_or_default()
+}
+
+/// Whether a server reads a field `name` as `_method`. PHP ends a name at a NUL, drops its leading
+/// spaces and turns `.` and spaces into `_`; Rails on Rack 2 drops brackets around it.
+fn names_method(name: &[u8]) -> bool {
+    let mut name = name.split(|b| *b == 0).next().unwrap_or_default();
+    name = name.trim_ascii_start();
+    while let [b'[' | b']', rest @ ..] = name {
+        name = rest;
+    }
+    while let [rest @ .., b']'] = name {
+        name = rest;
+    }
+    matches!(name, [b'_' | b'.', rest @ ..] if rest == b"method")
 }
 
 /// Refuses a `limits` entry that names no host or path, or wouldn't narrow as it reads.
@@ -232,7 +259,11 @@ impl Limits {
         let Some(limit) = self.of_host(host) else {
             return Ok(());
         };
-        if let Some(name) = OVERRIDES.iter().find(|name| headers.contains_key(**name)) {
+        // A server that puts headers in variables, as PHP does, reads `_` in a name as `-`.
+        let overrides = |name: &&hyper::header::HeaderName| {
+            OVERRIDES.contains(&name.as_str().replace('_', "-").as_str())
+        };
+        if let Some(name) = headers.keys().find(overrides) {
             let why = format!("the header {name} asks the server for another method or path");
             return Err(self.refusal(host, why));
         }
@@ -342,6 +373,41 @@ mod tests {
                 .check_request("POST", &url, &headers, graphql)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_method_named_the_way_the_server_reads_it_is_refused() {
+        let limits = limits(r#"{"a.test": {"read-only": true, "post": ["/q"]}}"#);
+        let post = |query: &str, body: &str, headers: &HeaderMap| {
+            let url = Url::parse(&format!("https://a.test/q{query}")).unwrap();
+            limits.check_request("POST", &url, headers, body.as_bytes())
+        };
+        let none = HeaderMap::new();
+        assert!(post("?.method=delete", "", &none).is_err());
+        let part = |disposition: &str| {
+            format!("--b\r\nContent-Disposition: form-data; {disposition}\r\n\r\nDELETE")
+        };
+        for body in [
+            ".method=delete".to_owned(),
+            "+.method=delete".to_owned(),
+            "_method%00x=delete".to_owned(),
+            "%5B_method%5D=delete".to_owned(),
+            part("name='_method'"),
+            part("NAME=\"_method\""),
+            part("Name== \".method\""),
+        ] {
+            assert!(post("", &body, &none).is_err(), "{body}");
+        }
+        for body in [
+            "method=delete".to_owned(),
+            "a_method=1".to_owned(),
+            part("name=\"x_method\""),
+        ] {
+            assert!(post("", &body, &none).is_ok(), "{body}");
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("X_HTTP_Method_Override", "DELETE".parse().unwrap());
+        assert!(post("", "a=1", &headers).is_err());
     }
 
     #[test]
