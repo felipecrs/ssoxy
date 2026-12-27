@@ -66,3 +66,26 @@ matched, a known limit.
 
 A real Grafana behind an SSO perimeter, and what the reporter's client got.
 The owner's setup tells.
+
+## Amendment: an MCP server that asks for no type (2026-12-27)
+
+The server of [issue 309](https://github.com/felipecrs/ssoxy/issues/309) is mcp-grafana, and some of
+its calls name no type. Read at v2.7.0: the
+[Loki client](https://github.com/grafana/mcp-grafana/blob/v2.7.0/tools/loki.go) sets no `Accept`,
+follows redirects and parses the body as JSON, which gives the reported
+`invalid character '<'`. Its Prometheus client is
+[client_golang](https://github.com/prometheus/client_golang/blob/v1.25.0/api/prometheus/v1/api.go),
+which sets none either. So the rule above missed them, and they got the login page with one line on
+stderr ([ADR 0075](0075-a-login-page-is-noted-and-a-write-is-not-sent-again-on-a-guess.md)).
+
+**Decision.** With `run --mcp`, a request that names no type (no `Accept`, or `*/*`) counts as a
+JSON client's for the redirect rule. `--mcp` says the command is an MCP server, which reads the
+answer and never shows a person the site's login page. A browser the server drives is not affected:
+`{url}` refuses a request with `Sec-Fetch-Site`, and the tunnel keeps its own rule. The 2xx HTML
+rule is unchanged, since such a server may fetch a page on purpose.
+
+Cost: a server that fetches a page whose redirect to the login page means "not allowed" rather than
+"signed out" now opens the login page, as a JSON client already does.
+
+Not covered: a server run without `--mcp`, the tunnel, and a login page served in place with `2xx`
+on a path that is no login page. No live Grafana was measured.

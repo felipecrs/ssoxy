@@ -1065,6 +1065,7 @@ async fn handle<U: Upstream>(
             location: get(header::LOCATION),
             content_type: get(header::CONTENT_TYPE),
             client_accepts_json: accept == Accept::Json,
+            untyped_mcp: state.args.mcp && accept == Accept::Any,
             own_authorization,
             path,
             target: &state.target,
@@ -2171,6 +2172,35 @@ mod tests {
             assert_eq!(seen.refreshes.load(SeqCst), 0, "{accept}");
             assert_eq!(seen.logins.load(SeqCst), 0, "{accept}");
             assert!(said.is_empty(), "{accept}: the 302 is the answer: {said:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_mcp_server_that_names_no_type_is_told_the_session_expired() {
+        // mcp-grafana's Loki calls send no `Accept`, and its client follows the redirect itself.
+        for (accept, expired) in [
+            (None, true),
+            (Some("*/*"), true),
+            (Some("text/html"), false),
+        ] {
+            let seen = Arc::<Seen>::default();
+            let site = StaleApp {
+                login: "/login",
+                seen: seen.clone(),
+            };
+            let (proxy, _dir) = serve_with("http://app.test", site, &["--no-open", "--mcp"]).await;
+            let mut req = http_client()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap()
+                .get(format!("http://127.0.0.1:{}/api/x", proxy.port))
+                .bearer_auth("s3cret");
+            if let Some(accept) = accept {
+                req = req.header(header::ACCEPT, accept);
+            }
+            let status = req.send().await.unwrap().status().as_u16();
+            assert_eq!(status, if expired { 401 } else { 302 }, "{accept:?}");
+            assert_eq!(seen.refreshes.load(SeqCst), usize::from(expired));
         }
     }
 

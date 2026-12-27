@@ -79,12 +79,13 @@ An expired session is one of these:
 - a `401`,
 - a redirect to another host,
 - a redirect to the site's own login page (a path with a `login`, `signin`, `sign-in`, `sign_in`,
-  `log-in` or `logon` segment, or ending in `oauth2/start`), for a client that asked for JSON: it would follow the
+  `log-in` or `logon` segment, or ending in `oauth2/start`), for a client that asked for JSON, and
+  for an MCP server run with `--mcp` that asked for no type in particular: it would follow the
   redirect by itself and take the page for the answer,
 - an HTML page served with `2xx` to a client that asked for JSON.
 
-A redirect to the login page passes through for a client that did not ask for JSON, such as a
-browser's page load. So does the login page itself, served with `2xx`, to a client that asked for no
+A redirect to the login page passes through for any other client that did not ask for JSON, such as
+a browser's page load, and for a request through `{proxy}`'s tunnel. So does the login page itself, served with `2xx`, to a client that asked for no
 type in particular (no `Accept`, as Go's HTTP client sends none, or `*/*`, as curl and Node's `fetch`
 send): it may have followed the redirect with an expired session, or fetched the page on purpose.
 ssoxy prints one line to stderr, at most once a minute, that the site answered with its login page
