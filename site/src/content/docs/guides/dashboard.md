@@ -22,7 +22,7 @@ opens no page and needs no running ssoxy. It changes the allow list and the keys
 the way [`ssoxy allow`](/reference/cli/) and editing the file do, and the extension's registration
 through `ssoxy setup` and `ssoxy uninstall`, and writes a `tui` line to the log for each change. A cookie is never in these files, so it is never on the screen; a
 site's `env` values and the arguments of its `command` are not shown either, since a token may be
-in them. For a config file it can't read, it says the line and column, and never quotes the value.
+in them. For a config file it can't read, it says why, with the line and column for a mistake in the text, and never quotes the refused value.
 
 ## Keys
 
@@ -331,8 +331,8 @@ and the tab says so.
 manifest outside ssoxy's folders, and a registry key on Windows) and which other browsers read the
 same file, then the Health report runs again. They run `ssoxy setup --browser` and
 `ssoxy uninstall --browser` in a hidden child: the same code as the commands, with a 30 second limit.
-What the command answers, such as the next steps and what an organization policy blocks, opens in a
-box that stays until a key closes it (`↑` `↓` scroll it).
+What the command has to say (what an organization policy blocks, what is still missing, the next
+steps and any warning) opens in a box that stays until a key closes it (`↑` `↓` scroll it).
 Which sites the extension itself allows is kept inside the extension and nothing hands it to ssoxy,
 so the tab shows what ssoxy can see: the `allow` list and the hosts turned away lately.
 
