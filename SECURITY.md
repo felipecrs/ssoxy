@@ -737,8 +737,9 @@ load this way. `web.quiet: false` turns it off.
 
 ## The allow list
 
-`allow` in the config file is the one answer to "may this site use my session" for `run`, `mcp`,
-`request`, `cookies` and `ssoxy web` in its own browser, whichever method reads the session
+`allow` in the config file is the one answer to "may this site use my session" for `run`,
+`mcp <url>`, `request`, `cookies`, the `request` and API tools of `ssoxy mcp`, and `ssoxy web` in
+its own browser, whichever method reads the session
 ([ADR 0040](docs/adr/0040-one-allow-list.md)). A host outside it fails with `site_not_allowed`
 before ssoxy reads a cookie. A site's own catalog entry or config entry can't put its host there.
 
@@ -747,8 +748,12 @@ What stops an agent from widening it, and what doesn't:
 - An action's `origins`, like a catalog entry's `session`, don't give ssoxy your session: an
   action's list copies it in ssoxy's own browser only for a host in `allow`, and a run copies it
   only after you confirmed the run, whose plan names the sites.
-- The MCP tools never write `allow`, and no tool argument can. Only the user's answer to the
-  question `ssoxy web` asks in their MCP host does ("Always allow").
+- No MCP tool writes `allow` without the user's yes, and no tool argument is a yes. It is written
+  after their answer to the question a web tool asks in their MCP host ("Always allow"), or to the
+  one `request_access` asks there or, when the host can't ask, in ssoxy's own dialog
+  ([ADR 0091](docs/adr/0091-one-mcp-server.md)). `request_access` takes exact hosts only, up to 20,
+  and its question names each one. It has no fields, so an MCP host that accepts forms on its own
+  grants by itself.
 - No wildcard covers public suffixes (`*.com.br`, `*.github.io`, `*.kawasaki.jp`): `allow` refuses it
   and says the site's own domain to write (it can't see a suffix an explicit rule names under a
   domain, such as `s3.amazonaws.com`), and the extension never asks the browser for one and ignores
