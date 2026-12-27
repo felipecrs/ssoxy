@@ -673,7 +673,8 @@ mod tests {
     }
 
     /// serde quotes the value it refuses, here a command with a token in it, and the dashboard
-    /// never draws a command's arguments (AGENTS.md).
+    /// never draws a command's arguments (AGENTS.md). No child runs here: what `setup --json`
+    /// answers, which Health draws whole, is checked in crates/ssoxy/tests/extension.rs.
     #[test]
     fn a_config_that_does_not_load_never_puts_its_values_on_screen() {
         let config = r#"{ "sites": { "x": { "url": "https://x.example", "command": "tool --token SECRET123" } } }"#;
