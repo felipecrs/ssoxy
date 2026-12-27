@@ -232,7 +232,7 @@ pub fn spawn(exe: &Path) -> io::Result<()> {
         .env(PROCESS_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

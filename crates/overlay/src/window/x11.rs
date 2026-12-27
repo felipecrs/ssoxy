@@ -310,6 +310,24 @@ impl Window {
     }
 
     fn translate(&mut self, event: Event, out: &mut Vec<Input>) -> io::Result<()> {
+        match &event {
+            Event::ButtonPress(b) | Event::ButtonRelease(b) => eprintln!(
+                "DBG x11 button type={} at=({},{}) root=({},{}) mapped={} geometry={:?}",
+                b.response_type,
+                b.event_x,
+                b.event_y,
+                b.root_x,
+                b.root_y,
+                self.mapped,
+                self.geometry
+            ),
+            Event::MotionNotify(m) => eprintln!("DBG x11 motion ({},{})", m.event_x, m.event_y),
+            Event::LeaveNotify(l) => eprintln!(
+                "DBG x11 leave mode={:?} detail={:?} at=({},{})",
+                l.mode, l.detail, l.event_x, l.event_y
+            ),
+            _ => {}
+        }
         match event {
             Event::Expose(e) if e.count == 0 => self.draw()?,
             Event::MotionNotify(m) => out.push(Input::Moved(Some((
