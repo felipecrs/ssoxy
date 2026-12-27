@@ -1,12 +1,12 @@
 //! A rendered page as Markdown: its main content when it reads like an article, else the whole
-//! page without navigation, scripts and forms.
+//! page without navigation, scripts and form controls.
 //!
 //! Readability-style extraction alone loses listings, profiles and search results (many short,
 //! link-heavy blocks), so its answer is kept only when the page reads like an article and the
 //! extract holds a fair share of the page's text: the "gated" method of
 //! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
 //! its 15-page set against 73% for dom_smoothie alone.
-use dom_query::{Document, Selection};
+use dom_query::{Document, NodeRef, Selection};
 use htmd::element_handler::{Context, ContextKind, Element, HandlerResult, Handlers};
 use url::Url;
 
@@ -19,7 +19,7 @@ pub enum Extract {
     /// The main content when the page reads like an article, else the whole page.
     #[default]
     Auto,
-    /// The whole page, without navigation, scripts and forms.
+    /// The whole page, without navigation, scripts and form controls.
     Page,
 }
 
@@ -65,9 +65,8 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     cap_depth(&doc);
     cap_columns(&doc);
     keep_table_cells(&doc);
-    // An app's root is marked hidden while a modal is open, and it still is the page.
-    doc.select("[aria-hidden=true]:has(main, [role=main], h1)")
-        .remove_attr("aria-hidden");
+    lift_captions(&doc);
+    unhide_the_page(&doc);
     absolutize(&doc, &base);
     name_links(&doc);
     flatten_links(&doc);
@@ -107,6 +106,13 @@ fn cap_depth(doc: &Document) {
     }
 }
 
+/// A row's cells. A table also leaves a hidden `input` or an empty `form` in a row.
+fn cells<'a>(row: &NodeRef<'a>) -> Vec<NodeRef<'a>> {
+    let mut cells = row.element_children();
+    cells.retain(|c| c.has_name("td") || c.has_name("th"));
+    cells
+}
+
 /// The most cells a table row keeps. htmd writes every row with as many cells as the widest
 /// one, so a row of thousands above thousands of rows is gigabytes.
 const MAX_COLUMNS: usize = 100;
@@ -114,7 +120,7 @@ const MAX_COLUMNS: usize = 100;
 /// The text of the cells past [`MAX_COLUMNS`] joins the last one kept.
 fn cap_columns(doc: &Document) {
     for row in doc.select("tr").nodes() {
-        let cells = row.element_children();
+        let cells = cells(row);
         if cells.len() > MAX_COLUMNS {
             let (last, rest) = (&cells[MAX_COLUMNS - 1], &cells[MAX_COLUMNS..]);
             let texts: Vec<String> = std::iter::once(last)
@@ -141,20 +147,47 @@ fn keep_table_cells(doc: &Document) {
                 true => vec![*p],
                 false => p.element_children(),
             })
-            .filter(|row| row.has_name("tr") && row.first_element_child().is_some())
+            .filter(|row| row.has_name("tr") && !cells(row).is_empty())
             .collect();
         let headed = parts.iter().any(|p| p.has_name("thead"))
-            || (rows.iter()).any(|row| row.element_children().iter().any(|c| c.has_name("th")));
+            || (rows.iter()).any(|row| cells(row).iter().any(|c| c.has_name("th")));
         if !headed {
             continue;
         }
         for (i, row) in rows.iter().enumerate() {
             let kind = if i == 0 { "th" } else { "td" };
-            row.element_children().iter().for_each(|c| c.rename(kind));
+            cells(row).iter().for_each(|c| c.rename(kind));
         }
         for thead in parts.iter().filter(|p| p.has_name("thead")) {
             thead.rename("tbody");
         }
+    }
+}
+
+/// Puts each caption above its table. htmd converts a table that has headers and no rows twice,
+/// caption and all, so tables nested in captions took 2^depth and hung the call.
+// TODO: file this with htmd and link the issue here; remove once it converts a caption once:
+// https://github.com/letmutex/htmd/blob/96d3cd6334d497a331481c5c46d050c301d8aa3c/src/element_handler/table.rs#L47-L55
+fn lift_captions(doc: &Document) {
+    for caption in doc.select("table > caption").nodes() {
+        if let Some(table) = caption.parent() {
+            table.insert_before(caption);
+            caption.rename("div");
+            // Readability takes a captioned table for data, and must still.
+            table.set_attr("summary", "");
+        }
+    }
+}
+
+/// An app's root is marked hidden while a modal is open, and it still is the page. A closed modal
+/// is marked hidden too, so this holds only when no `main` or `h1` shows outside of them.
+fn unhide_the_page(doc: &Document) {
+    const PAGE: &str = "main, [role=main], h1";
+    const COVERS: &str = "[aria-hidden=true], dialog, [role=dialog], [role=alertdialog]";
+    let shows = |n: &NodeRef| !n.is(COVERS) && !n.ancestors_it(None).any(|a| a.is(COVERS));
+    if !doc.select(PAGE).nodes().iter().any(shows) {
+        doc.select(&format!("[aria-hidden=true]:has({PAGE})"))
+            .remove_attr("aria-hidden");
     }
 }
 
@@ -188,21 +221,32 @@ fn absolutize(doc: &Document, base: &Url) {
     }
 }
 
-/// A link that is only a picture (a product photo, an icon) is named by its `aria-label` or the
-/// picture's `alt`. One with neither says nothing to a reader, and stops being a link. Pictures go.
+/// A link with no text that stays is named by its `aria-label`, its picture's `alt`, its
+/// `title` or the text that would go (`aria-hidden`, a button). One with none of these says
+/// nothing to a reader, and stops being a link. Pictures go.
 fn name_links(doc: &Document) {
     for a in doc.select("a[href]").nodes() {
         let link = Selection::from(*a);
-        let name = std::iter::once(*a)
-            .chain(link.select("[aria-label], [alt]").nodes().iter().copied())
-            .filter_map(|n| n.attr("aria-label").or_else(|| n.attr("alt")))
+        let named: Vec<_> = std::iter::once(*a)
+            .chain(
+                (link.select("[aria-label], [alt], [title]").nodes())
+                    .iter()
+                    .copied(),
+            )
+            .collect();
+        let name = ["aria-label", "alt", "title"]
+            .iter()
+            .flat_map(|key| named.iter().filter_map(|n| n.attr(key)))
             .map(|name| crate::dom::squash(&name))
             .find(|name| !name.is_empty());
         link.select(PICTURES).remove();
+        let text = crate::dom::words(a);
+        // What [`FURNITURE`] takes later would leave `[](url)`.
+        link.select(FURNITURE).remove();
         if !crate::dom::words(a).is_empty() {
             continue;
         }
-        match name {
+        match name.or_else(|| Some(text).filter(|text| !text.is_empty())) {
             Some(name) => a.set_text(name),
             None => a.remove_attr("href"),
         }
@@ -512,12 +556,72 @@ mod tests {
         let html = "<table><thead><tr><td></td><th colspan=2>Change</th></tr>\
             <tr><th>Memory</th><th>Week</th><th>Month</th></tr></thead>\
             <tbody><tr><th scope=row>8 GB</th><td>+16%</td><td>+30%</td></tr></tbody></table>\
-            <table><tr></tr><tr><th>Name</th><td>Ada</td></tr><tr><th>Born</th><td>1815</td></tr></table>";
+            <table><caption>People</caption><tr></tr><tr><th>Name</th><td>Ada</td></tr><tr><th>Born</th><td>1815</td></tr></table>";
         let md = convert(html, &url(), Extract::Page, &[]).markdown;
         assert_eq!(
             md,
             "|   | Change |   |\n| - | - | - |\n| Memory | Week | Month |\n| 8 GB | +16% | +30% |\n\n\
-             | Name | Ada |\n| - | - |\n| Born | 1815 |"
+             People\n\n| Name | Ada |\n| - | - |\n| Born | 1815 |"
+        );
+    }
+
+    #[test]
+    fn a_hidden_input_or_form_in_a_row_is_not_a_cell() {
+        let html = format!(
+            "<table><tr><th>A</th><th>B</th></tr><tr><input type=hidden><form></form>{}\
+             <td>1</td><td>2</td></tr></table>",
+            "<input type=hidden>".repeat(100)
+        );
+        let md = convert(&html, &url(), Extract::Page, &[]).markdown;
+        assert_eq!(md, "| A | B |\n| - | - |\n| 1 | 2 |");
+    }
+
+    #[test]
+    fn captions_nested_in_captions_do_not_hang() {
+        // htmd converted each level twice, so 40 levels took 2^40 conversions.
+        let html = "<table><caption><math><th></th></math>".repeat(40) + "Prices";
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sent.send(convert(&html, &url(), Extract::Page, &[]).markdown));
+        let md = got.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(md.expect("the conversion hangs").contains("Prices"));
+    }
+
+    #[test]
+    fn a_closed_modal_stays_hidden() {
+        let page = |body: &str| convert(body, &url(), Extract::Page, &[]).markdown;
+        assert_eq!(
+            page(
+                "<body><h1>Shop</h1><div role=dialog aria-hidden=true>\
+                 <h1 class=modal-title>Subscribe</h1></div></body>"
+            ),
+            "# Shop"
+        );
+        // An open modal with a title of its own does not stand for the page behind it.
+        assert_eq!(
+            page(
+                "<body><div aria-hidden=true><h1>Orders</h1></div>\
+                 <div role=dialog><h1>Subscribe</h1></div></body>"
+            ),
+            "# Orders\n\n# Subscribe"
+        );
+    }
+
+    #[test]
+    fn a_link_is_not_left_without_text() {
+        let md = convert(
+            "<body><p><a href='/a'><span aria-hidden=true>Read more</span></a></p>\
+             <p><a href='/b'><button>Buy</button></a></p>\
+             <p><a href='/c' aria-label='Close'><span aria-hidden=true>x</span></a></p>\
+             <p><a href='/gh' title='GitHub'><i class='icon'></i></a></p></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "[Read more](https://blog.test/a)\n\n[Buy](https://blog.test/b)\n\n\
+             [Close](https://blog.test/c)\n\n[GitHub](https://blog.test/gh \"GitHub\")"
         );
     }
 
