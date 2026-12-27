@@ -652,7 +652,7 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     /// Serves `status`, `request_access`, `read_log` and, when there is something to send it
-    /// with, `request` (ADR 0091).
+    /// with, `request` (ADR 0093).
     pub fn with_control(mut self, control: control::Control) -> Self {
         let mut router = Self::control_router();
         if !control.can_request() {

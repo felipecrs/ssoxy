@@ -28,7 +28,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 ## Tools for ssoxy itself
 
 The same server says what ssoxy may do, and asks you for more
-([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-one-mcp-server.md)):
+([ADR 0093](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0093-one-mcp-server.md)):
 
 | Tool | What it does |
 |------|--------------|

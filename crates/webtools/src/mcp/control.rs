@@ -1,4 +1,4 @@
-//! `status`, `request_access`, `read_log` and `request` (ADR 0091): what ssoxy may do, and the one
+//! `status`, `request_access`, `read_log` and `request` (ADR 0093): what ssoxy may do, and the one
 //! way an agent gets more: it names an address, and the user answers.
 use super::{MAX_LENGTH, Server, glyph, run, tasks};
 use crate::act::Acts;

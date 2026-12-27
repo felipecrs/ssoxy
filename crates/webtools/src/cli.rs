@@ -1548,7 +1548,7 @@ fn requests(
     Ok(crate::api::send::Spawn::new(exe, config, flags))
 }
 
-/// What `status`, `request_access`, `read_log` and `request` work with (ADR 0091).
+/// What `status`, `request_access`, `read_log` and `request` work with (ADR 0093).
 fn control(b: &BrowserArgs) -> Result<mcp::control::Control> {
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;

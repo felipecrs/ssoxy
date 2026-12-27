@@ -587,7 +587,7 @@ fn a_half_edited_config_is_said_and_not_taken_for_a_missing_setting() {
     assert_eq!(seen.lock().unwrap().len(), 1, "no second request was made");
 }
 
-/// `request` (ADR 0091) goes through `ssoxy request`, as the API tools do: the session goes with
+/// `request` (ADR 0093) goes through `ssoxy request`, as the API tools do: the session goes with
 /// it, and only to a host in `allow`.
 #[test]
 fn request_gets_an_allowed_host_with_the_session() {

@@ -1,4 +1,4 @@
-# ADR 0091: One MCP server, `ssoxy mcp`, with tools to control ssoxy
+# ADR 0093: One MCP server, `ssoxy mcp`, with tools to control ssoxy
 
 Status: accepted (2026-12-27).
 
@@ -73,7 +73,7 @@ way past that.
 
 `fetch` loads a page in a browser and returns Markdown, so an agent had no cheap way to read a JSON
 API that has no recipe. `request` runs `ssoxy request`, so the allow list, the extension, expiry and
-the per-host limits of ADR 0090 apply to it as to any command.
+the per-host limits of ADR 0092 apply to it as to any command.
 
 It is `GET` only, takes no headers or body, and returns the status and the body, never the response
 headers (they can hold cookies). Writes stay where a person sees each one: `ssoxy request` in a

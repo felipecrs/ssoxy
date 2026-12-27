@@ -751,7 +751,7 @@ What stops an agent from widening it, and what doesn't:
 - No MCP tool writes `allow` without the user's yes, and no tool argument is a yes. It is written
   after their answer to the question a web tool asks in their MCP host ("Always allow"), or to the
   one `request_access` asks there or, when the host can't ask, in ssoxy's own dialog
-  ([ADR 0091](docs/adr/0091-one-mcp-server.md)). `request_access` takes exact hosts only, up to 20,
+  ([ADR 0093](docs/adr/0093-one-mcp-server.md)). `request_access` takes exact hosts only, up to 20,
   and its question names each one. It has no fields, so an MCP host that accepts forms on its own
   grants by itself.
 - No wildcard covers public suffixes (`*.com.br`, `*.github.io`, `*.kawasaki.jp`): `allow` refuses it
