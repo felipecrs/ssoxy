@@ -562,7 +562,10 @@ impl Marks {
         if has_content {
             return Ok(());
         }
-        if self.sign_in.path(&path).is_some() || self.sign_in.body(page, &title) {
+        if self.sign_in.path(&path).is_some()
+            || self.sign_in.body(page, &title)
+            || authorization_request(&page.url)
+        {
             return Err(Refusal::SignIn { site, url });
         }
         if self.subscription.path(&path).is_some() || self.subscription.body(page, &title) {
@@ -591,6 +594,19 @@ impl Marks {
         }
         Ok(())
     }
+}
+
+/// Whether `url` is an OAuth authorization request ([RFC 6749, 4.1.1]: `response_type` and
+/// `client_id`) or a SAML one ([SAML bindings, 3.4]: `SAMLRequest`). A page still at one once
+/// loaded is the identity provider asking the user to sign in or consent, as with a session it
+/// redirects straight back. It tells a first page that asks only for a user name, which no
+/// password field, host or path gives away.
+///
+/// [RFC 6749, 4.1.1]: https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.1
+/// [SAML bindings, 3.4]: https://docs.oasis-open.org/security/saml/v2.0/saml-bindings-2.0-os.pdf
+fn authorization_request(url: &Url) -> bool {
+    let has = |name: &str| url.query_pairs().any(|(k, _)| k == name);
+    has("SAMLRequest") || has("response_type") && has("client_id")
 }
 
 /// [`Refusal::Unfinished`] for a page read with nothing `found` that holds no element of the
@@ -1056,6 +1072,29 @@ mod tests {
                 site: "shop.test".into()
             })
         );
+    }
+
+    #[test]
+    fn a_page_still_at_an_authorization_request_is_a_sign_in() {
+        // Only a user name asked for: no password field, sign-in host or sign-in path.
+        let form = "<form><input name=\"identifier\" autocomplete=\"username\"></form>";
+        for url in [
+            "https://org.okta.test/oauth2/default/v1/authorize?client_id=a&response_type=code",
+            "https://org.okta.test/app/x/y/sso/saml?SAMLRequest=fZJ&RelayState=z",
+        ] {
+            let p = page(url, form);
+            assert!(
+                matches!(check(&p, false), Err(Refusal::SignIn { .. })),
+                "{url}"
+            );
+        }
+        // A login box on an ordinary page, whatever one of the two parameters it has.
+        for url in [
+            "https://shop.test/?client_id=a",
+            "https://shop.test/list?response_type=json",
+        ] {
+            assert_eq!(check(&page(url, form), false), Ok(()), "{url}");
+        }
     }
 
     #[test]
