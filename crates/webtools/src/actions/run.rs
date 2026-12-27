@@ -60,8 +60,9 @@ pub trait Tab: Send {
     /// Clicks the element `at` locates with real input events at its centre, after scrolling it
     /// into view, unless `veto` refuses the text of what the click activates, or something else
     /// covers it there. Fails when the element isn't the only one, or the page left the
-    /// origins. `leaves`: the click hands the user off to another site, so the page may leave
-    /// the action's hosts once.
+    /// origins; with [`Unconfirmed`] when the click was sent and may have been made. `leaves`:
+    /// the click hands the user off to another site, so the page may leave the action's hosts
+    /// once.
     fn click(
         &mut self,
         at: &Locate<'_>,
@@ -87,6 +88,20 @@ pub enum Outcome {
     },
     /// The page didn't do what the recipe expects. Nothing more was clicked.
     Failed { why: String },
+    /// A click was sent and ssoxy couldn't see what it did: it may have been made. Read the page
+    /// before doing it again (ADR 0075). `page` is where it was clicked.
+    Unknown { why: String, page: String },
+}
+
+/// The error of a [`Tab::click`] whose click may have been made: it was sent, and no answer says
+/// what came of it. Attached as context, so [`run`] ends the item [`Outcome::Unknown`].
+#[derive(Debug)]
+pub struct Unconfirmed;
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the click got no answer")
+    }
 }
 
 /// The most an outcome's text says, quoted page text included.
@@ -103,7 +118,8 @@ pub async fn run<T: Tab>(
     let said = |s: String| guard::quote(&s, SAID);
     // Every outcome leaves here, to the agent, the terminal and the audit log: whatever a page
     // put in it, as one plain line.
-    match steps(job, item, tab, acting).await {
+    let mut clicked = None;
+    match steps(job, item, tab, acting, &mut clicked).await {
         Ok(Outcome::Done { detail }) => Outcome::Done {
             detail: said(detail),
         },
@@ -113,8 +129,22 @@ pub async fn run<T: Tab>(
             cause: cause.map(said),
         },
         Ok(Outcome::Failed { why }) => Outcome::Failed { why: said(why) },
-        Err(e) => Outcome::Failed {
-            why: said(format!("{e:#}")),
+        Ok(Outcome::Unknown { why, page }) => Outcome::Unknown {
+            why: said(why),
+            page: said(page),
+        },
+        // A click went out, so "failed" would say the action didn't happen.
+        Err(e) => match clicked {
+            Some(page) => Outcome::Unknown {
+                why: said(format!(
+                    "a click was sent and its result is not known, so read the page before trying \
+                     it again: {e:#}"
+                )),
+                page: said(page),
+            },
+            None => Outcome::Failed {
+                why: said(format!("{e:#}")),
+            },
         },
     }
 }
@@ -124,6 +154,8 @@ async fn steps<T: Tab>(
     item: &Item,
     tab: &mut T,
     acting: &(dyn Fn(&str) -> Result<()> + Sync),
+    // The page of the first click that went out, or may have.
+    clicked: &mut Option<String>,
 ) -> Result<Outcome> {
     let (site, action) = (job.name, job.recipe);
     let halted = |h: Halt, page: &Snapshot| Outcome::NeedsUser {
@@ -267,7 +299,15 @@ async fn steps<T: Tab>(
                 };
                 let leaves = matches!(action.steps.get(n + 1), Some(Step::Expect(Expect::Away)));
                 acting(&format!("click {}", show(t)))?;
-                if let Some(h) = tab.click(&at, &veto, leaves).await? {
+                let halt = tab.click(&at, &veto, leaves).await;
+                let sent = match &halt {
+                    Ok(h) => h.is_none(),
+                    Err(e) => e.is::<Unconfirmed>(),
+                };
+                if sent && clicked.is_none() {
+                    *clicked = Some(guard::short(&page.url));
+                }
+                if let Some(h) = halt? {
                     return Ok(halted(h, &page));
                 }
             }

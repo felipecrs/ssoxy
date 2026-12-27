@@ -130,7 +130,7 @@ impl Ran {
         self.results.iter().any(needs_user)
     }
 
-    /// Whether no item it ran on was done: each failed or needs the user. The CLI then exits
+    /// Whether no item it ran on was done: each failed, needs the user or is unknown. The CLI then exits
     /// nonzero and `run_action` flags its answer as an error, as `search_products` does when
     /// every store failed.
     pub fn failed(&self) -> bool {
@@ -1274,6 +1274,12 @@ pub(crate) mod tests {
                     why: "The page shows a captcha.".into(),
                     page: "https://www.meliuz.com.br/captcha".into(),
                     cause: None,
+                }),
+                acted(Outcome::Unknown {
+                    why: "a click was sent and its result is not known, so read the page before \
+                          trying it again: the click got no answer"
+                        .into(),
+                    page: "https://www.meliuz.com.br/desconto/magazine-luiza".into(),
                 }),
             ],
             warnings: Vec::new(),

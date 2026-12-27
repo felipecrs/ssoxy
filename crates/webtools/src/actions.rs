@@ -158,6 +158,7 @@ fn entry(job: &Job<'_>, item: &Item, o: &Outcome) -> Entry {
         Outcome::Done { detail } => ("done", detail.clone(), None),
         Outcome::NeedsUser { why, cause, .. } => ("needs_user", why.clone(), cause.clone()),
         Outcome::Failed { why } => ("failed", why.clone(), None),
+        Outcome::Unknown { why, .. } => ("unknown", why.clone(), None),
     };
     Entry {
         outcome: kind.into(),

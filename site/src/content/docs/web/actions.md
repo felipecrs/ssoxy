@@ -50,6 +50,11 @@ front, asks you in the host's form, and goes on from the same item once the page
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.
 
+Each item ends `done`, `needs_user`, `failed` or `unknown`. `unknown` means ssoxy sent a click and
+couldn't see what it did: the tab didn't answer in time, or the extension or browser broke right
+after. The click may have been made, so read the page (`list_actions`, or `fetch`) before you run
+the item again. A `failed` item did not get that far, or the page showed what went wrong.
+
 ## From the shell
 
 `run` asks you to type `yes`:

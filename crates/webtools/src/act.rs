@@ -13,7 +13,7 @@
 //! on the action's origins: every click checks the origin first, and every read is checked by
 //! the guards, which hand a page elsewhere to the user.
 use crate::actions::guard::{self, Halt, Snapshot};
-use crate::actions::run::{Aimed, Locate, Veto};
+use crate::actions::run::{Aimed, Locate, Unconfirmed, Veto};
 use crate::browser::{Browse, Browser, Escaped, Held, Load, Scope, Tab, Via};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -842,15 +842,22 @@ impl crate::actions::run::Tab for CdpTab {
             // reads only its address from then on, and ends.
             page.unguard().await;
         }
-        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+        let mouse = |kind: &str| {
             let mut e = json!({ "type": kind, "x": x, "y": y });
             if kind != "mouseMoved" {
                 e["button"] = json!("left");
                 e["clickCount"] = json!(1);
             }
-            page.call("Input.dispatchMouseEvent", e).await?;
-        }
-        self.follow(created, leaves).await?;
+            page.call("Input.dispatchMouseEvent", e)
+        };
+        mouse("mouseMoved").await?;
+        // From the press on, an error leaves it open that the click was made.
+        let sent = async {
+            mouse("mousePressed").await?;
+            mouse("mouseReleased").await?;
+            self.follow(created, leaves).await
+        };
+        sent.await.map_err(|e| e.context(Unconfirmed))?;
         Ok(None)
     }
 }

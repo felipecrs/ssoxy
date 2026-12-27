@@ -8,7 +8,7 @@
 //! A hand-off click gives its page to the user as it lands: the run reads it no more.
 use super::{args, refused};
 use crate::actions::guard::{self, Halt, Snapshot};
-use crate::actions::run::{Aimed, Locate, Veto};
+use crate::actions::run::{Aimed, Locate, Unconfirmed, Veto};
 use crate::browser::Scope;
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
@@ -224,6 +224,17 @@ fn fresh_run() -> u64 {
 async fn send<T: DeserializeOwned>(host: &dyn ActHost, op: &wire::Op<'_>) -> Result<T> {
     let v = host.act(serde_json::to_value(op)?).await.map_err(ended)?;
     serde_json::from_value(v).context("the ssoxy extension sent a malformed answer")
+}
+
+/// Whether the `click` op's error `e` leaves it open that the click was made: the extension
+/// threw while it ran (an answer past `RUN_MS` is one, in every extension), the host got no
+/// answer, or the tab went away. A refusal before any click (`tab_handed`) and a request that
+/// never reached the host don't.
+fn may_have_clicked(e: &anyhow::Error) -> bool {
+    use ssoxy_extension::code::{NO_ANSWER, TAB_GONE};
+    (e.chain())
+        .find_map(|e| e.downcast_ref::<ssoxy_extension::ExtensionFailed>())
+        .is_some_and(|f| matches!(f.code.as_str(), "failed" | NO_ANSWER | TAB_GONE))
 }
 
 /// `e`, or what to tell the user when its code says the run ended.
@@ -454,7 +465,15 @@ impl crate::actions::run::Tab for ExtTab {
             text: &aimed.text,
             leaves,
         };
-        let v: Value = send(&*self.host, &op).await?;
+        let v = match self.host.act(serde_json::to_value(&op)?).await {
+            Ok(v) => v,
+            Err(e) if may_have_clicked(&e) => {
+                // A hand-off may have given the user the page: leave its tab open.
+                self.handed = leaves;
+                return Err(ended(e).context(Unconfirmed));
+            }
+            Err(e) => return Err(ended(e)),
+        };
         if v["why"] == "changed" {
             let now = guard::quote(v["text"].as_str().unwrap_or_default(), 120);
             bail!("what the click would activate changed to \"{now}\", so nothing was clicked");

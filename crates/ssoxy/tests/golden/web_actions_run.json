@@ -18,6 +18,14 @@
         "outcome": "needs_user",
         "why": "The page shows a captcha.",
         "page": "https://www.meliuz.com.br/captcha"
+      },
+      {
+        "id": "0",
+        "title": "Magazine Luiza",
+        "url": "https://www.meliuz.com.br/desconto/magazine-luiza",
+        "outcome": "unknown",
+        "why": "a click was sent and its result is not known, so read the page before trying it again: the click got no answer",
+        "page": "https://www.meliuz.com.br/desconto/magazine-luiza"
       }
     ]
   },

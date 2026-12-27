@@ -108,3 +108,30 @@ No site is named, no new failure code or event, and the output contract is uncha
 A real Grafana behind an SSO perimeter, and whether the reporter's client sends an `Accept`. The
 bridge and `serve` are not run against the proxy in a test: the proxy's tests start it as each
 fronts it, and send the `POST` with the bridge's `Accept`.
+
+## Amendment: a click with no answer is unknown (2026-12-27, [#358](https://github.com/felipecrs/ssoxy/issues/358))
+
+An action's click is a write too. The extension gives one script in a tab 10 s (`RUN_MS`), and the
+host gives a request 45 s; a script can run after its answer was given up on (a real run answered
+"the tab didn't answer in time" and the frame read the clicked state right after). ssoxy reported that
+item as `failed`, which reads as "not done", and an agent that runs it again clicks twice.
+
+**Decision.** An item whose click went out, and whose result ssoxy couldn't see, ends `unknown`, not
+`failed`: the `click` op comes back as `failed`, `no_answer` or `tab_gone`, DevTools
+fails from the mouse press on, or a later step errors. Its `why` says to read the page before trying
+it again. `failed` stays for a click that never left: an aim that failed, a refusal (`tab_handed`),
+or a page that showed what went wrong (an `expect` that ran out). A hand-off with no answer leaves
+its tab open.
+
+The decision lives in ssoxy, not in the extension (ADR 0029): every extension, old or new, already
+answers these as errors, so nothing waits for a store review. The cost: an error inside the `click`
+op before it dispatched (the hook, the last aim) reads `unknown` too, and the agent reads a page it
+needn't have.
+
+Not chosen:
+
+- A new extension code for "dispatched". It waits for a store review, and old extensions would still
+  need the rule above.
+- Reading the page after a timeout and answering done or not done. The script may still be queued, so
+  a page that shows nothing yet doesn't prove the click won't happen. A recipe's `expect` still
+  reads the page when the click answered.
