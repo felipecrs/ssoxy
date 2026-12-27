@@ -107,7 +107,7 @@ async fn run(host: Arc<Fake>, recipe: &crate::actions::recipe::Action) -> Outcom
         built_in: false,
     };
     let item = crate::actions::list::Item::once(recipe);
-    let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
+    let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(()), &mut None).await;
     tab.close(false).await;
     out
 }
@@ -497,13 +497,13 @@ async fn a_hand_off_is_done_once_its_click_lands() {
 }
 
 #[tokio::test]
-async fn a_tab_the_page_opens_off_the_sites_fails_the_click() {
+async fn a_tab_the_page_opens_off_the_sites_is_unknown() {
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
         "click" => json!({ "opened": null, "blocked": true, "url": "https://pay.test/card" }),
         _ => shop(op),
     });
     let out = run(host.clone(), &claim()).await;
-    let Outcome::Failed { why } = &out else {
+    let Outcome::Unknown { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("tried to open https://pay.test/card"), "{why}");
@@ -736,7 +736,7 @@ async fn runs_through_the_real_extension() {
             built_in: false,
         };
         let item = crate::actions::list::Item::once(&recipe);
-        let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
+        let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(()), &mut None).await;
         tab.close(false).await;
         out
     };
@@ -920,7 +920,7 @@ async fn a_host_out_of_reach_is_the_answer_for_the_users_browser() {
 }
 
 #[tokio::test]
-async fn a_hand_off_that_stays_on_the_sites_fails_and_leaves_the_tab_to_the_user() {
+async fn a_hand_off_that_stays_on_the_sites_is_unknown_and_leaves_the_tab_to_the_user() {
     let host = Fake::new(|op| match op["op"].as_str().unwrap() {
         "goto" | "read" => page("<a href='#'>Go to the store</a>"),
         "aim" => json!({ "x": 1, "y": 1, "text": "Go to the store", "totals": [] }),
@@ -928,7 +928,7 @@ async fn a_hand_off_that_stays_on_the_sites_fails_and_leaves_the_tab_to_the_user
         _ => shop(op),
     });
     let out = run(host.clone(), &hand_off()).await;
-    let Outcome::Failed { why } = &out else {
+    let Outcome::Unknown { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("didn't take the page on"), "{why}");
@@ -944,8 +944,9 @@ fn said(out: &Outcome) -> Value {
 }
 
 /// A click that the extension may have made, with no good answer: the host's timeout, the script
-/// that ran past `RUN_MS` (older and newer extensions answer `failed` alike) and the run's tab
-/// gone. None of them says the click didn't happen.
+/// that ran past `RUN_MS` (older and newer extensions answer `failed` alike), the run's tab gone,
+/// what the extension refuses after its click (a tab the page opened by itself, a `mailto:`
+/// popup) and an answer that makes no sense. None of them says the click didn't happen.
 #[tokio::test]
 async fn a_click_with_no_good_answer_is_unknown_and_not_failed() {
     let late = "the tab didn't answer in time (frozen or busy)";
@@ -953,6 +954,9 @@ async fn a_click_with_no_good_answer_is_unknown_and_not_failed() {
         lost(),
         json!({ "code": "failed", "error": late }),
         json!({ "code": "tab_gone", "error": "the action's tab is gone" }),
+        json!({ "code": "tab_unguarded", "error": "the page opened a tab ssoxy could not guard" }),
+        json!({ "code": "not_a_web_page", "error": "the page tried to open mailto:a@shop.test" }),
+        json!({ "opened": "a tab" }),
     ] {
         let answer_of = answer.clone();
         let host = Fake::new(move |op| match op["op"].as_str().unwrap() {

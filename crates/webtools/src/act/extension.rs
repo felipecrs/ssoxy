@@ -10,7 +10,7 @@ use super::{args, refused};
 use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::run::{Aimed, Locate, Unconfirmed, Veto};
 use crate::browser::Scope;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -226,15 +226,14 @@ async fn send<T: DeserializeOwned>(host: &dyn ActHost, op: &wire::Op<'_>) -> Res
     serde_json::from_value(v).context("the ssoxy extension sent a malformed answer")
 }
 
-/// Whether the `click` op's error `e` leaves it open that the click was made: the extension
-/// threw while it ran (an answer past `RUN_MS` is one, in every extension), the host got no
-/// answer, or the tab went away. A refusal before any click (`tab_handed`) and a request that
-/// never reached the host don't.
+/// Whether the `click` op's error `e` leaves it open that the click was made. The extension
+/// raises errors with a click behind them too (an answer past `RUN_MS`, a tab the page opened by
+/// itself, a `mailto:` popup), so of its errors only the refusal before any click, `tab_handed`,
+/// says none was made. A request that never reached the host is no `ExtensionFailed`.
 fn may_have_clicked(e: &anyhow::Error) -> bool {
-    use ssoxy_extension::code::{NO_ANSWER, TAB_GONE};
     (e.chain())
         .find_map(|e| e.downcast_ref::<ssoxy_extension::ExtensionFailed>())
-        .is_some_and(|f| matches!(f.code.as_str(), "failed" | NO_ANSWER | TAB_GONE))
+        .is_some_and(|f| f.code != ssoxy_extension::code::TAB_HANDED)
 }
 
 /// `e`, or what to tell the user when its code says the run ended.
@@ -481,13 +480,18 @@ impl crate::actions::run::Tab for ExtTab {
         if let Some(h) = refused(&v, at)? {
             return Ok(Some(h));
         }
-        let clicked: wire::Clicked =
-            serde_json::from_value(v).context("the ssoxy extension sent a malformed answer")?;
+        // The click was made: whatever goes wrong from here may follow from it.
+        let made = |e: anyhow::Error| e.context(Unconfirmed);
+        let clicked: wire::Clicked = serde_json::from_value(v)
+            .context("the ssoxy extension sent a malformed answer")
+            .map_err(made)?;
         if clicked.blocked {
             let to = (clicked.url.as_deref())
                 .and_then(|u| Url::parse(u).ok())
                 .map_or("another site".into(), |u| guard::short(&u));
-            bail!("the page tried to open {to}, off this action's sites, so ssoxy opened nothing");
+            return Err(made(anyhow!(
+                "the page tried to open {to}, off this action's sites, so ssoxy opened nothing"
+            )));
         }
         // A tab the click opened is the run's page from then on, as with DevTools.
         if let Some(tab) = clicked.opened {
@@ -497,10 +501,10 @@ impl crate::actions::run::Tab for ExtTab {
         // A hand-off's page, the tab it opened or this one, is the user's from here.
         self.handed = leaves;
         if leaves && clicked.stayed {
-            bail!(
+            return Err(made(anyhow!(
                 "the click didn't take the page on to the next site; it is open in a tab of your \
                  browser for you to check, and ssoxy no longer drives it"
-            );
+            )));
         }
         Ok(None)
     }

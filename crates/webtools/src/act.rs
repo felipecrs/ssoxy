@@ -1422,7 +1422,7 @@ mod tests {
                 built_in: false,
             };
             let item = crate::actions::list::Item::once(&recipe);
-            let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
+            let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(()), &mut None).await;
             use crate::actions::run::Outcome;
             match shown {
                 false => assert!(matches!(out, Outcome::Done { .. }), "{out:?}"),

@@ -86,21 +86,38 @@ pub enum Outcome {
         #[serde(skip)]
         cause: Option<String>,
     },
-    /// The page didn't do what the recipe expects. Nothing more was clicked.
+    /// Nothing was clicked: the recipe couldn't go on.
     Failed { why: String },
-    /// A click was sent and ssoxy couldn't see what it did: it may have been made. Read the page
-    /// before doing it again (ADR 0075). `page` is where it was clicked.
+    /// Something was clicked, or may have been, and the item didn't end done: the click may have
+    /// taken effect. Read the page before doing it again (ADR 0075). `page` is where it was
+    /// clicked.
     Unknown { why: String, page: String },
 }
 
-/// The error of a [`Tab::click`] whose click may have been made: it was sent, and no answer says
-/// what came of it. Attached as context, so [`run`] ends the item [`Outcome::Unknown`].
+impl Outcome {
+    /// `failed` says nothing was clicked: after a click on `clicked`, or what may have been one,
+    /// it is `unknown`.
+    pub(crate) fn after_click(self, clicked: Option<&str>) -> Outcome {
+        match (self, clicked) {
+            (Outcome::Failed { why }, Some(page)) => Outcome::Unknown {
+                why: format!(
+                    "a click may have taken effect, so read the page before trying it again: {why}"
+                ),
+                page: page.to_owned(),
+            },
+            (o, _) => o,
+        }
+    }
+}
+
+/// The error of a [`Tab::click`] whose click may have been made: it was sent, so what went wrong
+/// may have come of it. Attached as context, so [`run`] ends the item [`Outcome::Unknown`].
 #[derive(Debug)]
 pub struct Unconfirmed;
 
 impl std::fmt::Display for Unconfirmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the click got no answer")
+        f.write_str("at the click")
     }
 }
 
@@ -108,43 +125,37 @@ impl std::fmt::Display for Unconfirmed {
 pub(crate) const SAID: usize = 600;
 
 /// Runs the job's steps on `item`. `acting` is told each page load and click before it happens,
-/// and an error from it stops the item there.
+/// and an error from it stops the item there. `clicked` is the page of the first click that went
+/// out, or may have: the caller has it even when this is dropped mid-click.
 pub async fn run<T: Tab>(
     job: &Job<'_>,
     item: &Item,
     tab: &mut T,
     acting: &(dyn Fn(&str) -> Result<()> + Sync),
+    clicked: &mut Option<String>,
 ) -> Outcome {
     let said = |s: String| guard::quote(&s, SAID);
     // Every outcome leaves here, to the agent, the terminal and the audit log: whatever a page
     // put in it, as one plain line.
-    let mut clicked = None;
-    match steps(job, item, tab, acting, &mut clicked).await {
-        Ok(Outcome::Done { detail }) => Outcome::Done {
+    let out = match steps(job, item, tab, acting, clicked).await {
+        Ok(o) => o,
+        Err(e) => Outcome::Failed {
+            why: format!("{e:#}"),
+        },
+    };
+    match out.after_click(clicked.as_deref()) {
+        Outcome::Done { detail } => Outcome::Done {
             detail: said(detail),
         },
-        Ok(Outcome::NeedsUser { why, page, cause }) => Outcome::NeedsUser {
+        Outcome::NeedsUser { why, page, cause } => Outcome::NeedsUser {
             why: said(why),
             page: said(page),
             cause: cause.map(said),
         },
-        Ok(Outcome::Failed { why }) => Outcome::Failed { why: said(why) },
-        Ok(Outcome::Unknown { why, page }) => Outcome::Unknown {
+        Outcome::Failed { why } => Outcome::Failed { why: said(why) },
+        Outcome::Unknown { why, page } => Outcome::Unknown {
             why: said(why),
             page: said(page),
-        },
-        // A click went out, so "failed" would say the action didn't happen.
-        Err(e) => match clicked {
-            Some(page) => Outcome::Unknown {
-                why: said(format!(
-                    "a click was sent and its result is not known, so read the page before trying \
-                     it again: {e:#}"
-                )),
-                page: said(page),
-            },
-            None => Outcome::Failed {
-                why: said(format!("{e:#}")),
-            },
         },
     }
 }
@@ -154,7 +165,6 @@ async fn steps<T: Tab>(
     item: &Item,
     tab: &mut T,
     acting: &(dyn Fn(&str) -> Result<()> + Sync),
-    // The page of the first click that went out, or may have.
     clicked: &mut Option<String>,
 ) -> Result<Outcome> {
     let (site, action) = (job.name, job.recipe);
@@ -299,13 +309,16 @@ async fn steps<T: Tab>(
                 };
                 let leaves = matches!(action.steps.get(n + 1), Some(Step::Expect(Expect::Away)));
                 acting(&format!("click {}", show(t)))?;
+                // Noted before the call: a cancel drops it mid-click, when it may have been made.
+                let first = clicked.is_none();
+                clicked.get_or_insert_with(|| guard::short(&page.url));
                 let halt = tab.click(&at, &veto, leaves).await;
-                let sent = match &halt {
-                    Ok(h) => h.is_none(),
-                    Err(e) => e.is::<Unconfirmed>(),
+                let none = match &halt {
+                    Ok(h) => h.is_some(),
+                    Err(e) => !e.is::<Unconfirmed>(),
                 };
-                if sent && clicked.is_none() {
-                    *clicked = Some(guard::short(&page.url));
+                if first && none {
+                    *clicked = None;
                 }
                 if let Some(h) = halt? {
                     return Ok(halted(h, &page));

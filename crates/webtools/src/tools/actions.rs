@@ -328,7 +328,7 @@ impl<B: Acts> Web<B> {
             Err(e) => return Err(self.loaded_failure(Failure::of(&e)).await.into()),
         };
         let log = &acting.log;
-        let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop, false).await;
+        let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop, None).await;
         // ssoxy's own browser has the user's session only where a page asked for it: at a
         // sign-in, copied from their browser for the action's origins, that item and the rest
         // run once more, as a page load does after a sign-in wall.
@@ -337,7 +337,9 @@ impl<B: Acts> Web<B> {
             && signed_out(&mut tab, recipe).await
             && self.seed_origins(recipe, true).await
         {
-            let rest = crate::actions::act(&job, &plan.items[i..], &mut tab, log, stop, true).await;
+            let before = Some(&results[i]);
+            let rest =
+                crate::actions::act(&job, &plan.items[i..], &mut tab, log, stop, before).await;
             results.splice(i.., rest);
         }
         let (mut leave, mut hold) = (false, None);
@@ -345,7 +347,8 @@ impl<B: Acts> Web<B> {
             match self.wait_in_tab(&mut tab, s, recipe, stop).await {
                 Ok(held) => {
                     let again = &plan.items[i..];
-                    let rest = crate::actions::act(&job, again, &mut tab, log, stop, true).await;
+                    let before = Some(&results[i]);
+                    let rest = crate::actions::act(&job, again, &mut tab, log, stop, before).await;
                     results.splice(i.., rest);
                     hold = Some(held);
                 }
@@ -864,6 +867,7 @@ pub(crate) mod tests {
             url: None,
             outcome,
             handed: false,
+            clicked: None,
         };
         let done = || {
             acted(Outcome::Done {
@@ -1262,6 +1266,7 @@ pub(crate) mod tests {
             url: Some("https://www.meliuz.com.br/desconto/magazine-luiza".into()),
             outcome,
             handed: false,
+            clicked: None,
         };
         let ran = Ran {
             site: "meliuz".into(),
@@ -1276,8 +1281,8 @@ pub(crate) mod tests {
                     cause: None,
                 }),
                 acted(Outcome::Unknown {
-                    why: "a click was sent and its result is not known, so read the page before \
-                          trying it again: the click got no answer"
+                    why: "a click may have taken effect, so read the page before trying it \
+                          again: at the click: the browser extension did not answer in time"
                         .into(),
                     page: "https://www.meliuz.com.br/desconto/magazine-luiza".into(),
                 }),

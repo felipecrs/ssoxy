@@ -54,19 +54,23 @@ pub struct Acted {
     /// It ended by handing the user to another site, in the tab ssoxy leaves them.
     #[serde(skip)]
     pub handed: bool,
+    /// The page of its first click that went out, or may have: running it again carries it on.
+    #[serde(skip)]
+    pub clicked: Option<String>,
 }
 
 /// Runs a confirmed job on `items`, one after another, logging each, under the site's lock.
 /// Stops early at the action's daily limit, when an item needs the user (the rest would too),
 /// when the log can't be written, and when `stop` is cancelled: the item running then ends where
-/// it is, and is logged as stopped.
+/// it is, and is logged as stopped. `before` is how the first item ended when it stopped for the
+/// user: it was counted then, and a click made then stays made.
 pub async fn act<T: Tab>(
     job: &Job<'_>,
     items: &[Item],
     tab: &mut T,
     log: &Log,
     stop: &CancellationToken,
-    again: bool,
+    before: Option<&Acted>,
 ) -> Vec<Acted> {
     let mut out = Vec::new();
     // One process at a time counts the day's items and acts: two can't both take the last one.
@@ -78,8 +82,9 @@ pub async fn act<T: Tab>(
     let per_day = job.recipe.per_day();
     let mut left = log.left(job.site, Timestamp::now(), per_day);
     for (n, item) in items.iter().enumerate() {
-        // `again`: the first item was counted when it stopped for the user.
-        let counted = again && n == 0;
+        let before = before.filter(|_| n == 0);
+        let counted = before.is_some();
+        let mut clicked = before.and_then(|b| b.clicked.clone());
         let mut handed = false;
         let outcome = match &halt {
             Some(why) => Outcome::Failed { why: why.clone() },
@@ -102,8 +107,10 @@ pub async fn act<T: Tab>(
                     () = stop.cancelled() => Outcome::Failed {
                         why: "stopped: the run was cancelled".into(),
                     },
-                    o = one(job, item, tab, log) => o,
+                    o = one(job, item, tab, log, &mut clicked) => o,
                 };
+                // A cancel drops `one` wherever it is, past a click too.
+                let o = o.after_click(clicked.as_deref());
                 // Every item begun is logged with how it ended, a cancelled one too: it counts.
                 if !counted {
                     left -= 1;
@@ -145,8 +152,10 @@ pub async fn act<T: Tab>(
             id: item.id.clone(),
             title: item.title.clone(),
             url: item.url.clone(),
-            outcome,
+            // One not run again after a click isn't `failed` either.
+            outcome: outcome.after_click(clicked.as_deref()),
             handed,
+            clicked,
         });
     }
     out
@@ -187,12 +196,18 @@ fn acting(job: &Job<'_>, item: &Item, what: &str) -> Entry {
 }
 
 /// Runs the job on one item, writing each step to the log before it acts.
-async fn one<T: Tab>(job: &Job<'_>, item: &Item, tab: &mut T, log: &Log) -> Outcome {
+async fn one<T: Tab>(
+    job: &Job<'_>,
+    item: &Item,
+    tab: &mut T,
+    log: &Log,
+    clicked: &mut Option<String>,
+) -> Outcome {
     let acting = |what: &str| {
         log.append(&acting(job, item, what))
             .context("not done: the audit log can't be written")
     };
-    run::run(job, item, tab, &acting).await
+    run::run(job, item, tab, &acting, clicked).await
 }
 
 #[cfg(test)]

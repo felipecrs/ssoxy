@@ -116,17 +116,20 @@ host gives a request 45 s; a script can run after its answer was given up on (a 
 "the tab didn't answer in time" and the frame read the clicked state right after). ssoxy reported that
 item as `failed`, which reads as "not done", and an agent that runs it again clicks twice.
 
-**Decision.** An item whose click went out, and whose result ssoxy couldn't see, ends `unknown`, not
-`failed`: the `click` op comes back as `failed`, `no_answer` or `tab_gone`, DevTools
-fails from the mouse press on, or a later step errors. Its `why` says to read the page before trying
-it again. `failed` stays for a click that never left: an aim that failed, a refusal (`tab_handed`),
-or a page that showed what went wrong (an `expect` that ran out). A hand-off with no answer leaves
-its tab open.
+**Decision.** `failed` means nothing was clicked. An item that ends short of `done` or `needs_user`
+after a click went out, or may have, ends `unknown`, and its `why` says to read the page before
+trying it again. A click went out unless the `click` op says otherwise: a refusal before it
+(`tab_handed`, a target that moved or is covered). The errors the extension raises after its click
+(`tab_unguarded`, `not_a_web_page`), a popup off the action's sites, a hand-off that stayed, a
+DevTools error from the mouse press on, a later step that errors or runs out of time (a slow server
+and a click the page ignored look the same) and a run cancelled during or after a click are all
+`unknown`. A hand-off with no answer leaves its tab open.
 
 The decision lives in ssoxy, not in the extension (ADR 0029): every extension, old or new, already
 answers these as errors, so nothing waits for a store review. The cost: an error inside the `click`
-op before it dispatched (the hook, the last aim) reads `unknown` too, and the agent reads a page it
-needn't have.
+op before it dispatched (the hook, the last aim, a tab already gone) reads `unknown` too, as the
+extension answers it with the same code, and so does a failure after a harmless first click, such as
+the button that only opens a checkout. The agent then reads a page it needn't have.
 
 Not chosen:
 
@@ -135,3 +138,5 @@ Not chosen:
 - Reading the page after a timeout and answering done or not done. The script may still be queued, so
   a page that shows nothing yet doesn't prove the click won't happen. A recipe's `expect` still
   reads the page when the click answered.
+- `failed` for a step that ran out of time after a click. An agent that retries it clicks twice when
+  the server was only slow.

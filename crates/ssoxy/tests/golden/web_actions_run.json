@@ -24,7 +24,7 @@
         "title": "Magazine Luiza",
         "url": "https://www.meliuz.com.br/desconto/magazine-luiza",
         "outcome": "unknown",
-        "why": "a click was sent and its result is not known, so read the page before trying it again: the click got no answer",
+        "why": "a click may have taken effect, so read the page before trying it again: at the click: the browser extension did not answer in time",
         "page": "https://www.meliuz.com.br/desconto/magazine-luiza"
       }
     ]
