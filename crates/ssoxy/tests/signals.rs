@@ -1,4 +1,4 @@
-//! Ctrl-C or a SIGTERM ends `ssoxy web mcp` at once, while its MCP host still holds stdin
+//! Ctrl-C or a SIGTERM ends `ssoxy mcp` at once, while its MCP host still holds stdin
 //! open: the server's read of stdin must not keep the process alive.
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 
-/// `ssoxy web mcp` on a run of its own (`dir` for its home, config, state and temporary
+/// `ssoxy mcp` on a run of its own (`dir` for its home, config, state and temporary
 /// files), once it has answered `initialize`, so it listens for signals. Its stdin stays open
 /// while the returned handle lives, as an MCP host's does.
 fn mcp(dir: &Path, cmd: &mut Command) -> (Child, ChildStdin) {
@@ -15,7 +15,7 @@ fn mcp(dir: &Path, cmd: &mut Command) -> (Child, ChildStdin) {
     // ssoxy's own browser, which starts only for a page: nothing reaches the extension.
     std::fs::write(&config, r#"{ "method": "cookies" }"#).unwrap();
     let mut child = cmd
-        .args(["web", "mcp", "--browser", "chrome"])
+        .args(["mcp", "--browser", "chrome"])
         .env("SSOXY_HOME", dir.join("home"))
         .env("SSOXY_CONFIG", &config)
         .env("SSOXY_NO_OPEN", "1")
@@ -54,7 +54,7 @@ fn exits_within_5s(child: &mut Child, what: &str) -> ExitStatus {
         }
         if start.elapsed() > Duration::from_secs(5) {
             let _ = child.kill();
-            panic!("ssoxy web mcp still ran 5 s after {what}");
+            panic!("ssoxy mcp still ran 5 s after {what}");
         }
         std::thread::sleep(Duration::from_millis(50));
     }

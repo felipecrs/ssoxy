@@ -1,6 +1,6 @@
 //! A stdio MCP server that takes up what changed under it, with no restart by its host (ADR 0084).
 //!
-//! An MCP host starts `ssoxy web mcp` or `ssoxy mcp <site>` once and keeps it for days. It reads
+//! An MCP host starts `ssoxy mcp` once and keeps it for days. It reads
 //! the config file when it starts, and runs the program file it started from. [`supervise`] makes
 //! the process the host started a thin relay and runs the real server, the *worker*, as its child
 //! with the same arguments. The relay holds the host's stdin and stdout and never gives them up,
@@ -987,7 +987,7 @@ pub async fn run<L: Launch, W: Watch>(
 }
 
 /// The signals that stop ssoxy, as numbers, for [`run`]: SIGINT, SIGTERM and SIGHUP (which
-/// `web mcp` ends cleanly on, so a relay that died of it would take the worker's cleanup with it),
+/// `mcp` ends cleanly on, so a relay that died of it would take the worker's cleanup with it),
 /// or Ctrl-C.
 fn stop_signals() -> Result<Stop> {
     let mut shutdown = crate::run::Shutdown::listen()?;

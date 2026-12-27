@@ -73,13 +73,12 @@ const PAGES: usize = 100;
 #[derive(Args, Debug, Clone)]
 pub struct McpArgs {
     /// The remote MCP server: a name in the config file, or its endpoint,
-    /// e.g. https://mcp.example.org/mcp
-    /// An `Option` that is `required`: clap's `subcommand_negates_reqs` (`ssoxy mcp config`) can't
-    /// make a derived `Url` absent without failing to build the struct.
-    #[arg(value_name = "SITE", required = true)]
+    /// e.g. https://mcp.example.org/mcp. Without it, ssoxy serves its own tools: web search,
+    /// pages, the API tools, and what ssoxy may do.
+    #[arg(value_name = "SITE")]
     pub url: Option<Url>,
     /// URL opened in the browser on session expiry (default: the server's origin).
-    #[arg(long)]
+    #[arg(long, requires = "url")]
     pub login_url: Option<Url>,
     /// The overlay card when you must act (log in, quit the browser, ...). `auto` turns it off when
     /// `CI` is set or there is no desktop. stderr gets every message either way.
@@ -111,7 +110,7 @@ pub struct McpArgs {
 }
 
 impl McpArgs {
-    /// The server the user named: always there once the command line has parsed, which requires it.
+    /// The server the user named, for what only takes one.
     pub fn site(&self) -> Result<&Url> {
         self.url
             .as_ref()

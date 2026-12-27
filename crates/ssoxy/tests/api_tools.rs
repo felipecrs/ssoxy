@@ -1,4 +1,4 @@
-//! API tools (ADR 0076) through the real binary: `ssoxy web mcp` serves a recipe of the user's
+//! API tools (ADR 0076) through the real binary: `ssoxy mcp` serves a recipe of the user's
 //! catalog, and a call starts `ssoxy request`, whose session is the test hook's seeded cookie,
 //! against a local server that answers a recorded body. Nothing reaches a real site, a browser or
 //! the user's folders.
@@ -195,7 +195,7 @@ fn silent() -> (u16, Watch) {
     (port, watch)
 }
 
-/// `ssoxy web mcp` over a home of its own, with a recipe in its catalog, and its lines.
+/// `ssoxy mcp` over a home of its own, with a recipe in its catalog, and its lines.
 struct Mcp {
     child: Child,
     stdin: ChildStdin,
@@ -206,7 +206,7 @@ struct Mcp {
 impl Mcp {
     fn start(dir: &Path) -> Mcp {
         let mut child = Command::new(BIN)
-            .args(["web", "mcp", "--method", "cookies", "--browser", "chrome"])
+            .args(["mcp", "--method", "cookies", "--browser", "chrome"])
             .env("SSOXY_HOME", dir.join("home"))
             .env("SSOXY_CONFIG", dir.join("config.jsonc"))
             .env("SSOXY_NO_OPEN", "1")
@@ -258,7 +258,7 @@ impl Mcp {
             let line = self
                 .lines
                 .recv_timeout(Duration::from_secs(90))
-                .expect("no answer from ssoxy web mcp");
+                .expect("no answer from ssoxy mcp");
             let v: Value = serde_json::from_str(&line).unwrap();
             if v["id"] == self.id {
                 return v["result"].clone();

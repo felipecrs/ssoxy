@@ -178,7 +178,7 @@ bytes, such as a language server's. See
 
 ## Replacing ssoxy or its config while a server runs
 
-An MCP host starts `ssoxy web mcp` or `ssoxy mcp <site>` once and keeps it for days. Each reads the
+An MCP host starts `ssoxy mcp`, with a site or without, once and keeps it for days. Each reads the
 config file when it starts and runs the program file it started from, so a change to either used to
 wait for you to restart the server by hand. Now a running server takes both up by itself, with the
 host's session unbroken.
@@ -200,12 +200,12 @@ server once.
 
 What a swap waits for:
 
-- The first server has nothing in flight. For `web mcp` that is no call running, no call held open
+- The first server has nothing in flight. For `mcp` with no site that is no call running, no call held open
   for you to sign in or confirm, no [action](/web/actions/) plan waiting for your answer, and no
   task whose result your host has not read yet. A host that takes tasks, as Claude Code does,
   reads a finished one with its next poll, and the new server could not tell it about a task it
   never ran. A host that never reads it holds the swap until the server drops the task, 25 minutes
-  after the call ended (more with more search engines). For `mcp` it is no request open and no
+  after the call ended (more with more search engines). It is also no question about access waiting for your answer. For `mcp <site>` it is no request open and no
   sign-in being asked. A busy server is asked again every two seconds, so the swap comes when the
   call ends. When the new server has been ready for 30 seconds and the swap has not come, ssoxy says
   once on stderr what the running server is busy with.
@@ -216,7 +216,7 @@ What counts as a change:
 | Changed | Counts |
 |---------|--------|
 | The config file | A value a server reads when it starts. A comment, the layout and `web.settings` do not count: `web.settings` is read at every call anyway |
-| Files in `catalog/` next to the config file | For `web mcp`, which reads your own [sites](/web/sites/) at its start |
+| Files in `catalog/` next to the config file | For `mcp` with no site, which reads your own [sites](/web/sites/) at its start |
 | ssoxy | The file a restart would run: the version mise's `global` link points to, else the file itself (an install over it, or Homebrew's link), else the same name on the `PATH` |
 
 A config file that no longer parses does not take the server down. The running server keeps what it

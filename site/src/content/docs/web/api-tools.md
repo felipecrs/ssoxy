@@ -21,7 +21,7 @@ there is one. Use the official route where you can.
 
 ```mermaid
 flowchart LR
-  A[Agent] -->|"google-home_list_devices"| M[ssoxy web mcp]
+  A[Agent] -->|"google-home_list_devices"| M[ssoxy mcp]
   M -->|"request, with the setting"| R[ssoxy request]
   R -->|"your session"| S[The service's web API]
   S -->|"the whole answer"| R
@@ -38,7 +38,7 @@ flowchart LR
    `invalid_input`, says which one is missing and where it is found, and the agent asks you. ssoxy reads the
    file at each call: nothing restarts. ssoxy never ships such a value (a key of a web app is the
    service's, and it can rotate).
-3. Restart `ssoxy web mcp` (your MCP host does) once after allowing the host: the list of tools is read
+3. Restart `ssoxy mcp` (your MCP host does) once after allowing the host: the list of tools is read
    when it starts. An entry's tools are served only when you turned them on: its hosts are in `allow`,
    **and** either every setting its tools need is set in `web.settings`, or you listed the host by its
    own name (`ssoxy allow add <host>`, which step 1 does). A wildcard alone (`*`, or `*.google.com`,
@@ -102,7 +102,7 @@ It is one `.jsonc` file in the `catalog` folder, installed with `ssoxy web catal
 
 | Key | What it does |
 |-----|--------------|
-| `params` | What the agent gives, by name, each used in the `url`, a header or a `fill` (not `item`, `url` or `site`, which `ssoxy web mcp` reads or logs for every tool): `string`, `integer`, `boolean` or `list` of strings. A value is checked as an action's [param](/web/actions/) is: no control character, line separator or invisible character, within its length. |
+| `params` | What the agent gives, by name, each used in the `url`, a header or a `fill` (not `item`, `url` or `site`, which `ssoxy mcp` reads or logs for every tool): `string`, `integer`, `boolean` or `list` of strings. A value is checked as an action's [param](/web/actions/) is: no control character, line separator or invisible character, within its length. |
 | `request.url` | `https` (`http` only to the machine itself). `{name}` takes a param or a setting, percent-encoded, and can't be in the scheme or the host: a value can't send your session elsewhere. |
 | `request.headers` | Not `Authorization`, `Cookie`, `Host` or `Content-Length`: your session is the credential. |
 | `request.json`, `fill` | The body as a template. `{"at": "/0", "param": "x"}` puts the param at a JSON Pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)). The place has to be in the template when this fill is made, after the fills before it (put a `null` there; what is there is replaced). With `each`, a list param adds one element per item to the array at `at`, each a copy of `each` with `"{item}"` replaced. That is how a positional body (`application/json+protobuf`, the array index being the field's number minus one) takes a list. |

@@ -130,6 +130,6 @@ into a way to read a token or a hidden field one character at a time. To read wh
   e-mail, a token. The shape says what a catalog entry needs. Why:
   [ADR 0052](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0052-probe-a-page-by-structure.md).
 
-An agent connected to `ssoxy web mcp` has the same as the tool `probe` (`url`, `selects`, `request`),
+An agent connected to `ssoxy mcp` has the same as the tool `probe` (`url`, `selects`, `request`),
 and the answer is the same JSON as `--json`. It is allowed only for the sites you allowed: the
 call waits for you to click Allow in the extension, as any page does.

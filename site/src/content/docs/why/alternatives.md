@@ -133,11 +133,12 @@ Argo CD's snapshot showed the same 10 of 57 at both waits.
 
 ### What the agent carries before its first call
 
-Tool definitions go into the context too, once per session.
+Tool definitions go into the context too, once per session. `ssoxy mcp` was measured when it
+was `ssoxy web mcp` and served only the web tools.
 
 | Server | Tools | Tokens |
 |--------|------:|-------:|
-| `ssoxy web mcp` | 6 | 8,099 |
+| `ssoxy mcp` | 6 | 8,099 |
 | Playwright MCP | 25 | 5,300 |
 | Chrome DevTools MCP | 33 | 8,303 |
 | mcp-grafana, default | 80 | 29,519 |
@@ -146,7 +147,7 @@ Tool definitions go into the context too, once per session.
 
 mcp-grafana's default tool list costs as much as 7 Playwright snapshots of that dashboard. Trim it
 with the server's own options, as the last row does, and it costs less than Playwright MCP's.
-`ssoxy web mcp` costs 2,800 tokens more than Playwright MCP, which one page read repays.
+`ssoxy mcp` costs 2,800 tokens more than Playwright MCP, which one page read repays.
 
 ### When the session has ended
 

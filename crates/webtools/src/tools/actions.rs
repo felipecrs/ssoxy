@@ -600,7 +600,8 @@ impl<B: Acts> Web<B> {
             if !confirmed && !lock(&self.session).allows(host) {
                 note(format!(
                     "ssoxy did not copy your session for {host}: it is not in `allow`. If you \
-                     trust it, `ssoxy allow add {host}` lets ssoxy's own browser use it."
+                     trust it, `{}` lets ssoxy's own browser use it.",
+                    ssoxy_core::allow::add_command(host)
                 ));
                 continue;
             }

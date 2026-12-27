@@ -18,7 +18,7 @@ fn a_worker_writes_its_waits_as_the_relay_that_started_it() {
     }
     assert!(ssoxy_core::reload::is_worker());
     let at = ssoxy_core::reload::relay_at().expect("the relay's at");
-    log::began(at, "web mcp", None);
+    log::began(at, "mcp", None);
     let wait = log::wait(WaitFor::Allow, "wiki.example.com");
     drop(wait);
     let text = std::fs::read_to_string(log::path(&Paths::get().unwrap())).unwrap();
@@ -34,7 +34,7 @@ fn a_worker_writes_its_waits_as_the_relay_that_started_it() {
     for l in &lines {
         assert_eq!(l["pid"], 4242421, "{text}");
         assert_eq!(l["at"], "2026-12-10T08:30:00Z", "{text}");
-        assert_eq!(l["command"], "web mcp", "{text}");
+        assert_eq!(l["command"], "mcp", "{text}");
     }
     // The wait began when it did, which is the worker's own time.
     assert_ne!(lines[0]["since"], lines[0]["at"], "{text}");

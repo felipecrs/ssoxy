@@ -62,23 +62,23 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | Event | Written by | Fields besides `event` and `at` |
 |-------|------------|---------------------------------|
 | `run` | `ssoxy run` and the [shims](/guides/cli-shims/) | `command`, `host`, `outcome`, `error`, `exit`, `duration_ms` |
-| `mcp` | `ssoxy mcp` | the same |
+| `mcp` | `ssoxy mcp`, with a site or without | the same; no `host` without a site |
 | `request` | [`ssoxy request`](/guides/request/) | the same |
 | `cookies` | `ssoxy cookies` | the same |
 | `web` | every `ssoxy web …` command that does something (not `web catalog list`) | the same; `host` for `web fetch` and `web website`, else none |
-| `allow` | `ssoxy allow add` and `remove`, and "Allow always" in a dialog | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
+| `allow` | `ssoxy allow add` and `remove`, "Allow always" in a dialog, and your yes to `request_access` | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui set <key>` for a key at the top of the config file (`tui set web.method`) and `tui site set <key>` for a site's (`tui site set browser`): the key, never the value | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
-| `reload` | a running `ssoxy web mcp` or `ssoxy mcp <site>` that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
-| `tool` | each call of an MCP tool of `ssoxy web mcp` | `tool`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
-| `unread` | `ssoxy web` and `ssoxy web mcp`, when a page of a site you haven't allowed couldn't be read with [no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) either, so the call ended as `site_not_allowed` | `command`, `host`, `why` (such as `a captcha or bot check`; left out when it was never tried) |
+| `reload` | a running `ssoxy mcp`, with or without a site, that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
+| `tool` | each call of an MCP tool of `ssoxy mcp` with no site | `tool`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
+| `unread` | `ssoxy web` and `ssoxy mcp`, when a page of a site you haven't allowed couldn't be read with [no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) either, so the call ended as `site_not_allowed` | `command`, `host`, `why` (such as `a captcha or bot check`; left out when it was never tried) |
 | `action` | [an action](/web/actions/) | see below |
 
 `ssoxy log`, `schema`, `tui`, `allow list`, `shim list`, `mcp config` and `web catalog list` only
 read ssoxy's own state and write nothing (what the dashboard changes it writes as `tui` lines), and
 neither does `hook`, which only answers the agent's host.
 
-A command that keeps running (`run`, `mcp` and `web mcp`; `mcp --port` is `mcp` too) also writes a
+A command that keeps running (`run` and `mcp`, with `--port` too) also writes a
 line with `outcome: "running"` and its `pid`, with the same `command`, `host` and `at` as the line
 it writes when it ends. It writes it only after it has lived for a second, so a short `run` writes
 one line, as before. A long-lived command writes it again if the log was rotated since, so the file
@@ -87,7 +87,7 @@ it is in always has it. `ssoxy log --json` lists these lines like any other, wit
 [The dashboard](/guides/dashboard/) tells them apart by the process: the process id must be alive as
 you, and must have started when the line says.
 
-A `web mcp` or an `mcp` that [swaps itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)
+An `mcp` that [swaps itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)
 for a new one is two processes: the one your host started, and the server it runs, which changes
 with each swap. The one that is started by your host writes the `running` line and the line of the
 end. The server writes only its `waiting` lines, and the `running` line that ends each one, with
@@ -96,10 +96,10 @@ dashboard, and the line of that process's end closes them all.
 
 A command, long-lived or not, that waits for you writes a line with `outcome: "waiting"`, a `waiting`
 field that says for what, its `pid` and the `command` and `at` of the line it writes when it ends.
-`since` is when the wait began: `at` is when the command did, which for a `web mcp` that serves for
+`since` is when the wait began: `at` is when the command did, which for an `mcp` that serves for
 a day can be hours before. Its `host` is the site it waits on. `waiting: "allow"` is a wait for you to allow the site in the
 extension (the card that says so), and `waiting: "sign_in"` a wait for you to sign in. The wait
-ends with the next line of the same process: a `running` line when the command goes on (a `web mcp`
+ends with the next line of the same process: a `running` line when the command goes on (an `mcp`
 call that was allowed), or the line of its end. [The dashboard's](/guides/dashboard/) "Waiting now"
 reads them, whether the overlay card showed or not. Only a host is written: never a page, a query
 or a cookie.

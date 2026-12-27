@@ -33,6 +33,7 @@ use std::time::Duration;
 
 mod actions;
 pub mod api;
+pub mod control;
 mod prompts;
 #[cfg(test)]
 mod skills_tests;
@@ -49,6 +50,8 @@ pub struct Server<B: Acts + 'static> {
     /// `tasks/get` until its time is up, and no other server has it. For [`Server::idle`].
     unread: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
+    /// What the control tools work with, when they are served ([`Server::with_control`]).
+    control: Option<Arc<control::Control>>,
 }
 
 impl<B: Acts + 'static> Clone for Server<B> {
@@ -60,6 +63,7 @@ impl<B: Acts + 'static> Clone for Server<B> {
             calls: self.calls.clone(),
             unread: self.unread.clone(),
             tool_router: self.tool_router.clone(),
+            control: self.control.clone(),
         }
     }
 }
@@ -371,35 +375,49 @@ impl Ask for Host {
         })
     }
 
-    /// A form with one choice. Anything but an accepted "once" or "always" is a no.
-    fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
-        Box::pin(async move {
-            let choice = EnumSchema::builder(vec!["once".into(), "always".into(), "no".into()])
-                .enum_titles(vec![
-                    "Allow once".into(),
-                    "Always allow".into(),
-                    "No".into(),
-                ])
-                .map(|b| b.build());
-            let Ok(schema) = choice.and_then(|choice| {
-                ElicitationSchema::builder()
-                    .required_enum_schema("answer", choice)
-                    .build()
-                    .map_err(str::to_owned)
-            }) else {
-                return Allow::No;
-            };
-            match self.elicit(text, schema).await {
-                Some(r) if r.action == ElicitationAction::Accept => {
-                    match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
-                        Some("once") => Allow::Once,
-                        Some("always") => Allow::Always,
-                        _ => Allow::No,
-                    }
-                }
+    fn allow<'a>(
+        &'a self,
+        text: &'a str,
+        once: bool,
+    ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
+        Box::pin(async move { allowed(&self.elicit(text, allow_form(once)?).await?) })
+    }
+}
+
+/// The form that asks for access: one required choice. Required, so a host that accepts by itself
+/// a form with nothing to fill in (Codex does, ADR 0093) allows nothing. `once` offers "Allow
+/// once".
+fn allow_form(once: bool) -> Option<ElicitationSchema> {
+    // "No" first: a host or a person that takes the first choice allows nothing.
+    let mut choices = vec![("no", "No"), ("always", "Always allow")];
+    if once {
+        choices.insert(1, ("once", "Allow once"));
+    }
+    let (values, titles): (Vec<String>, Vec<String>) = (choices.into_iter())
+        .map(|(value, title)| (value.to_owned(), title.to_owned()))
+        .unzip();
+    let choice = (EnumSchema::builder(values).enum_titles(titles))
+        .map(|b| b.build())
+        .ok()?;
+    ElicitationSchema::builder()
+        .required_enum_schema("answer", choice)
+        .build()
+        .ok()
+}
+
+/// What the user chose in [`allow_form`]. An accept or a decline is an answer, and anything but
+/// an accepted "once" or "always" is a no; `None` for a question closed with neither.
+fn allowed(r: &ElicitResult) -> Option<Allow> {
+    match r.action {
+        ElicitationAction::Accept => Some(
+            match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
+                Some("once") => Allow::Once,
+                Some("always") => Allow::Always,
                 _ => Allow::No,
-            }
-        })
+            },
+        ),
+        ElicitationAction::Decline => Some(Allow::No),
+        _ => None,
     }
 }
 
@@ -664,13 +682,7 @@ impl<B: Acts + 'static> Server<B> {
                 route.attr.description = Some(text.into());
             }
         }
-        // Every agent reads these schemas on every turn: keep what tells it something.
-        for route in tool_router.map.values_mut() {
-            let attr = &mut route.attr;
-            attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
-            let output = attr.output_schema.take().map(|s| or_failure(&s));
-            attr.output_schema = output.map(|s| Arc::new(lean(&s)));
-        }
+        slim(&mut tool_router);
         Server {
             acting: Arc::new(acting),
             web: Arc::new(web),
@@ -678,7 +690,17 @@ impl<B: Acts + 'static> Server<B> {
             calls: Default::default(),
             unread: Default::default(),
             tool_router,
+            control: None,
         }
+    }
+
+    /// Serves `status`, `request_access` and `read_log` (ADR 0093).
+    pub fn with_control(mut self, control: control::Control) -> Self {
+        let mut router = Self::control_router();
+        slim(&mut router);
+        self.tool_router.merge(router);
+        self.control = Some(Arc::new(control));
+        self
     }
 
     /// What a replacement would lose, if anything this server holds: a call that is running, a
@@ -694,6 +716,8 @@ impl<B: Acts + 'static> Server<B> {
             Some("a task the host has not read")
         } else if !self.acting.plans.is_empty() {
             Some("an action waiting for your answer")
+        } else if self.control.as_ref().is_some_and(|c| c.waiting()) {
+            Some("a question about access waiting for your answer")
         } else {
             None
         }
@@ -1023,8 +1047,11 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     branch on its `code` (`needs_user`, `site_not_allowed` and `extension_not_connected` need \
     the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
-    alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load \
-    the skill `skill://ssoxy-connect/SKILL.md`.";
+    alone for `retry_after_s` seconds. `status` says what ssoxy may do here, why a call would fail and what was refused, `read_log` \
+    what it did. A public page loads without the user's session where they haven't allowed its \
+    site, so ask with `request_access` only when a call ends `site_not_allowed`, or you need what \
+    they see signed in or an API tool, with all such sites at once: the user decides. To set ssoxy up in front of \
+    another MCP server or CLI, load the skill `skill://ssoxy-connect/SKILL.md`.";
 
 /// A call that is running, for as long as it lives.
 struct Running(Arc<std::sync::atomic::AtomicUsize>);
@@ -1060,7 +1087,18 @@ impl<B: Acts + 'static> Server<B> {
             let value = request.arguments.as_ref()?.get(key)?;
             value.as_str().map(str::to_owned)
         };
-        let host = arg("url").and_then(|u| {
+        // `request_access` takes `urls`: one of them names its host, several name none.
+        let only = || match request
+            .arguments
+            .as_ref()?
+            .get("urls")?
+            .as_array()?
+            .as_slice()
+        {
+            [url] => url.as_str().map(str::to_owned),
+            _ => None,
+        };
+        let host = arg("url").or_else(only).and_then(|u| {
             let u = url::Url::parse(&u).ok()?;
             u.host_str().map(str::to_owned)
         });
@@ -1089,6 +1127,15 @@ impl<B: Acts + 'static> Server<B> {
             Err(_) => Some("other".into()),
             Ok(_) => return got,
         };
+        // A refusal of several hosts names no `url`: log the first one it refused.
+        // shortcut: one host per line; the others need a field of their own.
+        let host = host.or_else(|| match &got {
+            Ok(rmcp::model::CallToolResponse::Complete(r)) if tool == "request_access" => {
+                let host = r.structured_content.as_ref()?.pointer("/error/host")?;
+                host.as_str().map(str::to_owned)
+            }
+            _ => None,
+        });
         let exit = u8::from(error.is_some());
         let outcome = ssoxy_core::log::Outcome::of(exit, error.as_deref());
         // The words the answer's `via.tiers` has: what loaded its pages.
@@ -1278,6 +1325,19 @@ fn glyph(paths: &str) -> Vec<Icon> {
 
 /// `schema`, a tool's answer, that also takes a failed call's: `{"error": Failure}` instead of
 /// the answer's own required fields.
+/// Every agent reads these schemas on every turn: keeps what tells it something.
+fn slim<B>(router: &mut rmcp::handler::server::router::tool::ToolRouter<Server<B>>)
+where
+    B: Acts + 'static,
+{
+    for route in router.map.values_mut() {
+        let attr = &mut route.attr;
+        attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
+        let output = attr.output_schema.take().map(|s| or_failure(&s));
+        attr.output_schema = output.map(|s| Arc::new(lean(&s)));
+    }
+}
+
 fn or_failure(schema: &JsonObject) -> JsonObject {
     let mut failure = (*schema_for_output::<Failure>()).clone();
     let mut out = schema.clone();
@@ -1420,6 +1480,17 @@ mod tests {
     async fn fetch_unallowed(host: Asking) -> CallToolResult {
         let web = crate::tools::tests::web_until_allowed(host.allowed.clone());
         let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let args = serde_json::json!({ "url": "https://gated.example/" });
+        legacy_call(server, host, "fetch", args).await
+    }
+
+    /// One call of `tool` on `server` by a 2025-11-25 host, which is asked by the server.
+    async fn legacy_call<B: Acts + 'static>(
+        server: Server<B>,
+        host: Asking,
+        tool: &'static str,
+        args: serde_json::Value,
+    ) -> CallToolResult {
         let info = rmcp::ClientHandler::get_info(&host);
         let mut seen = rmcp::model::InitializeResult::new(
             rmcp::model::ServerCapabilities::builder()
@@ -1438,12 +1509,30 @@ mod tests {
             b,
             Some(seen.into()),
         );
-        let args = serde_json::json!({ "url": "https://gated.example/" });
-        let call = rmcp::model::CallToolRequestParams::new("fetch")
+        let call = rmcp::model::CallToolRequestParams::new(tool)
             .with_arguments(serde_json::from_value(args).unwrap());
         let got = client.call_tool(call).await.unwrap();
         s.abort();
         got
+    }
+
+    /// The question for access is taken back like any other: unanswered is no "no" (ADR 0091).
+    #[tokio::test(start_paused = true)]
+    async fn request_access_left_unanswered_answers_before_the_host_gives_up() {
+        let host = asking(true, None);
+        let web = crate::tools::tests::web(Vec::new());
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")))
+            .with_control(control::tests::unused());
+        let started = tokio::time::Instant::now();
+        let args = serde_json::json!({ "urls": ["https://new.test/"] });
+        let got = legacy_call(server, host.clone(), "request_access", args).await;
+        let waited = started.elapsed();
+        assert!(waited < std::time::Duration::from_secs(60), "{waited:?}");
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("hasn't answered"), "{message}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
     }
 
     fn asking(can: bool, action: Option<ElicitationAction>) -> Asking {
@@ -1754,7 +1843,8 @@ mod tests {
         let server = Server::new(
             crate::tools::tests::web(Vec::new()),
             Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
-        );
+        )
+        .with_control(super::control::tests::unused());
         let tools = server.tool_router.list_all();
         let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
         assert_eq!(
@@ -1763,6 +1853,8 @@ mod tests {
                 "fetch",
                 "list_actions",
                 "probe",
+                "read_log",
+                "request_access",
                 "run_action",
                 "screenshot",
                 "search",
@@ -1771,7 +1863,8 @@ mod tests {
                 "search_products",
                 "search_promos",
                 "search_stays",
-                "search_website"
+                "search_website",
+                "status"
             ]
         );
         assert!(

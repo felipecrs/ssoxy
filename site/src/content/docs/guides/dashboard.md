@@ -116,7 +116,7 @@ a sample config file and log.
  w window 5m/1h/24h  Enter see it in the Log  / filter  Tab next  ? help  q quit
 ```
 
-- **In use now** lists the commands that keep running (`run`, `mcp`, `web mcp`), with their host and
+- **In use now** lists the commands that keep running (`run`, `mcp`), with their host and
   process id. They write a `running` line to the log once they have run for a second; a command that
   was killed wrote no ending, and one whose process is gone (or was started at another time than the
   line says, as when the system reuses its process id) is not listed.
@@ -124,7 +124,7 @@ a sample config file and log.
   the extension, or to sign in. Each wait is a `waiting` line in the [log](/reference/log/) with the
   site's host and a `waiting` field of `allow` or `sign_in` (any other word is ignored), and the
   strip names the site, what it waits for and for how long the wait has lasted, not the command
-  (a `web mcp` that serves for hours can have waited a minute). It goes away when the same process
+  (an `mcp` that serves for hours can have waited a minute). It goes away when the same process
   writes another line (the wait is over and the command goes on), when the command ends or when its
   process is gone. It is there with or without the overlay card. The log must be on: with
   `log.enabled` false nothing says what waits.

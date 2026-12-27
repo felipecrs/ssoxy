@@ -375,7 +375,7 @@ fn allowed(url: &Url, connected: &[HostBrowser]) -> Allowed {
     let mut refused = Vec::new();
     for &browser in connected {
         crate::use_browser(Some(browser));
-        match crate::may_read(url) {
+        match crate::may_read(url, true) {
             Ok(Some(cookies)) => return Allowed::Yes(browser, cookies),
             Ok(None) => refused.push(browser),
             Err(e) => return Allowed::Unknown(format!("{e:#}")),
@@ -575,8 +575,8 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
                 Allowed::NotInAllow(host) => {
                     let _ = writeln!(out, "  {name}: not in `allow`");
                     missing.push(format!(
-                        "{name}: ssoxy uses your session only for a host in `allow`: run \
-                         `ssoxy allow add {host}`"
+                        "{name}: ssoxy uses your session only for a host in `allow`: run `{}`",
+                        ssoxy_core::allow::add_command(host)
                     ));
                 }
                 Allowed::Yes(b, n) => {

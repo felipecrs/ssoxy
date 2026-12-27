@@ -221,7 +221,7 @@ impl Failure {
     }
 }
 
-/// What a failure says first when the extension refused a site: `ssoxy web mcp` reads it back from
+/// What a failure says first when the extension refused a site: `ssoxy mcp` reads it back from
 /// a `ssoxy request` it ran, to tell this stop from the allow list's.
 pub(crate) const EXTENSION_REFUSED: &str =
     "the user hasn't allowed the site in the ssoxy extension";
@@ -242,7 +242,8 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
                 .host(host)
                 .agent("Ask the user (see `user`); don't change ssoxy's config yourself. Or use another source.")
                 .user(format!(
-                    "should ssoxy use your browser session for {host}? If so, run `ssoxy allow add {host}`"
+                    "should ssoxy use your browser session for {host}? If so, run `{}`",
+                    ssoxy_core::allow::add_command(host)
                 )),
         );
     }

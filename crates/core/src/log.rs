@@ -359,7 +359,7 @@ pub enum WaitFor {
 
 /// The line a process writes about itself while it runs, so that what is in use right now can be
 /// told from what ended: the same words and `at` as the line it writes when it ends, and the
-/// process's id. A command that keeps running (`run`, `mcp`, `web mcp`) writes it once it has begun
+/// process's id. A command that keeps running (`run`, `mcp`) writes it once it has begun
 /// (`outcome: "running"`). A command that waits for you (`outcome: "waiting"`, `waiting` says for
 /// what) writes it with the host that waits, and a `running` one again when the wait is over. A
 /// process that is gone and wrote no end line was killed.
@@ -377,7 +377,7 @@ pub struct Running<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting: Option<WaitFor>,
     /// When the wait began, on a `waiting` line: `at` is when the command did, which may be hours
-    /// before (a `web mcp` that serves for a day).
+    /// before (a `mcp` that serves for a day).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<Timestamp>,
 }
@@ -497,7 +497,7 @@ pub struct Wait(Option<(u64, &'static Sink)>);
 
 /// Says that this process waits for you to `for_` on `host`, in the log, for the dashboard's strip
 /// of what waits for you (ADR 0059): a `waiting` line now, and, when the returned value is dropped,
-/// the process's own `running` line, or the line of the wait that is still open (a `web mcp` call
+/// the process's own `running` line, or the line of the wait that is still open (a `mcp` call
 /// for each page). Only a host is written: never a page, a query or a cookie.
 pub fn wait(for_: WaitFor, host: &str) -> Wait {
     let Some(sink) = sink() else {
@@ -568,7 +568,7 @@ pub fn unread(host: &str, why: Option<&str>) {
     let _ = append(&sink.path, "unread", &line);
 }
 
-/// The `tool` event: one call of an MCP tool of `ssoxy web mcp`, written when it ends.
+/// The `tool` event: one call of an MCP tool of `ssoxy mcp`, written when it ends.
 #[derive(Debug, Serialize)]
 pub struct Tool<'a> {
     pub at: Timestamp,
@@ -606,7 +606,7 @@ mod tests {
     fn a_wait_is_a_line_until_the_next_line_of_the_process() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
-        record_waits_to(file.clone(), "web mcp");
+        record_waits_to(file.clone(), "mcp");
         let lines = || -> Vec<serde_json::Value> {
             std::fs::read_to_string(&file)
                 .unwrap_or_default()
@@ -622,8 +622,8 @@ mod tests {
         let l = lines();
         assert_eq!(l.len(), 3, "{l:?}");
         let last = l.last().unwrap();
-        assert_eq!(last["event"], "web");
-        assert_eq!(last["command"], "web mcp");
+        assert_eq!(last["event"], "mcp");
+        assert_eq!(last["command"], "mcp");
         assert_eq!(last["host"], "wiki.example.com");
         assert_eq!(last["outcome"], "waiting");
         assert_eq!(last["waiting"], "allow");
@@ -649,7 +649,7 @@ mod tests {
         unread("shop.example.com", Some("a captcha or bot check"));
         let last = lines().pop().unwrap();
         assert_eq!(last["event"], "unread");
-        assert_eq!(last["command"], "web mcp");
+        assert_eq!(last["command"], "mcp");
         assert_eq!(last["host"], "shop.example.com");
         assert_eq!(last["why"], "a captcha or bot check");
     }

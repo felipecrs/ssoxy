@@ -417,11 +417,17 @@ pub trait Ask: Send + Sync {
     /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
     /// whether they agreed to answer it.
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
-    /// Asks the user whether `host`'s pages may load with their session (`allow`), as
-    /// `text` explains. Only the user answers this: never an argument the agent passed.
-    fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
-        let _ = text;
-        Box::pin(async { Allow::No })
+    /// Asks the user whether `host`'s pages may load with their session (`allow`), as `text`
+    /// explains; `once` offers "Allow once". Only the user answers this: never an argument the
+    /// agent passed. `None` when no answer came (the question was closed or ran out of time, or
+    /// the MCP host failed), which is no "no".
+    fn allow<'a>(
+        &'a self,
+        text: &'a str,
+        once: bool,
+    ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
+        let _ = (text, once);
+        Box::pin(async { Some(Allow::No) })
     }
 }
 
@@ -457,7 +463,7 @@ tokio::task_local! {
     static ANONYMOUS: std::cell::Cell<bool>;
 }
 
-/// What one tool call of `ssoxy web mcp` knows of its own time (ADR 0091): an MCP host gives a
+/// What one tool call of `ssoxy mcp` knows of its own time (ADR 0091): an MCP host gives a
 /// call up after a minute or two, and the call answers first.
 pub struct Call {
     /// When the call stops waiting for the user and answers. None when the host runs it as a
@@ -492,10 +498,10 @@ pub(crate) fn answer_by() -> Option<tokio::time::Instant> {
 }
 
 /// The running call waits for the user, until this drops.
-struct Pending(Option<Arc<Call>>, Code);
+pub(crate) struct Pending(Option<Arc<Call>>, Code);
 
 impl Pending {
-    fn new(code: Code) -> Self {
+    pub(crate) fn new(code: Code) -> Self {
         let call = CALL.try_with(Arc::clone).ok();
         if let Some(call) = &call {
             lock(&call.waiting).push(code);
@@ -1272,6 +1278,26 @@ impl<B: Browse> Web<B> {
             Via::Own => Code::ExtensionRequired,
             Via::User => Code::ExtensionNotConnected,
         }
+    }
+
+    /// Writes `host` into `allow` and lets this run use it, for `request_access` (ADR 0093).
+    pub(crate) async fn allow_for_good(&self, host: &str) -> Result<()> {
+        let save = (self.save_allow.clone()).context("ssoxy can't write its config file here")?;
+        let owned = host.to_owned();
+        // The config file and its lock: off the async threads.
+        tokio::task::spawn_blocking(move || save(&owned)).await??;
+        self.grant(host);
+        Ok(())
+    }
+
+    /// Whether the user said no to `host` in this run: nothing asks them about it again.
+    pub(crate) fn declined(&self, host: &str) -> bool {
+        lock(&self.not_allowed).contains(host)
+    }
+
+    /// The user said no to `hosts`, for the rest of this run.
+    pub(crate) fn decline(&self, hosts: &[String]) {
+        lock(&self.not_allowed).extend(hosts.iter().cloned());
     }
 
     /// Adds `host` to the hosts that load with the user's session, for the rest of this run.
@@ -2090,8 +2116,9 @@ impl<B: Browse> Web<B> {
         f.user = session_helps.then(|| {
             format!(
                 "should ssoxy load {host} with your browser session? If so, add it to \
-                 `allow` in ssoxy's config file (`ssoxy allow add {host}`), which also lets \
-                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for it."
+                 `allow` in ssoxy's config file (`{}`), which also lets \
+                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for it.",
+                ssoxy_core::allow::add_command(host)
             )
         });
         // The page needs the user's session and the user's list doesn't have the host: that is
@@ -2148,8 +2175,10 @@ impl<B: Browse> Web<B> {
         let _pending = Pending::new(Code::SiteNotAllowed);
         let said = match answer_by() {
             // No answer in the call's time is no "no": the next call asks again.
-            Some(at) => tokio::time::timeout_at(at, ask.allow(&text)).await.ok()?,
-            None => ask.allow(&text).await,
+            Some(at) => tokio::time::timeout_at(at, ask.allow(&text, true))
+                .await
+                .ok()??,
+            None => ask.allow(&text, true).await?,
         };
         Some(match said {
             Allow::No => {
@@ -5448,7 +5477,7 @@ pub(crate) mod tests {
             }
             let w = Arc::new(w);
             let user = Arc::new(Allower {
-                answer,
+                answer: Some(answer),
                 asked: Mutex::default(),
             }) as Arc<dyn Ask>;
             let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
@@ -5515,7 +5544,7 @@ pub(crate) mod tests {
         };
         let w = Arc::new(web_with(Via::Own, fake).with_cookies(Arc::new(Session)));
         let once = Arc::new(Allower {
-            answer: Allow::Once,
+            answer: Some(Allow::Once),
             asked: Mutex::default(),
         }) as Arc<dyn Ask>;
         let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
@@ -5538,7 +5567,7 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::Own, fake);
         let user = Arc::new(Allower {
-            answer: Allow::Always,
+            answer: Some(Allow::Always),
             asked: Mutex::default(),
         });
         let url = Url::parse("https://intranet.example/").unwrap();
@@ -6136,7 +6165,7 @@ pub(crate) mod tests {
 
     /// An MCP host's user who answers whether a host may load with their session.
     struct Allower {
-        answer: Allow,
+        answer: Option<Allow>,
         asked: Mutex<Vec<String>>,
     }
 
@@ -6144,7 +6173,11 @@ pub(crate) mod tests {
         fn ask<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
             Box::pin(async { false })
         }
-        fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+        fn allow<'a>(
+            &'a self,
+            text: &'a str,
+            _: bool,
+        ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
             lock(&self.asked).push(text.to_owned());
             Box::pin(async move { self.answer })
         }
@@ -6196,7 +6229,7 @@ pub(crate) mod tests {
         };
         // Once: this call loads with the session; the next asks again.
         let w = web(&save);
-        let once = user(Allow::Once);
+        let once = user(Some(Allow::Once));
         assert!(
             fetch(&w, &once)
                 .await
@@ -6225,13 +6258,13 @@ pub(crate) mod tests {
         fetch(&w, &once).await.unwrap();
         assert_eq!(lock(&once.asked).len(), 2);
         // Always: written into the config, and no question again in this run.
-        let always = user(Allow::Always);
+        let always = user(Some(Allow::Always));
         let w = web(&save);
         fetch(&w, &always).await.unwrap();
         assert_eq!(*lock(&saved), ["intranet.example"]);
         assert!(w.session.lock().unwrap().allows("intranet.example"));
         // No: the hint says so, nothing is saved, and the user isn't asked again.
-        let no = user(Allow::No);
+        let no = user(Some(Allow::No));
         let w = web(&save);
         let e = format!("{:#}", fetch(&w, &no).await.err().unwrap());
         assert!(
@@ -6246,6 +6279,12 @@ pub(crate) mod tests {
         // They were asked, and said so: no notification that a sign-in needs them, before their
         // yes loads the page again or after their no.
         assert!(TOLD.with(|t| t.borrow().is_empty()));
+        // A question closed with no answer is no "no": the next load asks again.
+        let closed = user(None);
+        let w = web(&save);
+        fetch(&w, &closed).await.err().unwrap();
+        fetch(&w, &closed).await.err().unwrap();
+        assert_eq!(lock(&closed.asked).len(), 2);
     }
 
     #[tokio::test]
@@ -7527,12 +7566,16 @@ pub(crate) mod tests {
         fn ask<'a>(&'a self, _text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
             Box::pin(std::future::pending())
         }
-        fn allow<'a>(&'a self, _text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+        fn allow<'a>(
+            &'a self,
+            _text: &'a str,
+            _: bool,
+        ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
             Box::pin(std::future::pending())
         }
     }
 
-    /// A call of `ssoxy web mcp` that is no task (ADR 0091).
+    /// A call of `ssoxy mcp` that is no task (ADR 0091).
     fn a_call() -> Arc<Call> {
         Call::answering_within(Some(ssoxy_core::allow::CALL_WITHIN))
     }

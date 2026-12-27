@@ -286,7 +286,10 @@ fn user_must(words: &str, host: &str) -> Failure {
             Code::SiteNotAllowed,
             format!("{host} is not in the user's allow list"),
         )
-        .user(format!("allow it with `ssoxy allow add {host}`"))
+        .user(format!(
+            "allow it with `{}`",
+            ssoxy_core::allow::add_command(host)
+        ))
     } else if parts().any(|p| p.starts_with(crate::failure::EXTENSION_REFUSED)) {
         Failure::new(
             Code::SiteNotAllowed,

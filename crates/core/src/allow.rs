@@ -181,6 +181,11 @@ impl Allow {
         Self::of(&Config::load(&paths.config)?)
     }
 
+    /// The host patterns, in lowercase.
+    pub fn patterns(&self) -> &[String] {
+        &self.patterns
+    }
+
     /// How many host patterns the user allowed.
     pub fn count(&self) -> usize {
         self.patterns.len()
@@ -217,6 +222,21 @@ impl Allow {
     }
 }
 
+/// Whether `host` can go as it is into a command the user may paste: a URL's host may hold `;`,
+/// `$` or `&`, which a shell runs.
+pub fn pasteable(host: &str) -> bool {
+    match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(address) => address.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => (host.bytes()).all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+    }
+}
+
+/// The command that allows `host`, as ssoxy suggests it. A host a shell would read is left out.
+pub fn add_command(host: &str) -> String {
+    let host = if pasteable(host) { host } else { "<host>" };
+    format!("ssoxy allow add {host}")
+}
+
 /// A site that isn't in `allow`: ssoxy's own list is what is missing, so its fix is `ssoxy allow
 /// add`. The extension's per-site permission, which the browser asks for in the extension's
 /// popup, is a different refusal: its message names the extension.
@@ -236,8 +256,9 @@ impl std::fmt::Display for NotAllowed {
         write!(
             f,
             "site_not_allowed: {host} {NOT_IN_ALLOW} {}, so ssoxy won't use your session \
-             there. If you trust it, allow it once with `ssoxy allow add {host}`",
-            file.display()
+             there. If you trust it, allow it once with `{}`",
+            file.display(),
+            add_command(host)
         )
     }
 }
@@ -254,7 +275,7 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 /// where the user left off (ADR 0091).
 pub const CALL_WITHIN: Duration = Duration::from_secs(45);
 
-/// Set by `ssoxy web mcp` on the `ssoxy request` it starts: the whole seconds its own tool call
+/// Set by `ssoxy mcp` on the `ssoxy request` it starts: the whole seconds its own tool call
 /// has left to wait, in place of [`ANSWER_WITHIN`].
 pub const WAIT_ENV: &str = "SSOXY_WAIT_S";
 
@@ -754,7 +775,7 @@ mod tests {
         assert_eq!((looks, took), (151, ANSWER_WITHIN));
     }
 
-    /// `ssoxy web mcp` gives the `ssoxy request` it starts only the time its own call has left.
+    /// `ssoxy mcp` gives the `ssoxy request` it starts only the time its own call has left.
     #[tokio::test(start_paused = true)]
     async fn a_read_with_less_time_ends_in_it_and_says_how_long() {
         let dynamic: Arc<dyn CookieSource> = Arc::new(Refusing {
@@ -767,6 +788,27 @@ mod tests {
         let e = read.err().expect("it ends refused");
         assert!(format!("{e:#}").contains("within 45 seconds"), "{e:#}");
         assert_eq!(start.elapsed(), CALL_WITHIN);
+    }
+
+    /// A URL's host may hold what a shell runs: it never goes into a command the user may paste.
+    #[test]
+    fn the_suggested_command_holds_no_host_a_shell_would_read() {
+        for host in ["app.example", "a_b-1.test", "[::1]"] {
+            assert_eq!(add_command(host), format!("ssoxy allow add {host}"));
+        }
+        for url in [
+            "https://x.test;calc/",
+            "https://$(calc).test/",
+            "https://a&calc.test/",
+            "https://a`calc`.test/",
+            "https://a'b.test/",
+        ] {
+            let host = Url::parse(url).unwrap().host_str().unwrap().to_owned();
+            assert_eq!(add_command(&host), "ssoxy allow add <host>", "{host}");
+            let file = "config.jsonc".into();
+            let said = NotAllowed { host, file }.to_string();
+            assert!(said.contains("`ssoxy allow add <host>`"), "{said}");
+        }
     }
 
     #[test]

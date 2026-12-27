@@ -86,7 +86,7 @@ The `env` block is Hermes' alone. Hermes starts a server with `PATH`, `HOME` and
 variables, nothing else, so the block hands ssoxy what it reads from the environment: its folder and
 config file, and the display variables that let it open a login page on Linux. Hermes fills `${NAME}`
 from its own environment and leaves out a variable that isn't set. There is no `timeout`: the
-servers this command prints answer at once. The one that waits for you, `ssoxy web mcp`, has its
+servers this command prints answer at once. The one that waits for you, `ssoxy mcp`, has its
 entry, with a `timeout`, in [Use ssoxy with Hermes Agent](/guides/hermes/), which also says what to
 do when `ssoxy` is a shim (`--absolute`).
 

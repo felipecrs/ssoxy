@@ -9,7 +9,7 @@ Some MCP servers run on a web server, behind the same browser login as the rest 
 Google IAP, oauth2-proxy, Cloudflare Access, or the app's own login, as for
 [TeamCity's](/recipes/mcp-servers/teamcity/) and
 [Jenkins'](/recipes/mcp-servers/jenkins/#the-mcp-server-plugin) MCP servers. MCP hosts can connect
-to remote servers, but not with a browser session. `ssoxy mcp` is the way in, in two forms:
+to remote servers, but not with a browser session. `ssoxy mcp <url>` is the way in, in two forms:
 
 | | `ssoxy mcp SITE` | `ssoxy mcp SITE --port N` |
 |-|-------------|---------------|
