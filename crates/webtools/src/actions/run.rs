@@ -88,9 +88,9 @@ pub enum Outcome {
     },
     /// Nothing was clicked: the recipe couldn't go on.
     Failed { why: String },
-    /// Something was clicked, or may have been, and the item didn't end done: the click may have
-    /// taken effect. Read the page before doing it again (ADR 0075). `page` is where it was
-    /// clicked.
+    /// Something was clicked, or may have been, and the item didn't end done or needs_user: the
+    /// click may have taken effect. Read the page before doing it again (ADR 0075). `page` is
+    /// where it was clicked.
     Unknown { why: String, page: String },
 }
 

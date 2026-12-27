@@ -116,8 +116,8 @@ impl<B: Acts + 'static> Server<B> {
                        may wait for them there. Returns each item's outcome: \
                        `done`, `needs_user` (with the page), `failed` (nothing was clicked) or \
                        `unknown` (something was clicked, or may have been, and it didn't end \
-                       done: read the page, such as with `list_actions` or `fetch`, before \
-                       running it again).",
+                       done or needs_user: read the page, such as with `list_actions` or \
+                       `fetch`, before running it again).",
         output_schema = schema_for_output::<Ran>(),
         annotations(
             title = "Run an action",

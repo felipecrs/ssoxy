@@ -762,7 +762,7 @@ async fn runs_through_the_real_extension() {
     );
 
     let out = run(json!([go("/"), { "click": "#out" }, added])).await;
-    let Outcome::Failed { why } = &out else {
+    let Outcome::Unknown { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("tried to open"), "{why}");
@@ -790,14 +790,15 @@ async fn runs_through_the_real_extension() {
     }
     assert!(hits.lock().unwrap().iter().any(|h| h == "/next"));
 
-    // A hand-off click that only opens a dialog: the page stayed, so it isn't done.
+    // A hand-off click that only opens a dialog: the page stayed, so it isn't done. It was
+    // clicked, so it isn't `failed` either.
     let hand = json!([
         go("/dialog"),
         { "click": { "css": "#hand", "text": "store" } },
         { "expect": "away" },
     ]);
     let out = run(hand).await;
-    let Outcome::Failed { why } = &out else {
+    let Outcome::Unknown { why, .. } = &out else {
         panic!("{out:?}");
     };
     assert!(why.contains("didn't take the page on"), "{why}");
