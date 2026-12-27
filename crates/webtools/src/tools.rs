@@ -2657,8 +2657,10 @@ impl<B: Browse> Web<B> {
                             p.loose = !sites::holds_every_word(&p.title, query);
                         }
                         let matching = found.iter().filter(|p| !p.related).count();
-                        // A store's matches before the other products it shows, kept in order.
-                        found.sort_by_key(|p| p.related);
+                        // A store's matches before the other products it shows, and by price, titles
+                        // that hold the query before the rest, so the cut keeps them. Each group
+                        // stays in the store's order.
+                        found.sort_by_key(|p| (p.related, sort == Sort::Price && p.loose));
                         found.truncate(per_store);
                         (found, matching, more, None)
                     }
@@ -4624,16 +4626,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(got.products.len(), 10);
-        // Titles with every word of the query first, then the rest, each cheapest first.
-        assert!(got.products.is_sorted_by_key(|p| p.loose));
-        for loose in [false, true] {
-            let group = got.products.iter().filter(|p| p.loose == loose);
-            let prices: Vec<f64> = group.filter_map(|p| p.price).collect();
-            assert!(
-                !prices.is_empty() && prices.is_sorted(),
-                "{loose} {prices:?}"
-            );
-        }
+        // Each store has five titles with every word of the query, so the cut keeps only those.
+        assert!(got.products.iter().all(|p| !p.loose));
+        let prices: Vec<f64> = got.products.iter().filter_map(|p| p.price).collect();
+        assert!(!prices.is_empty() && prices.is_sorted(), "{prices:?}");
         let ml = &got.stores[2];
         assert_eq!((ml.store.as_str(), ml.products_total), ("mercadolivre", 0));
         let error = ml.error.as_ref().unwrap().to_string();
@@ -4712,6 +4708,17 @@ pub(crate) mod tests {
                 "Samsung Galaxy Z Flip 6",
             ]
         );
+        // The `per_source` cut keeps them too, however far down the store's page they are.
+        let got = w.shop("JBL Flip 6", &ml, Sort::Price, 2).await.unwrap();
+        let titles: Vec<_> = got.products.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Caixa JBL FLIP6 Azul", "Caixa de Som JBL Flip 6 Preta"]
+        );
+        // By relevance, the store's own order stands.
+        let got = w.shop("JBL Flip 6", &ml, Sort::Relevance, 2).await.unwrap();
+        let titles: Vec<_> = got.products.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["JBL Grip", "Arandela JBL 6co3r+"]);
     }
 
     #[tokio::test]

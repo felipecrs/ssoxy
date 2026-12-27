@@ -13,8 +13,12 @@ cheapest were other products (a JBL Grip, a JBL speaker, a JBL ceiling speaker, 
 Galaxy Z Flip 6). Each of the five lacks a word of the query.
 
 So a price sort has three groups, each cheapest first: titles that hold every word of the query,
-then titles that lack one, then what a store marks `related`. It is a sort, not a filter: nothing
-is dropped, and each store's `per_source` cut is made as before, in the store's own order.
+then titles that lack one, then what a store marks `related`. It is a sort, not a filter.
+
+Each store's `per_source` cut takes the same groups in that order, each group in the store's own
+order. Cut in the store's order alone, a live search with `--per-source 5` showed no JBL Flip 6
+from Amazon: its first five were other JBL products, though six of the 40 on its page were Flip 6.
+A sort by relevance keeps the store's order, matches before `related` ones, as before.
 
 A word is held however it is written, by rules that are the same for every store
 (`holds_every_word`, which also decides what on a "nothing found" page is a match all the same):
