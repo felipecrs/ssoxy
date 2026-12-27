@@ -50,6 +50,13 @@ them only to the site you named. It also refuses what only malware needs, such a
 into Chrome to get around App-Bound Encryption on Windows
 ([Supported browsers](/reference/browsers/)).
 
+## For a security or IT review
+
+- [Threat model](/concepts/threat-model/): what a prompt-injected agent can do, what stops it and
+  what doesn't.
+- [Extension permissions](/concepts/extension-permissions/): each one and what it is used for.
+- [Verify a release](/concepts/verify-a-release/): attestations and signatures.
+
 ## The full model
 
 [SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md) covers every threat and

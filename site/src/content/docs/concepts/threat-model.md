@@ -1,0 +1,62 @@
+---
+title: Threat model
+description: What a prompt-injected agent can do with your browser session through ssoxy, what stops it, and what doesn't.
+sidebar:
+  order: 4
+---
+
+An agent that reads web pages, tickets or email reads text other people wrote, and that text can
+carry instructions the agent follows. This is prompt injection. ssoxy doesn't detect it. ssoxy
+limits which sites' sessions the agent reaches and which steps need your yes.
+
+## What a prompt-injected agent can do
+
+It depends on what else the agent has.
+
+| The agent has | It can, as you | It can't |
+|---|---|---|
+| Only the [`ssoxy web mcp`](/web/) tools | Read any page of a site you allowed, at any address on it. A page that changes something when opened, such as a one-click link, changes it. Start an [action](/web/actions/), which needs your yes each run. | Add a site to your allow list or the extension. Confirm an action itself. Get your cookie values from ssoxy. |
+| A tool started by [`ssoxy run` or `ssoxy mcp`](/concepts/how-it-works/) | Send that one site whatever the tool lets the agent send, reads and writes. ssoxy adds the CSRF token a write needs and asks nothing per request. | Use another site's session through that tool. |
+| A shell or file write under your account | All of the above for more sites: run `ssoxy allow add`, edit the config file, or ask the extension's host for the cookies of any site you allowed in it. | ssoxy doesn't protect you here. |
+
+## What stops it
+
+- **The allow list.** `ssoxy run`, `mcp`, `request`, `cookies` and ssoxy's own browser use a site's
+  session only when its host is in [`allow`](/reference/configuration/#allowed-sites). Only you add
+  to it: `ssoxy allow add`, or **Always allow** when `ssoxy web` asks in your MCP host. No tool
+  argument can.
+- **The extension's permission per site.** Only your click grants it. With the default `extension`
+  method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them.
+  [Screenshots](/web/screenshot/), [`web.render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)
+  and [API tools](/web/api-tools/) need the host in `allow` too.
+- **Questions.** Each [action](/web/actions/) run asks in your MCP host or in an ssoxy dialog, and
+  is refused when neither can ask. The `capture` method asks before it takes your screen.
+- **A token per run.** Another program can't use the proxy ssoxy started for your command without it.
+
+No dialog asks before each use of a site you already allowed.
+
+## What doesn't stop it
+
+- **Data leaving.** The agent can send what it read anywhere its tools reach. The web tools are
+  enough: `fetch` and `screenshot` load any public address without your session, query string
+  included. No ssoxy setting closes both.
+- **Your local network.** With `cookies`, `capture`, `web.render` or `screenshot`, ssoxy's own
+  browser may also load addresses of your machine or network, without your session. Only the
+  [quiet fetch](/web/browsers/#the-quiet-fetch) refuses those.
+- **Broad entries.** `*.example.com` covers every host under it, and `*` in `allow` covers every site.
+- **A host that answers for you.** An MCP host that accepts questions on its own answers
+  **Always allow** and action confirmations.
+- **Commands already running.** `ssoxy run` and `ssoxy mcp` keep their session after
+  `ssoxy allow remove`, until you restart them.
+
+## To narrow it
+
+- Allow exact hosts, not wildcards. `ssoxy allow list` shows them.
+- Give an agent that reads untrusted content no shell or file write, or run it under another user.
+- Have your MCP host ask before each tool call.
+- Where a [narrow API token](/why/alternatives/#api-tokens-and-service-accounts) is available, use
+  it: it can do less than your session.
+- Check [`ssoxy log`](/reference/log/) for which sites, tools and actions ran.
+
+[SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md) has the full model,
+including what web pages and other programs on your machine can do to the proxy.
