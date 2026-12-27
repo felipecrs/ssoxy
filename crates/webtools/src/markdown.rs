@@ -65,8 +65,8 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     cap_depth(&doc);
     cap_columns(&doc);
     keep_table_cells(&doc);
-    lift_captions(&doc);
     unhide_the_page(&doc);
+    lift_captions(&doc);
     absolutize(&doc, &base);
     name_links(&doc);
     flatten_links(&doc);
@@ -171,6 +171,11 @@ fn keep_table_cells(doc: &Document) {
 fn lift_captions(doc: &Document) {
     for caption in doc.select("table > caption").nodes() {
         if let Some(table) = caption.parent() {
+            // It goes with a table that [`FURNITURE`] removes later, not above it.
+            if table.is(FURNITURE) {
+                caption.remove_from_parent();
+                continue;
+            }
             table.insert_before(caption);
             caption.rename("div");
             // Readability takes a captioned table for data, and must still.
@@ -180,14 +185,23 @@ fn lift_captions(doc: &Document) {
 }
 
 /// An app's root is marked hidden while a modal is open, and it still is the page. A closed modal
-/// is marked hidden too, so this holds only when no `main` or `h1` shows outside of them.
+/// is marked hidden too, so this holds only when no `main` or `h1` shows outside of them, and for
+/// what holds most of the page's text.
 fn unhide_the_page(doc: &Document) {
     const PAGE: &str = "main, [role=main], h1";
     const COVERS: &str = "[aria-hidden=true], dialog, [role=dialog], [role=alertdialog]";
     let shows = |n: &NodeRef| !n.is(COVERS) && !n.ancestors_it(None).any(|a| a.is(COVERS));
     if !doc.select(PAGE).nodes().iter().any(shows) {
-        doc.select(&format!("[aria-hidden=true]:has({PAGE})"))
-            .remove_attr("aria-hidden");
+        let size = |n: &NodeRef| crate::dom::words(n).len();
+        let body: usize = doc.select("body").nodes().iter().map(size).sum();
+        for n in doc
+            .select(&format!("[aria-hidden=true]:has({PAGE})"))
+            .nodes()
+        {
+            if 2 * size(n) > body {
+                n.remove_attr("aria-hidden");
+            }
+        }
     }
 }
 
@@ -599,11 +613,32 @@ mod tests {
         // An open modal with a title of its own does not stand for the page behind it.
         assert_eq!(
             page(
-                "<body><div aria-hidden=true><h1>Orders</h1></div>\
+                "<body><div aria-hidden=true><h1>Orders</h1><p>Order 7 has shipped.</p></div>\
                  <div role=dialog><h1>Subscribe</h1></div></body>"
             ),
-            "# Orders\n\n# Subscribe"
+            "# Orders\n\nOrder 7 has shipped.\n\n# Subscribe"
         );
+        // A page with no `h1` of its own.
+        assert_eq!(
+            page(
+                "<body><p>Shoes, socks and hats for all.</p>\
+                 <div aria-hidden=true><h1>Subscribe</h1></div></body>"
+            ),
+            "Shoes, socks and hats for all."
+        );
+    }
+
+    #[test]
+    fn a_removed_table_takes_its_caption() {
+        let md = convert(
+            "<body><p>Shop</p><table role=navigation><caption>Menu</caption><tr><th>a</th></tr>\
+             </table><table aria-hidden=true><caption>Ghost</caption></table></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "Shop");
     }
 
     #[test]
