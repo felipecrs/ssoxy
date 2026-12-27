@@ -307,8 +307,6 @@ struct UninstallCmd {
 }
 
 fn main() -> std::process::ExitCode {
-    // Before anything is started: a process left running must not hold the caller's pipes open.
-    ssoxy_overlay::client::keep_stdio_to_ourselves();
     // `args_os`: `args` panics on an argument that is no Unicode, which a release build turns into
     // an abort, before clap could refuse it.
     let first = std::env::args_os().nth(1);

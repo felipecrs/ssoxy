@@ -221,30 +221,10 @@ fn write_line(w: &mut Conn, message: &ToOverlay) -> io::Result<()> {
     w.flush()
 }
 
-/// On Windows, keeps this process's standard handles from the processes it starts; call it before
-/// the first one. A child is given every inheritable handle, also one with null stdio, so a process
-/// left running (a browser Explorer could not start) held the caller's pipes open and the caller saw
-/// no end of file. `Stdio::inherit()` still works: std duplicates the handle for the child.
-pub fn keep_stdio_to_ourselves() {
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-        for handle in [
-            std::io::stdin().as_raw_handle(),
-            std::io::stdout().as_raw_handle(),
-            std::io::stderr().as_raw_handle(),
-        ] {
-            // SAFETY: a standard handle of this process. Where there is none, the call only fails.
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
-        }
-    }
-}
-
 /// Starts `exe overlay`, detached: no console, no process group of ours, no stdio. It is the
-/// running binary's own path, never looked up on `PATH`. On Windows it inherits no handle at all,
-/// as null stdio leaves it every inheritable one: [`keep_stdio_to_ourselves`] can't reach a handle
-/// ssoxy was given without knowing, such as the copy `cmd` keeps of a stdout it redirects.
+/// running binary's own path, never looked up on `PATH`. On Windows it inherits no handle at all:
+/// with null stdio alone it still got every inheritable one, such as ssoxy's own stdout or the copy
+/// `cmd` keeps of a stdout it redirects, and the caller saw no end of file while it ran.
 pub fn spawn(exe: &Path) -> io::Result<()> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(exe);
