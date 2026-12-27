@@ -55,6 +55,10 @@
         ]
       },
       "page": {
+        // Only a search Google ran names its route in the title, "de São Paulo a Lisboa | Google
+        // Voos". For a code it finds no airport by, it shows its home page instead, "Encontre
+        // voos baratos em todo o mundo… – Google Voos" (2026-12-27: GRU to ZZZ and to TNM).
+        "route": { "css": "title", "matches": "^(de .+ a .+) \\| Google Voos$" },
         // "Os preços estão baixos no momento (R$ 367 mais barato que o normal para a pesquisa)."
         "price_level": {
           "css": "[role=heading][aria-level='4']",
