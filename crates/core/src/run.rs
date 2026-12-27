@@ -1316,12 +1316,19 @@ mod tests {
             ..Default::default()
         };
         config.limits.insert("app.test".into(), api);
-        for (target, opens) in [
-            ("https://app.test/api/me", 1),
-            ("https://app.test/admin", 0),
+        // It is the login page that must be within the limit, not the target.
+        for (target, login, opens) in [
+            ("api/me", None, 1),
+            ("admin", None, 0),
+            ("api/me", Some("admin"), 0),
+            ("admin", Some("api/login"), 1),
         ] {
             let state = tempfile::tempdir().unwrap();
-            let argv = ["t", target, "--env", "T={token}", "--", "x", "{url}/"];
+            let target = format!("https://app.test/{target}");
+            let login = login.map(|path| format!("--login-url=https://app.test/{path}"));
+            let mut argv = vec!["t", &target, "--env", "T={token}"];
+            argv.extend(login.as_deref());
+            argv.extend(["--", "x", "{url}/"]);
             let mut cli = Cli::try_parse_from(argv).unwrap();
             cli.run.state_dir = Some(state.path().to_owned());
             // The tests' SSOXY_NO_OPEN sets it, and this source opens nothing.
@@ -1331,7 +1338,7 @@ mod tests {
             super::run_with_cookie_source(cli.run, source.clone())
                 .await
                 .unwrap_err();
-            assert_eq!(*source.0.lock().unwrap(), opens, "{target}");
+            assert_eq!(*source.0.lock().unwrap(), opens, "{target} {login:?}");
         }
     }
 
