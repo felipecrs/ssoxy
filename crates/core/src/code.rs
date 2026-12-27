@@ -90,7 +90,7 @@ pub const EXIT_USER: u8 = 1;
 
 impl Code {
     /// Every code, in the order the docs list them.
-    pub const ALL: [Code; 15] = [
+    pub const ALL: [Code; 16] = [
         Code::NeedsUser,
         Code::RateLimited,
         Code::HttpStatus,
