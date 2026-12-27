@@ -7,6 +7,7 @@
 //!   keep it out of the taskbar;
 //! - showing it did not move the keyboard focus;
 //! - a click on its button, sent as the OS's own synthetic input, comes back as a `click`;
+//! - **Allow** takes such a click only once its card has stood for a second;
 //! - a finished card leaves, and the overlay ends after it has been idle.
 //!
 //! What a platform could not check, it says in the output as `NOT ASSERTED: ...`; the pull request
@@ -26,6 +27,11 @@ const WINDOW_W: f64 = 380.0;
 /// Where the card's "Open sign-in page" button is, from the window's top left at 100%
 /// (`crates/overlay/tests/interaction.rs`).
 const OPEN: (f64, f64) = (130.0, 97.0);
+/// Where "Allow" is, as [`OPEN`], on a card for `grafana.example.com` (the same test file).
+const ALLOW: (f64, f64) = (92.0, 127.0);
+/// How long **Allow** ignores a press after its card appears or moves (`ARM` in
+/// `crates/overlay/src/render.rs`).
+const ARM: Duration = Duration::from_secs(1);
 
 /// Where xtask put the `ssoxy` binary under test.
 fn bin() -> PathBuf {
@@ -44,9 +50,10 @@ struct Seen {
 }
 
 impl Seen {
-    /// How many pixels a point of the card is, from the window's width.
-    fn scale(&self) -> f64 {
-        f64::from(self.width) / WINDOW_W
+    /// Where a point of the card is on the screen; the window's width says the scale.
+    fn point(&self, (x, y): (f64, f64)) -> (i32, i32) {
+        let s = f64::from(self.width) / WINDOW_W;
+        (self.x + (x * s) as i32, self.y + (y * s) as i32)
     }
 }
 
@@ -83,6 +90,87 @@ fn until<T>(within: Duration, what: &str, mut f: impl FnMut() -> Option<T>) -> T
         assert!(Instant::now() < end, "waited {within:?} for {what}");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The next click the overlay reports within `within`, passing over its other reports.
+fn next_click(rx: &mpsc::Receiver<FromOverlay>, within: Duration) -> Option<(String, ButtonKind)> {
+    let end = Instant::now() + within;
+    while let Ok(event) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if let FromOverlay::Click { id, button } = event {
+            return Some((id, button));
+        }
+    }
+    None
+}
+
+/// Presses at `at` at once and again after [`ARM`]: only the second press may come back, as Allow on
+/// the card `id`, shown at `shown`. False when this platform could not check it.
+fn only_a_late_press_allows(
+    rx: &mpsc::Receiver<FromOverlay>,
+    shown: Instant,
+    at: (i32, i32),
+    id: &str,
+) -> bool {
+    if let Err(why) = platform::click(at) {
+        say_not_asserted(&format!("could not send a click: {why}"));
+        return false;
+    }
+    // A runner that stalled may have sent the first press after the second was up.
+    let in_time = shown.elapsed() < ARM;
+    let early = next_click(rx, Duration::from_millis(500));
+    assert!(
+        early.is_none() || !in_time,
+        "Allow took a press in its card's first second: {early:?}"
+    );
+    std::thread::sleep(ARM);
+    if let Err(why) = platform::click(at) {
+        say_not_asserted(&format!("could not send a click: {why}"));
+        return false;
+    }
+    match next_click(rx, Duration::from_secs(5)) {
+        None if platform::click_is_soft() => {
+            say_not_asserted("Allow: a click sent as synthetic input did not come back");
+            false
+        }
+        late => {
+            assert_eq!(late, Some((id.to_owned(), ButtonKind::Allow)));
+            if !in_time {
+                say_not_asserted("Allow: the first press took over a second to send");
+            }
+            in_time
+        }
+    }
+}
+
+/// **Allow** (ADR 0095), on a card that has just appeared, and again once a second card has resized
+/// the window under a still mouse.
+fn allow_waits_a_second(client: &Client, rx: &mpsc::Receiver<FromOverlay>) {
+    let card = |id| Card::new(id, "grafana.example.com", "Chrome", Phase::NotInAllow);
+    let shown = Instant::now();
+    assert!(client.show(&card("a")));
+    let seen = until(Duration::from_secs(15), "the Allow card", platform::window);
+    let at = seen.point(ALLOW);
+    if !only_a_late_press_allows(rx, shown, at, "a") {
+        return;
+    }
+    say("asserted: Allow ignored a press right after its card appeared, and took a later one");
+
+    // The second card joins below. Windows and X11 hold the window by its bottom corner, so the new
+    // card's Allow takes the first one's place. macOS holds the top, so the first card stays under
+    // the pointer, and arms again.
+    let under_pointer = if cfg!(target_os = "macos") { "a" } else { "b" };
+    let shown = Instant::now();
+    assert!(client.show(&card("b")));
+    // For the overlay to draw it before the press.
+    std::thread::sleep(Duration::from_millis(200));
+    if !only_a_late_press_allows(rx, shown, at, under_pointer) {
+        return;
+    }
+    assert!(
+        platform::window().is_some_and(|w| w.height > seen.height),
+        "the second card did not resize the window"
+    );
+    say("asserted: Allow did the same after a second card resized the window under a still mouse");
 }
 
 #[test]
@@ -167,9 +255,7 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
     // A click on "Open sign-in page", sent as the OS's own input, comes back as a click.
     std::thread::sleep(Duration::from_millis(800));
     let seen = until(Duration::from_secs(5), "the window", platform::window);
-    let s = seen.scale();
-    let at = (seen.x + (OPEN.0 * s) as i32, seen.y + (OPEN.1 * s) as i32);
-    match platform::click(at) {
+    match platform::click(seen.point(OPEN)) {
         Ok(()) => match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(FromOverlay::Click { id, button }) => {
                 assert_eq!(
@@ -196,6 +282,8 @@ fn the_overlay_card_is_a_topmost_window_that_takes_no_focus_and_hears_a_click() 
         || platform::window().is_none().then_some(()),
     );
     say("asserted: the finished card left");
+
+    allow_waits_a_second(&client, &rx);
 
     // The overlay quits ten seconds after its last card and connection. Asking whether it is still
     // there must not be a connection, which would keep it up: binding the endpoint is not one, and
