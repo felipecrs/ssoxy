@@ -1,4 +1,4 @@
-//! API tools (ADR 0076) through the real binary: `ssoxy web mcp` serves a recipe of the user's
+//! API tools (ADR 0076) through the real binary: `ssoxy mcp` serves a recipe of the user's
 //! catalog, and a call starts `ssoxy request`, whose session is the test hook's seeded cookie,
 //! against a local server that answers a recorded body. Nothing reaches a real site, a browser or
 //! the user's folders.
@@ -195,7 +195,7 @@ fn silent() -> (u16, Watch) {
     (port, watch)
 }
 
-/// `ssoxy web mcp` over a home of its own, with a recipe in its catalog, and its lines.
+/// `ssoxy mcp` over a home of its own, with a recipe in its catalog, and its lines.
 struct Mcp {
     child: Child,
     stdin: ChildStdin,
@@ -206,7 +206,7 @@ struct Mcp {
 impl Mcp {
     fn start(dir: &Path) -> Mcp {
         let mut child = Command::new(BIN)
-            .args(["web", "mcp", "--method", "cookies", "--browser", "chrome"])
+            .args(["mcp", "--method", "cookies", "--browser", "chrome"])
             .env("SSOXY_HOME", dir.join("home"))
             .env("SSOXY_CONFIG", dir.join("config.jsonc"))
             .env("SSOXY_NO_OPEN", "1")
@@ -258,7 +258,7 @@ impl Mcp {
             let line = self
                 .lines
                 .recv_timeout(Duration::from_secs(90))
-                .expect("no answer from ssoxy web mcp");
+                .expect("no answer from ssoxy mcp");
             let v: Value = serde_json::from_str(&line).unwrap();
             if v["id"] == self.id {
                 return v["result"].clone();
@@ -584,5 +584,38 @@ fn a_half_edited_config_is_said_and_not_taken_for_a_missing_setting() {
     assert!(!got.to_string().contains("is not set"), "{got}");
     // What the file holds is not quoted.
     assert!(!got.to_string().contains("AIzaHalf"), "{got}");
+    assert_eq!(seen.lock().unwrap().len(), 1, "no second request was made");
+}
+
+/// `request` (ADR 0091) goes through `ssoxy request`, as the API tools do: the session goes with
+/// it, and only to a host in `allow`.
+#[test]
+fn request_gets_an_allowed_host_with_the_session() {
+    let (port, seen) = upstream(LIST);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.jsonc"),
+        r#"{"allow": ["127.0.0.1"]}"#,
+    )
+    .unwrap();
+    let mut mcp = Mcp::start(dir.path());
+    let url = format!("http://127.0.0.1:{port}/rpc/Get");
+    let got = mcp.call("request", json!({ "url": url, "max_length": 3 }));
+    let v = &got["structuredContent"];
+    assert_eq!(v["status"], 200, "{got}");
+    assert_eq!(v["content"], LIST[..3], "{got}");
+    assert_eq!(v["next_start_index"], 3, "{got}");
+    {
+        let seen = seen.lock().unwrap();
+        let (line, headers, _) = &seen[0];
+        assert!(line.starts_with("GET /rpc/Get "), "{line}");
+        assert!(
+            headers.contains(&("cookie".into(), "s=1".into())),
+            "{headers:?}"
+        );
+    }
+    let other = mcp.call("request", json!({ "url": "https://example.org/" }));
+    let code = &other["structuredContent"]["error"]["code"];
+    assert_eq!(code, "site_not_allowed", "{other}");
     assert_eq!(seen.lock().unwrap().len(), 1, "no second request was made");
 }

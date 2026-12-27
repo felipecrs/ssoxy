@@ -181,6 +181,11 @@ impl Allow {
         Self::of(&Config::load(&paths.config)?)
     }
 
+    /// The host patterns, in lowercase.
+    pub fn patterns(&self) -> &[String] {
+        &self.patterns
+    }
+
     /// How many host patterns the user allowed.
     pub fn count(&self) -> usize {
         self.patterns.len()

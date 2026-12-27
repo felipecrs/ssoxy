@@ -69,7 +69,7 @@ Two settings decide it, and they are about different things:
 
 `ssoxy web` takes its own method, browser and render: `web.method`, `web.browser` and `web.render`
 in the config file, else the top-level `method` and `browser`, with `--method`, `--browser` and
-`--render` over both. That keeps `ssoxy run` and `ssoxy mcp` on another method and browser without
+`--render` over both. That keeps `ssoxy run` and `ssoxy mcp <url>` on another method and browser without
 a line on each site, as in
 `{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
 
@@ -90,7 +90,7 @@ let Brave load the pages.
 }
 ```
 
-The same as `ssoxy web mcp --method cookies --browser chrome --render brave`.
+The same as `ssoxy mcp --method cookies --browser chrome --render brave`.
 [The policy check](/guides/company-machines/#devtools) runs on the browser that loads the pages, so
 Chrome's policy no longer stops the call, and the answer's `via.browser` says `brave`.
 

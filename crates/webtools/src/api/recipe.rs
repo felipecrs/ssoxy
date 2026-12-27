@@ -35,7 +35,7 @@ const HOST_PREFIX: &str = "mcp__ssoxy__";
 /// build is `mcp__<server>__<name>`. A server with a longer name than `ssoxy` takes more of it.
 pub const NAME_MAX: usize = 64 - HOST_PREFIX.len();
 /// Names a param can't have: `item` is the list item in a `fill`'s `each`, and `url` and `site` are
-/// the arguments of any tool that `ssoxy web mcp` writes into its log (the host of a `url`, the id
+/// the arguments of any tool that `ssoxy mcp` writes into its log (the host of a `url`, the id
 /// of a `site`: ADR 0044), which a param of the same name would put there.
 const RESERVED: [&str; 3] = ["item", "url", "site"];
 /// The most values an `only` lists.

@@ -7,7 +7,7 @@ sidebar:
 
 The plugin adds three things to a coding agent, with one install:
 
-- the [`ssoxy web mcp`](/web/) server, so the agent can search and read pages through your browser;
+- the [`ssoxy mcp`](/web/) server, so the agent can search and read pages through your browser;
 - ssoxy's skills, as files for hosts that don't take them over MCP;
 - a **hook** that runs before the host's own page fetch: when the page is on a site you allowed, or
   one of ssoxy's [catalog](/web/sites/), it stops the call and tells the agent to use ssoxy, which

@@ -347,11 +347,15 @@ fn closed_ask(e: &io::Error, start: &str) -> String {
     }
 }
 
-/// Whether the extension in the browser [`use_browser`] named may read `target`, for `ssoxy
-/// setup`: how many cookies it would send (none is kept), or `None` when the user hasn't allowed
-/// the site. Blocking.
-pub(crate) fn may_read(target: &Url) -> Result<Option<usize>> {
-    let request = serde_json::json!({ "type": "cookies", "url": target.as_str() });
+/// Whether the extension in the browser [`use_browser`] named may read `target`: how many cookies
+/// it would send (none is kept), or `None` when the user hasn't allowed the site. With `prompt`, a
+/// refusal may open the popup. Blocking.
+pub fn may_read(target: &Url, prompt: bool) -> Result<Option<usize>> {
+    let mut request = serde_json::json!({ "type": "cookies", "url": target.as_str() });
+    // Without it, `exchange` decides whether a refusal opens the popup (ADR 0061).
+    if !prompt {
+        request["prompt"] = false.into();
+    }
     let (said, browser) = exchange(&request)?;
     match said {
         Said::Answer(reply) => {

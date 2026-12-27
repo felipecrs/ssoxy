@@ -29,7 +29,8 @@ use url::Url;
 /// arguments as flags (ADR 0037).
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Serve the tools on stdio, for any MCP host.
+    /// `ssoxy mcp` with no site: the MCP server, not a subcommand of `web`.
+    #[command(skip)]
     Mcp(BrowserArgs),
     /// Search the web.
     Search {
@@ -440,10 +441,27 @@ pub enum ExtractArg {
 }
 
 impl Command {
+    /// What `ssoxy mcp` with no site runs: the MCP server, with the flags `ssoxy web` takes.
+    pub fn mcp(
+        method: Option<Method>,
+        browser: Option<BrowserKind>,
+        render: Option<BrowserKind>,
+        notify: Notify,
+        ask: Ask,
+    ) -> Command {
+        Command::Mcp(BrowserArgs {
+            method,
+            browser,
+            render,
+            notify,
+            ask,
+        })
+    }
+
     /// Its words as `ssoxy` is typed, such as `web search`: what the local log calls it.
     pub fn words(&self) -> &'static str {
         match self {
-            Command::Mcp(_) => "web mcp",
+            Command::Mcp(_) => "mcp",
             Command::Search { .. } => "web search",
             Command::Fetch { .. } => "web fetch",
             Command::Probe { .. } => "web probe",
@@ -486,7 +504,7 @@ impl Command {
         url.ok()?.host_str().map(str::to_owned)
     }
 
-    /// How the command was told to notify: for the relay that stands in front of `web mcp`.
+    /// How the command was told to notify: for the relay that stands in front of `ssoxy mcp`.
     pub fn notify(&self) -> Notify {
         match self {
             Command::Mcp(b) => b.notify,
@@ -675,7 +693,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             Box::pin(async move {
                 // The host keeps stderr as the server's log: say how each page went there.
                 (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
-                let server = Server::new(web, acting()?);
+                let server = Server::new(web, acting()?).with_control(control(&args)?);
                 let server = match api(&args) {
                     Ok(Some(api)) => server.with_api(api),
                     Ok(None) => server,
@@ -953,7 +971,7 @@ fn chosen<'a>(sites: &'a Sites, ids: &[String]) -> Result<Vec<&'a Site>> {
         if site.test.is_none() && !site.tools.is_empty() {
             ssoxy_core::bail_usage!(
                 "`{id}` has API tools, which `check` doesn't run: they read your account. Call one \
-                 through `ssoxy web mcp`: https://ssoxy.felipecrs.com/web/api-tools/"
+                 through `ssoxy mcp`: https://ssoxy.felipecrs.com/web/api-tools/"
             );
         }
         if site.test.is_none() {
@@ -1481,6 +1499,32 @@ fn api(b: &BrowserArgs) -> Result<Option<mcp::api::Api>> {
         );
         return Ok(None);
     }
+    let allow = ssoxy_core::allow::Allow::of(&config)?;
+    let named = allow.clone();
+    let file = paths.config.clone();
+    // Read at each call: the user can set a value while the host keeps this server.
+    let settings = move || {
+        let config = Config::load(&file).ok()?;
+        Some(config.web.map(|w| w.settings).unwrap_or_default())
+    };
+    Ok(Some(mcp::api::Api::new(
+        Arc::new(requests(b, &paths, &config, method)?),
+        paths.config.display().to_string(),
+        settings,
+        move |host| allow.allows(host),
+        move |host| named.lists(host),
+    )))
+}
+
+/// The plans, pace and audit log of this process; the log is `log.jsonl` in ssoxy's data folder.
+/// How the API tools and `request` send: `ssoxy request`, with the flags that say where the
+/// session is.
+fn requests(
+    b: &BrowserArgs,
+    paths: &Paths,
+    config: &Config,
+    method: Method,
+) -> Result<crate::api::send::Spawn> {
     fn named<V: ValueEnum>(v: V) -> Option<String> {
         v.to_possible_value().map(|p| p.get_name().to_owned())
     }
@@ -1500,28 +1544,29 @@ fn api(b: &BrowserArgs) -> Result<Option<mcp::api::Api>> {
         }
     }
     let exe = std::env::current_exe().context("finding ssoxy's own path")?;
-    let allow = ssoxy_core::allow::Allow::of(&config)?;
-    let named = allow.clone();
-    let file = paths.config.clone();
-    // Read at each call: the user can set a value while the host keeps this server.
-    let settings = move || {
-        let config = Config::load(&file).ok()?;
-        Some(config.web.map(|w| w.settings).unwrap_or_default())
-    };
-    Ok(Some(mcp::api::Api::new(
-        Arc::new(crate::api::send::Spawn::new(
-            exe,
-            paths.config.display().to_string(),
-            flags,
-        )),
-        paths.config.display().to_string(),
-        settings,
-        move |host| allow.allows(host),
-        move |host| named.lists(host),
-    )))
+    let config = paths.config.display().to_string();
+    Ok(crate::api::send::Spawn::new(exe, config, flags))
 }
 
-/// The plans, pace and audit log of this process; the log is `log.jsonl` in ssoxy's data folder.
+/// What `status`, `request_access`, `read_log` and `request` work with (ADR 0091).
+fn control(b: &BrowserArgs) -> Result<mcp::control::Control> {
+    let paths = Paths::get()?;
+    let config = Config::load(&paths.config)?;
+    let method = b.method.unwrap_or_else(|| config.web_method());
+    let send: Option<Arc<dyn crate::api::send::Requests>> = match method {
+        Method::Capture => None,
+        _ => Some(Arc::new(requests(b, &paths, &config, method)?)),
+    };
+    let attended = ssoxy_core::ask::attended() && b.ask != ssoxy_core::ask::Ask::Never;
+    Ok(mcp::control::Control::new(
+        paths.config,
+        method,
+        Arc::new(mcp::control::Desktop),
+        send,
+        attended,
+    ))
+}
+
 fn acting() -> Result<Acting> {
     Ok(Acting::new(ssoxy_core::log::path(&Paths::get()?)))
 }
@@ -1660,7 +1705,7 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
             .collect();
         if !tools.is_empty() {
             eprintln!(
-                "{source} adds API tools (ADR 0076): `ssoxy web mcp` serves them once you allow \
+                "{source} adds API tools (ADR 0076): `ssoxy mcp` serves them once you allow \
                  the host they call by name (`ssoxy allow add <host>`), or allow it some other way \
                  and set what they need in `web.settings`, and each call is a request made with \
                  your session. They give an agent only the fields their file maps, but \

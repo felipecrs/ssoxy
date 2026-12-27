@@ -265,7 +265,7 @@ OS. The check above then runs on Brave. See
 A policy from a cloud-managed Chrome (Chrome Browser Cloud Management) can reach a new profile
 seconds after the browser started, past that check. ssoxy then ends its own browser as soon as it
 prints "remote debugging is disallowed by the system admin", and every call after that fails with
-the same policy message, never with a profile error, until `ssoxy web mcp` restarts. Use the
+the same policy message, never with a profile error, until `ssoxy mcp` restarts. Use the
 extension method there.
 
 ### `UserDataDir`

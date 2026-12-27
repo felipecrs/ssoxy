@@ -37,8 +37,10 @@ struct Cli {
 enum Command {
     /// Run a command with a loopback proxy that attaches your browser session for SITE.
     Run(RunCmd),
-    /// Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session
-    /// for its site attached to every request. With --port, serve it over HTTP instead.
+    /// ssoxy's MCP server on stdio, for any MCP host: web search, pages, the API tools, and tools
+    /// that say what ssoxy may do and ask you for more. With SITE, serve the remote MCP server
+    /// there instead, with your browser session for its site attached to every request, over HTTP
+    /// with --port.
     Mcp(McpCmd),
     /// Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none
     /// looks like a login.
@@ -48,7 +50,7 @@ enum Command {
     /// you have to sign in.
     Request(RequestCmd),
     /// Web search, pages as Markdown, and product, stay, flight, cashback and points promotion
-    /// search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host.
+    /// search, all loaded by your own browser. `ssoxy mcp` serves them to an MCP host.
     #[command(subcommand)]
     Web(ssoxy_webtools::cli::Command),
     /// The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`,
@@ -251,8 +253,12 @@ struct McpCmd {
     /// connect to a URL. Hosts sign in through ssoxy's own page, with your browser session for the
     /// site. The port is fixed, so a host's configuration can hold it; 0 picks a free one. Not for
     /// the `capture` method, which takes the screen.
-    #[arg(long)]
+    #[arg(long, requires = "url")]
     port: Option<u16>,
+    /// Without SITE: the browser ssoxy starts, without a window, to load the pages of the web
+    /// tools, as `ssoxy web --render` does.
+    #[arg(long, value_enum, conflicts_with = "url")]
+    render: Option<BrowserKind>,
     #[command(flatten)]
     method: MethodArgs,
     #[command(subcommand)]
@@ -386,18 +392,17 @@ fn usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> std::process::Ex
     std::process::ExitCode::from(ssoxy_core::code::EXIT_USAGE)
 }
 
-/// A server the host started over stdio: `ssoxy web mcp`, which also reads the user's catalog
-/// folder, and `ssoxy mcp` without a port. The relay of ADR 0084 stands in front of it. Its
-/// notify mode, and whether it reads the catalog.
+/// A server the host started over stdio: `ssoxy mcp` without a port, which with no site also
+/// reads the user's catalog folder. The relay of ADR 0084 stands in front of it. Its notify mode,
+/// and whether it reads the catalog.
 fn relayed(cli: &Cli) -> Option<(ssoxy_core::notify::Notify, bool)> {
     match &cli.command {
-        Command::Web(w) if w.words() == "web mcp" => Some((w.notify(), true)),
         Command::Mcp(McpCmd {
             sub: None,
             port: None,
             mcp,
             ..
-        }) => Some((mcp.notify, false)),
+        }) => Some((mcp.notify, mcp.url.is_none())),
         _ => None,
     }
 }
@@ -426,6 +431,16 @@ fn dispatch(cli: Cli) -> Result<u8> {
             sub: Some(McpSub::Config(args)),
             ..
         }) => mcp_config(&args),
+        Command::Mcp(McpCmd {
+            mcp,
+            method,
+            render,
+            ..
+        }) if mcp.url.is_none() => {
+            let cmd = own_tools(mcp, method, render)?;
+            record::running();
+            ssoxy_webtools::cli::run(cmd)
+        }
         Command::Mcp(McpCmd {
             mcp,
             port: Some(port),
@@ -484,12 +499,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let run = request.into_run()?;
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
-        Command::Web(cmd) => {
-            if cmd.words() == "web mcp" {
-                record::running();
-            }
-            ssoxy_webtools::cli::run(cmd)
-        }
+        Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
         Command::Allow(cmd) => ssoxy_core::allow::command(cmd),
         Command::Hook(cmd) => ssoxy_webtools::hook::run(cmd),
         Command::Setup(SetupCmd { setup: args }) => {
@@ -643,6 +653,37 @@ fn method_source(
         },
         state_dir,
     )))
+}
+
+/// `ssoxy mcp` with no site: ssoxy's own tools, which take the flags `ssoxy web` takes.
+fn own_tools(
+    mcp: McpArgs,
+    m: MethodArgs,
+    render: Option<BrowserKind>,
+) -> Result<ssoxy_webtools::cli::Command> {
+    let s = &m.source;
+    let for_a_site = [
+        ("profile", s.profile.is_some()),
+        ("login-cookie", !s.login_cookie.is_empty()),
+    ];
+    if let Some((flag, _)) = for_a_site
+        .iter()
+        .chain(&capture_flags(&m))
+        .find(|(_, given)| *given)
+    {
+        bail_usage!("--{flag} is for `ssoxy mcp SITE`: ssoxy's own tools don't take it");
+    }
+    let browser = match s.browser {
+        Some(Browser::Chromium(kind)) => Some(kind),
+        Some(Browser::Firefox) => bail_usage!(
+            "ssoxy's own tools take a Chromium-based browser: pass --browser with one of {}",
+            kinds()
+        ),
+        None => None,
+    };
+    Ok(ssoxy_webtools::cli::Command::mcp(
+        s.method, browser, render, mcp.notify, mcp.ask,
+    ))
 }
 
 /// The capture method's flags, each with whether it was given, for [`fits`].
@@ -1046,7 +1087,16 @@ mod tests {
                 ..
             })
         ));
-        assert!(Cli::try_parse_from(["ssoxy", "mcp"]).is_err());
+        let own = Cli::try_parse_from(["ssoxy", "mcp", "--render", "brave"]).unwrap();
+        assert_eq!(relayed(&own).map(|(_, catalog)| catalog), Some(true));
+        for wrong in [
+            &["--port", "0"][..],
+            &["--login-url", "https://a.test/"],
+            &["https://a.test/mcp", "--render", "brave"],
+        ] {
+            let line = ["ssoxy", "mcp"].iter().chain(wrong);
+            assert!(Cli::try_parse_from(line).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

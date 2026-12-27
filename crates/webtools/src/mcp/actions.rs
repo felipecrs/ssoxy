@@ -293,7 +293,7 @@ impl<B: Acts + 'static> Server<B> {
 
 /// Whether the host can show a form: it declared form elicitation, or elicitation with no mode,
 /// which means form.
-fn can_ask(caps: Option<&ClientCapabilities>) -> bool {
+pub(super) fn can_ask(caps: Option<&ClientCapabilities>) -> bool {
     caps.and_then(|c| c.elicitation.as_ref())
         .is_some_and(|e| e.form.is_some() || e.url.is_none())
 }

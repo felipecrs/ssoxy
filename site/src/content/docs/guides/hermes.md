@@ -7,7 +7,7 @@ sidebar:
 
 [Hermes Agent](https://github.com/NousResearch/hermes-agent) can use ssoxy in two ways: as an MCP
 server, so the agent can search the web and read pages through your own browser with your session
-(`ssoxy web mcp`); and with a **hook** that stops Hermes' own `web_extract` for a site you allowed
+(`ssoxy mcp`); and with a **hook** that stops Hermes' own `web_extract` for a site you allowed
 and tells the agent to use ssoxy, which reads it signed in. Hermes' fetch has no session, so it gets
 a login page or a captcha there.
 
@@ -30,7 +30,7 @@ Pick one.
 
 ### The plugin
 
-The plugin adds the `ssoxy web mcp` server and ssoxy's skill. From ssoxy 0.12.3 on it installs with:
+The plugin adds the `ssoxy mcp` server and ssoxy's skill. From ssoxy 0.12.3 on it installs with:
 
 ```sh
 hermes plugins install felipecrs/agent-plugins/plugins/ssoxy
@@ -59,7 +59,7 @@ without the plugin. It goes under `mcp_servers:` in `config.yaml` (`~/.hermes/co
 mcp_servers:
   ssoxy:
     command: "ssoxy"
-    args: ["web", "mcp"]
+    args: ["mcp"]
     timeout: 900
     env:
       "SSOXY_HOME": "${SSOXY_HOME}"
@@ -93,7 +93,7 @@ Alternatively, `hermes mcp add` writes an entry for you, with `--env KEY=VALUE` 
 which takes the rest of the line as the command's arguments:
 
 ```sh
-hermes mcp add ssoxy --command ssoxy --env SSOXY_HOME=/path/to/ssoxy --args web mcp
+hermes mcp add ssoxy --command ssoxy --env SSOXY_HOME=/path/to/ssoxy --args mcp
 ```
 
 It writes the values you give literally, and no `timeout`, so edit the file for the rest. It also
@@ -110,7 +110,7 @@ site>` is its full path (so are `where ssoxy` and `mise which ssoxy`).
 ### A site of your config file
 
 For a site of your [config file](/reference/configuration/) (an MCP server that `ssoxy run` or
-`ssoxy mcp` puts behind your session), print its entry and merge it into `mcp_servers:`:
+`ssoxy mcp <url>` puts behind your session), print its entry and merge it into `mcp_servers:`:
 
 ```sh
 ssoxy mcp config --host hermes app
@@ -167,7 +167,7 @@ On Windows, with Hermes 1.0.3 and no model:
 | What | Result |
 |---|---|
 | `hermes plugins install` of the plugin, `validate`, `enable` | The server and `ssoxy:ssoxy-connect` load, and the tools register |
-| The tools Hermes registers for `ssoxy web mcp` | `mcp__ssoxy__fetch`, `search`, `probe`, `list_actions`, `run_action`, `search_*`, plus Hermes' own `list_resources` and three more |
+| The tools Hermes registers for `ssoxy mcp` | `mcp__ssoxy__fetch`, `search`, `probe`, `list_actions`, `run_action`, `search_*`, plus Hermes' own `list_resources` and three more |
 | The YAML of `ssoxy mcp config --host hermes` | Hermes reads it; `SSOXY_HOME` and the other set variables reach the server, an unset one is left out |
 | A `config.yaml` server of the same name as the plugin's | Hermes keeps the config entry as written: nothing of the plugin's is merged into it (read in the source and run with the plugin enabled) |
 | `hermes mcp list` with the plugin enabled | Lists only the servers of `config.yaml`; the plugin's `ssoxy` is not there |

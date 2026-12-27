@@ -1,5 +1,5 @@
 //! **Services**: what ssoxy is doing for you right now and lately. The commands that keep running
-//! (`run`, `mcp`, `web mcp`), the extension in each browser, how each site's session is read, and
+//! (`run`, `mcp`), the extension in each browser, how each site's session is read, and
 //! the sites and MCP clients that used ssoxy in the last few minutes, with how it ended. Read from
 //! the log (ADR 0042, 0051), the config file and the extension's host; nothing here asks a site.
 use super::sites;
@@ -80,7 +80,7 @@ pub struct Proc {
     /// What it waits for, when it is a wait: `allow` or `sign_in`.
     pub reason: String,
     /// When the wait began, which is later than `since` for a command that serves for hours (a
-    /// `web mcp`); `since` for a line with no start of its own.
+    /// `mcp`); `since` for a line with no start of its own.
     pub waited_since: Timestamp,
 }
 
@@ -865,12 +865,12 @@ mod tests {
 
     #[test]
     fn a_wait_is_aged_from_when_it_began_and_not_from_when_its_command_did() {
-        // A `web mcp` that began at 08:30 and has waited since 11:59, and a line with no start of
+        // A `mcp` that began at 08:30 and has waited since 11:59, and a line with no start of
         // its own, as an older ssoxy wrote it.
         let log = format!(
             "{}{}\n{}\n",
             crate::data::tests::LOG,
-            r#"{"event":"web","at":"2026-12-10T08:30:00Z","command":"web mcp","host":"late.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T11:59:00Z","pid":7001}"#,
+            r#"{"event":"mcp","at":"2026-12-10T08:30:00Z","command":"mcp","host":"late.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T11:59:00Z","pid":7001}"#,
             r#"{"event":"web","at":"2026-12-10T08:30:00Z","command":"web fetch","host":"old.example","outcome":"waiting","waiting":"allow","pid":7002}"#,
         );
         let (_d, mut a) = app_with(CONFIG, &log);
@@ -878,29 +878,29 @@ mod tests {
         a.env.started = |_| "2026-12-10T08:30:00Z".parse().ok();
         a.reload();
         let text = crate::view::screen(&a, 140, 40, &crate::theme::Theme::new(true, true));
-        assert!(text.contains("web mcp for 1m, pid 7001"), "{text}");
+        assert!(text.contains("mcp for 1m, pid 7001"), "{text}");
         assert!(text.contains("web fetch for 3h, pid 7002"), "{text}");
     }
 
-    /// A `web mcp` that swapped itself for a new one (ADR 0084): the relay the host started and
+    /// A `mcp` that swapped itself for a new one (ADR 0084): the relay the host started and
     /// each worker write their lines under the relay's pid and `at`. That is one process for the
     /// dashboard, and a wait of the second worker, hours into the process's life, still shows.
     #[test]
     fn a_server_that_swapped_is_one_process_and_the_wait_of_its_second_worker_shows() {
-        let at = r#""at":"2026-12-10T08:30:00Z","command":"web mcp""#;
+        let at = r#""at":"2026-12-10T08:30:00Z","command":"mcp""#;
         let log = format!(
             "{}{}\n",
             crate::data::tests::LOG,
             [
                 // The relay's line, a wait of the first worker and the line that ends it, and a
                 // wait of the second worker, hours after the process began.
-                format!(r#"{{"event":"web",{at},"outcome":"running","pid":9001}}"#),
+                format!(r#"{{"event":"mcp",{at},"outcome":"running","pid":9001}}"#),
                 format!(
-                    r#"{{"event":"web",{at},"host":"early.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T08:40:00Z","pid":9001}}"#
+                    r#"{{"event":"mcp",{at},"host":"early.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T08:40:00Z","pid":9001}}"#
                 ),
-                format!(r#"{{"event":"web",{at},"outcome":"running","pid":9001}}"#),
+                format!(r#"{{"event":"mcp",{at},"outcome":"running","pid":9001}}"#),
                 format!(
-                    r#"{{"event":"web",{at},"host":"late.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T11:59:00Z","pid":9001}}"#
+                    r#"{{"event":"mcp",{at},"host":"late.example","outcome":"waiting","waiting":"allow","since":"2026-12-10T11:59:00Z","pid":9001}}"#
                 ),
             ]
             .join("\n"),
@@ -1204,7 +1204,7 @@ mod tests {
             .write(&file)
             .unwrap();
         };
-        // Waits for an allow: `web fetch`, alone; `web mcp`, which then goes on.
+        // Waits for an allow: `web fetch`, alone; `mcp`, which then goes on.
         say(
             "web fetch",
             "wiki.example.com",
@@ -1213,13 +1213,13 @@ mod tests {
             7001,
         );
         say(
-            "web mcp",
+            "mcp",
             "docs.example.com",
             Outcome::Waiting,
             Some(WaitFor::Allow),
             7002,
         );
-        say("web mcp", "docs.example.com", Outcome::Running, None, 7002);
+        say("mcp", "docs.example.com", Outcome::Running, None, 7002);
         // Waits for a sign-in, and ends with the command's own line.
         say(
             "run",

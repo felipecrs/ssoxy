@@ -71,9 +71,17 @@ pub const CONTRACTS: &[Contract] = &[
         effects: &[ReadsSession, RunsCommand, AsksUser],
         data: None,
     },
+    // With no site, ssoxy's own tools: they load pages, act for the user and write `allow`.
     Contract {
         command: "mcp",
-        effects: &[ReadsSession, Serves, AsksUser],
+        effects: &[
+            ReadsSession,
+            LoadsPages,
+            ChangesAccounts,
+            WritesFiles,
+            Serves,
+            AsksUser,
+        ],
         data: None,
     },
     Contract {
@@ -108,11 +116,6 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         command: "tui",
         effects: &[WritesFiles],
-        data: None,
-    },
-    Contract {
-        command: "web mcp",
-        effects: &[LoadsPages, ChangesAccounts, Serves, AsksUser],
         data: None,
     },
     Contract {

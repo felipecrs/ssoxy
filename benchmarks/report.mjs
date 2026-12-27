@@ -76,7 +76,7 @@ for (const [key, title] of [['grafana', `Read a Grafana dashboard (${r.apps.graf
 h('Tool definitions in the context before the first call');
 {
   const rows = [
-    ['`ssoxy web mcp`', r.web.tools_ssoxy], ['Playwright MCP', r.web.tools_pw], ['Chrome DevTools MCP', r.web.tools_dt],
+    ['`ssoxy mcp`', r.web.tools_ssoxy], ['Playwright MCP', r.web.tools_pw], ['Chrome DevTools MCP', r.web.tools_dt],
     ...Object.entries(r.apps.tools).map(([k, v]) => [k, v]),
   ].map(([k, v]) => row(k, v.count, n(v.tokens)));
   out.push(table(['Server', 'Tools', 'Tokens'], rows));
@@ -84,7 +84,7 @@ h('Tool definitions in the context before the first call');
 
 h('Start-up');
 {
-  const rows = [['`ssoxy web mcp`, first page read', r.web.cold.ssoxy], ['Playwright MCP, first page read', r.web.cold.pw], ['Chrome DevTools MCP, first page read', r.web.cold.dt],
+  const rows = [['`ssoxy mcp`, first page read', r.web.cold.ssoxy], ['Playwright MCP, first page read', r.web.cold.pw], ['Chrome DevTools MCP, first page read', r.web.cold.dt],
     ...Object.entries(r.apps.tools).map(([k, v]) => [`${k}, until it answers \`initialize\``, v.coldMs])].map(([k, ms]) => row(k, s(ms)));
   out.push(table(['From spawning the server to', 'Seconds'], rows));
 }

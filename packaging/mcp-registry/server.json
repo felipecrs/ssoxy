@@ -17,7 +17,6 @@
       "version": "0.0.0-development",
       "runtimeHint": "npx",
       "packageArguments": [
-        { "type": "positional", "value": "web" },
         { "type": "positional", "value": "mcp" }
       ],
       "transport": { "type": "stdio" }

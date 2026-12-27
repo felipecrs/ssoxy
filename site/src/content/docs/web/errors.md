@@ -190,7 +190,7 @@ every two seconds, and go on with the same command the moment you have allowed t
 somebody to tell, or after five minutes, they stop with `site_not_allowed` and exit code 1. Pass
 `--ask never` to a command that nobody watches (an agent through pipes) so that it stops at once.
 
-A server started by `ssoxy run --mcp`, or `ssoxy mcp`, doesn't exit for it and doesn't wait: your
+A server started by `ssoxy run --mcp`, or `ssoxy mcp <url>`, doesn't exit for it and doesn't wait: your
 host sees it running, and each request answers with the extension's words (the click to make)
 until you have made it. The next request then works.
 

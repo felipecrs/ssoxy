@@ -44,7 +44,7 @@ option:
 - CLIs such as `teamcity`, `grafanactl` or `vault`, through a
   [shim](https://ssoxy.felipecrs.com/guides/cli-shims/) that keeps their own name.
 - Scrapers in curl, Python, Node.js, Playwright or Crawlee that need your login.
-- Web search for agents: `ssoxy web mcp` gives an agent web search, pages as Markdown, and
+- Web search for agents: `ssoxy mcp` gives an agent web search, pages as Markdown, and
   product, hotel, flight and cashback search, loaded by your own browser, with no API key. It can
   also act for you, such as claiming a free game, once you confirm each run.
 

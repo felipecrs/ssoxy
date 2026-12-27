@@ -216,7 +216,7 @@ impl Failure {
     }
 }
 
-/// What a failure says first when the extension refused a site: `ssoxy web mcp` reads it back from
+/// What a failure says first when the extension refused a site: `ssoxy mcp` reads it back from
 /// a `ssoxy request` it ran, to tell this stop from the allow list's.
 pub(crate) const EXTENSION_REFUSED: &str =
     "the user hasn't allowed the site in the ssoxy extension";

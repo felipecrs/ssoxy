@@ -14,7 +14,7 @@ const OPENCODE: &str = include_str!("../../packaging/agent-plugins/opencode/inde
 /// The oldest ssoxy the plugin's files work with: the one that has `ssoxy hook`. Not the plugin's
 /// own version, which is the release's, so a plugin updated from Git doesn't tell users of a
 /// package manager that lags a release behind to update. Raise it only when the files need more.
-const MIN_VERSION: &str = "0.11.0";
+const MIN_VERSION: &str = "0.18.0";
 
 const INSTALL: &str = "https://ssoxy.felipecrs.com/getting-started/install/";
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0";
@@ -83,7 +83,7 @@ pub fn build(out: &Path, version: &str, root: &Path) -> io::Result<Vec<PathBuf>>
         .as_object_mut()
         .unwrap()
         .extend(about.as_object().unwrap().clone());
-    // Hermes' deadline for a call to the plugin's server. `ssoxy web mcp` can wait five minutes
+    // Hermes' deadline for a call to the plugin's server. `ssoxy mcp` can wait five minutes
     // for the user's Allow (ADR 0049), and Hermes' default is 300 s: see ADR 0062.
     agent["extensions"] = json!({
         "com.nousresearch.hermes": { "servers": { "ssoxy": { "timeout": 900 } } },
@@ -101,13 +101,13 @@ pub fn build(out: &Path, version: &str, root: &Path) -> io::Result<Vec<PathBuf>>
     json("com.github.copilot/hooks/hooks.json", copilot_hooks())?;
     json(
         ".mcp.json",
-        json!({ "mcpServers": { "ssoxy": { "command": "ssoxy", "args": ["web", "mcp"] } } }),
+        json!({ "mcpServers": { "ssoxy": { "command": "ssoxy", "args": ["mcp"] } } }),
     )?;
     json(
         "mcp.json",
         json!({
             "$schema": format!("{SCHEMA}/mcp.schema.json"),
-            "mcpServers": { "ssoxy": { "type": "stdio", "command": "ssoxy", "args": ["web", "mcp"] } },
+            "mcpServers": { "ssoxy": { "type": "stdio", "command": "ssoxy", "args": ["mcp"] } },
         }),
     )?;
     write(plugin.join("README.md"), PLUGIN_README.to_owned())?;

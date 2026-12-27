@@ -2,7 +2,7 @@
 // One default export serves both generations, as opencode's migration guide describes
 // (https://opencode.ai/docs/build/plugins/migrate-v1/): v2 reads `id` and `setup()`, v1 calls
 // `server()`. Each part stops a call to the host's own `webfetch` (or `websearch`) that
-// `ssoxy hook pre-tool-use` says ssoxy should take, adds the `ssoxy web mcp` server, and offers
+// `ssoxy hook pre-tool-use` says ssoxy should take, adds the `ssoxy mcp` server, and offers
 // the plugin's skills. It fails open: if ssoxy is missing, slow or broken, the call goes through.
 import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
@@ -10,7 +10,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const HOOK = ["hook", "pre-tool-use", "--host", "opencode"] // ssoxy args
-const MCP = ["web", "mcp"] // ssoxy args
+const MCP = ["mcp"] // ssoxy args
 // A copy of the plugin's skills/: opencode installs only this folder of the repository.
 const SKILLS = path.join(path.dirname(fileURLToPath(import.meta.url)), "skills")
 

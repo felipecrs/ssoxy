@@ -33,6 +33,7 @@ use std::time::Duration;
 
 mod actions;
 pub mod api;
+pub mod control;
 mod prompts;
 #[cfg(test)]
 mod skills_tests;
@@ -49,6 +50,8 @@ pub struct Server<B: Acts + 'static> {
     /// `tasks/get` until its time is up, and no other server has it. For [`Server::idle`].
     unread: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
+    /// What the control tools work with, when they are served ([`Server::with_control`]).
+    control: Option<Arc<control::Control>>,
 }
 
 impl<B: Acts + 'static> Clone for Server<B> {
@@ -60,6 +63,7 @@ impl<B: Acts + 'static> Clone for Server<B> {
             calls: self.calls.clone(),
             unread: self.unread.clone(),
             tool_router: self.tool_router.clone(),
+            control: self.control.clone(),
         }
     }
 }
@@ -635,13 +639,7 @@ impl<B: Acts + 'static> Server<B> {
                 route.attr.description = Some(text.into());
             }
         }
-        // Every agent reads these schemas on every turn: keep what tells it something.
-        for route in tool_router.map.values_mut() {
-            let attr = &mut route.attr;
-            attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
-            let output = attr.output_schema.take().map(|s| or_failure(&s));
-            attr.output_schema = output.map(|s| Arc::new(lean(&s)));
-        }
+        slim(&mut tool_router);
         Server {
             acting: Arc::new(acting),
             web: Arc::new(web),
@@ -649,7 +647,21 @@ impl<B: Acts + 'static> Server<B> {
             calls: Default::default(),
             unread: Default::default(),
             tool_router,
+            control: None,
         }
+    }
+
+    /// Serves `status`, `request_access`, `read_log` and, when there is something to send it
+    /// with, `request` (ADR 0091).
+    pub fn with_control(mut self, control: control::Control) -> Self {
+        let mut router = Self::control_router();
+        if !control.can_request() {
+            router.remove_route("request");
+        }
+        slim(&mut router);
+        self.tool_router.merge(router);
+        self.control = Some(Arc::new(control));
+        self
     }
 
     /// What a replacement would lose, if anything this server holds: a call that is running, a
@@ -665,6 +677,8 @@ impl<B: Acts + 'static> Server<B> {
             Some("a task the host has not read")
         } else if !self.acting.plans.is_empty() {
             Some("an action waiting for your answer")
+        } else if self.control.as_ref().is_some_and(|c| c.waiting()) {
+            Some("a question about access waiting for your answer")
         } else {
             None
         }
@@ -992,8 +1006,11 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     branch on its `code` (`needs_user`, `site_not_allowed` and `extension_not_connected` need \
     the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
-    alone for `retry_after_s` seconds. To set ssoxy up in front of another MCP server or CLI, load \
-    the skill `skill://ssoxy-connect/SKILL.md`.";
+    alone for `retry_after_s` seconds. `status` says what ssoxy may do here, why a call would fail and what was refused, `read_log` \
+    what it did. When sites aren't allowed, ask with one `request_access` for all of them: the \
+    user decides. `request` does a `GET` \
+    with their session on an allowed host, for an API no tool covers. To set ssoxy up in front of \
+    another MCP server or CLI, load the skill `skill://ssoxy-connect/SKILL.md`.";
 
 /// A call that is running, for as long as it lives.
 struct Running(Arc<std::sync::atomic::AtomicUsize>);
@@ -1029,7 +1046,18 @@ impl<B: Acts + 'static> Server<B> {
             let value = request.arguments.as_ref()?.get(key)?;
             value.as_str().map(str::to_owned)
         };
-        let host = arg("url").and_then(|u| {
+        // `request_access` takes `urls`: one of them names its host, several name none.
+        let only = || match request
+            .arguments
+            .as_ref()?
+            .get("urls")?
+            .as_array()?
+            .as_slice()
+        {
+            [url] => url.as_str().map(str::to_owned),
+            _ => None,
+        };
+        let host = arg("url").or_else(only).and_then(|u| {
             let u = url::Url::parse(&u).ok()?;
             u.host_str().map(str::to_owned)
         });
@@ -1247,6 +1275,19 @@ fn glyph(paths: &str) -> Vec<Icon> {
 
 /// `schema`, a tool's answer, that also takes a failed call's: `{"error": Failure}` instead of
 /// the answer's own required fields.
+/// Every agent reads these schemas on every turn: keeps what tells it something.
+fn slim<B>(router: &mut rmcp::handler::server::router::tool::ToolRouter<Server<B>>)
+where
+    B: Acts + 'static,
+{
+    for route in router.map.values_mut() {
+        let attr = &mut route.attr;
+        attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
+        let output = attr.output_schema.take().map(|s| or_failure(&s));
+        attr.output_schema = output.map(|s| Arc::new(lean(&s)));
+    }
+}
+
 fn or_failure(schema: &JsonObject) -> JsonObject {
     let mut failure = (*schema_for_output::<Failure>()).clone();
     let mut out = schema.clone();
@@ -1703,7 +1744,8 @@ mod tests {
         let server = Server::new(
             crate::tools::tests::web(Vec::new()),
             Acting::new(std::env::temp_dir().join("ssoxy-unused-actions.jsonl")),
-        );
+        )
+        .with_control(super::control::tests::unused());
         let tools = server.tool_router.list_all();
         let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
         assert_eq!(
@@ -1712,6 +1754,9 @@ mod tests {
                 "fetch",
                 "list_actions",
                 "probe",
+                "read_log",
+                "request",
+                "request_access",
                 "run_action",
                 "screenshot",
                 "search",
@@ -1720,7 +1765,8 @@ mod tests {
                 "search_products",
                 "search_promos",
                 "search_stays",
-                "search_website"
+                "search_website",
+                "status"
             ]
         );
         assert!(

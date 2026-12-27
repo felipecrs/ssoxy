@@ -644,7 +644,7 @@ pub fn catalog(results: &Results) -> Result<String> {
         page += "\n## API tools\n\nServices with no MCP server an agent can use, whose web app \
                  has an API of its own. Each is [unofficial](/web/api-tools/): it can stop working \
                  whenever the service changes, and `ssoxy web catalog check` does not run it. \
-                 `ssoxy web mcp` serves the tools of a service once you have allowed its hosts.\n\n\
+                 `ssoxy mcp` serves the tools of a service once you have allowed its hosts.\n\n\
                  | Service | Tools | You set | Official route |\n\
                  |---------|-------|---------|----------------|\n";
         for (file, s) in tools {

@@ -50,7 +50,7 @@ test-hooks`).
 
 `ssoxy web` could read your browser's cookies if a site in its catalog showed it a sign-in page. So
 it runs with `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and the XDG folders pointing at an
-empty folder. Before every start of `ssoxy web mcp`, the benchmark runs `ssoxy cookies` in that
+empty folder. Before every start of `ssoxy mcp`, the benchmark runs `ssoxy cookies` in that
 same environment against the Chrome its config names, and stops unless ssoxy answers
 `no chrome profile was found` (`assertNoRealCookies` in `lib/paths.mjs`). A machine where the
 override doesn't hide the profile, for example one with a `UserDataDir` browser policy, stops there

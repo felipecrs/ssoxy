@@ -1161,6 +1161,16 @@ impl<B: Browse> Web<B> {
         }
     }
 
+    /// Writes `host` into `allow` and lets this run use it, for `request_access` (ADR 0091).
+    pub(crate) async fn allow_for_good(&self, host: &str) -> Result<()> {
+        let save = (self.save_allow.clone()).context("ssoxy can't write its config file here")?;
+        let owned = host.to_owned();
+        // The config file and its lock: off the async threads.
+        tokio::task::spawn_blocking(move || save(&owned)).await??;
+        self.grant(host);
+        Ok(())
+    }
+
     /// Adds `host` to the hosts that load with the user's session, for the rest of this run.
     fn grant(&self, host: &str) {
         let mut session = lock(&self.session);

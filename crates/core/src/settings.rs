@@ -98,7 +98,7 @@ pub struct Config {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
-    /// Whether a running `ssoxy web mcp` or `ssoxy mcp` takes up a change to this file, or a new
+    /// Whether a running `ssoxy mcp` takes up a change to this file, or a new
     /// ssoxy on disk, without its MCP host restarting it (ADR 0084). Default: `true`. `false`
     /// leaves them as they started until the host restarts them. Read when the server starts, so
     /// `true` only takes effect at the next start; `false` stops the swaps at once. `SSOXY_RELOAD=0`
@@ -215,7 +215,7 @@ pub struct Web {
     pub extensions: Vec<String>,
     /// The values the API tools of a catalog entry need (ADR 0076), by the entry's id and the
     /// setting's name: `{"google-home": {"key": "AIza..."}}`. The entry says what each one is and
-    /// where to find it. `ssoxy web mcp` reads them at each call, so a tool that fails for want of
+    /// where to find it. `ssoxy mcp` reads them at each call, so a tool that fails for want of
     /// one works as soon as the file has it. The dashboard never shows them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, BTreeMap<String, String>>,

@@ -390,7 +390,7 @@ fn a_recipe_that_could_go_wrong_live_is_refused_when_it_loads() {
         "access: write",
     );
     refused(&ok("http://api.example.test/a", ""), "", "must be https");
-    // `url` and `site` are what `ssoxy web mcp` logs of any tool's arguments (ADR 0044).
+    // `url` and `site` are what `ssoxy mcp` logs of any tool's arguments (ADR 0044).
     for name in ["url", "site", "item"] {
         refused(
             &ok(

@@ -5,7 +5,8 @@ sidebar:
   order: 1
 ---
 
-`ssoxy web` gives an agent tools that load pages in a real browser. It needs no API key
+`ssoxy mcp`, with no site, is ssoxy's MCP server: it gives an agent tools that load pages in a real
+browser, and `ssoxy web` runs the same from a terminal. It needs no API key
 and no sign-up. Why it works the way it does, with the measurements, is in
 [ADR 0017](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0017-web-tools.md).
 
@@ -23,6 +24,21 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_promos` | Points promotions that still run, from CompareMania (signed in): a bonus for moving points from a bank to an airline program, points sold with a bonus or a discount, club sign-ups and upgrades. Each gives its `title`, `kind`, `from` and `to` programs, the most it pays as `bonus` (in percent: the program's rules may pay less), its last day `until`, and its page. Those past their last day are left out, give or take a day for the time zone; `program` keeps only those that name it. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for you](/web/actions/). |
 | `<service>_<tool>` | The tools of an [API tool](/web/api-tools/) entry, such as `google-home_list_devices`: a service's own API, read with your session, only for a service whose hosts you allowed. |
+
+## Tools for ssoxy itself
+
+The same server says what ssoxy may do, and asks you for more
+([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-one-mcp-server.md)):
+
+| Tool | What it does |
+|------|--------------|
+| `status` | The method, the connected extensions, the `allow` list, what was refused in the last day, and, for a `url`, what would make a call about it fail and how to fix it. |
+| `request_access` | Asks you to let ssoxy use your session on the hosts the agent names, up to 20 in one question: in a form from the MCP host, else in ssoxy's dialog. A yes adds them to [`allow`](/reference/configuration/#allowed-sites). Under `extension` it also opens the popup and waits for you to click Allow; the popup allows up to 5 with one click, and more one by one. The agent can't grant anything. |
+| `read_log` | The [local log](/reference/log/), the latest entries, filtered by `since`, `host` and `event`. |
+| `request` | One `GET` with your session to an allowed host, without a page: the status and the body as text, in parts. It takes no method, header or body, and returns no response header. Not under `capture`. |
+
+To write through an API, use [an API tool](/web/api-tools/), an [action](/web/actions/), or
+[`ssoxy request`](/guides/request/) in a terminal.
 
 ## Prices after cashback
 
@@ -67,7 +83,7 @@ Every site it knows is a few lines of JSON, and you can add your own without wri
   "mcpServers": {
     "web": {
       "command": "ssoxy",
-      "args": ["web", "mcp"]
+      "args": ["mcp"]
     }
   }
 }
@@ -122,8 +138,8 @@ files are the tested [recipes](/recipes/mcp-servers/) and [Install the tools sso
 copied from these pages when the binary is built, so the agent copies a configuration that worked. The
 [`skills/` folder](https://github.com/felipecrs/ssoxy/tree/master/skills) of the repository
 holds the same files, and the server's instructions give the skill's URI,
-`skill://ssoxy-connect/SKILL.md`, to hosts that don't list skills. Only `ssoxy web mcp` serves
-it: `ssoxy run --mcp` and `ssoxy mcp` pass the wrapped server's messages on untouched.
+`skill://ssoxy-connect/SKILL.md`, to hosts that don't list skills. Only `ssoxy mcp` with no site
+serves it: `ssoxy run --mcp` and `ssoxy mcp <url>` pass the wrapped server's messages on untouched.
 [ADR 0045](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0045-skills-over-mcp.md) says why one skill.
 
 A host that doesn't know the extension sees four changes: a `resources` capability and the

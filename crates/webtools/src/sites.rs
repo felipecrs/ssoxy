@@ -180,7 +180,7 @@ pub struct Site {
     pub actions: crate::actions::recipe::Actions,
     /// What an agent can ask the service's own API for, as MCP tools named `<id>_<tool>`, each one
     /// request with the user's session and a mapping of the answer to named fields (ADR 0076).
-    /// Served by `ssoxy web mcp` once the user has allowed the hosts they call.
+    /// Served by `ssoxy mcp` once the user has allowed the hosts they call.
     #[serde(default)]
     pub tools: crate::api::Tools,
     /// Values the user sets once for the `tools` (`web.settings.<id>.<name>` in the config file),

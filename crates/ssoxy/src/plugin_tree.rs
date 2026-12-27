@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 mod generator;
 
 /// A release of the plugin, newer than the oldest ssoxy its files work with.
-const VERSION: &str = "0.12.3";
-const MIN_VERSION: &str = "0.11.0";
+const VERSION: &str = "0.18.3";
+const MIN_VERSION: &str = "0.18.0";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -171,12 +171,12 @@ fn every_ssoxy_command_in_the_tree_parses() {
     // Each command the hosts run is among them, so that finding none can't pass.
     for expected in [
         "ssoxy hook pre-tool-use --host claude-code",
-        "ssoxy hook session-start --host claude-code --min-version 0.11.0",
+        "ssoxy hook session-start --host claude-code --min-version 0.18.0",
         "ssoxy hook pre-tool-use --host copilot",
-        "ssoxy hook session-start --host copilot --min-version 0.11.0",
+        "ssoxy hook session-start --host copilot --min-version 0.18.0",
         "ssoxy hook pre-tool-use --host opencode",
         "ssoxy hook pre-tool-use --host hermes",
-        "ssoxy web mcp",
+        "ssoxy mcp",
         "ssoxy allow add <host>",
         "ssoxy web fetch <url>",
     ] {
