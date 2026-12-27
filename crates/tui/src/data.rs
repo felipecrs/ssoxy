@@ -466,6 +466,7 @@ pub mod tests {
             present,
             manifests,
             copy: None,
+            stranded_by_uninstall: Vec::new(),
         };
         vec![
             status(
@@ -478,6 +479,7 @@ pub mod tests {
                     program_exists: true,
                     shared_with: vec![HostBrowser::Brave],
                     note: None,
+                    by: None,
                 }],
             ),
             status(HostBrowser::Edge, false, Vec::new()),
@@ -501,8 +503,10 @@ pub mod tests {
                 program_exists: true,
                 shared_with: vec![HostBrowser::Brave],
                 note: None,
+                by: None,
             }],
             copy: Some(format!("unpacked {BAD}")),
+            stranded_by_uninstall: Vec::new(),
         }]
     }
 

@@ -298,6 +298,11 @@ other browser reads the same file, whether the extension is connected and which 
 has the extension, from a store or unpacked. Brave and Brave Origin read Chrome's folder for the host on macOS,
 and the tab says so.
 
+On Windows a browser also reads some registry keys that another browser's `setup` wrote (see
+[which](/getting-started/extension/)). Such a row says by whose, for example
+`registered by Brave's setup`: `i` gives the browser its own, and `u` points you to the row that
+has it.
+
 ```text
 ◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
  1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
@@ -329,8 +334,9 @@ and the tab says so.
 
 `i` and `u` register and remove the host after a `y`. The question says what the command writes (a
 manifest outside ssoxy's folders, and a registry key on Windows) and which other browsers read the
-same file, then the Health report runs again. They run `ssoxy setup --browser` and
-`ssoxy uninstall --browser` in a hidden child: the same code as the commands, with a 30 second limit.
+same file (for `u`, also those that would lose the host), then the Health report runs again. They
+run `ssoxy setup --browser` and `ssoxy uninstall --browser` in a hidden child: the same code as the
+commands, with a 30 second limit.
 What the command has to say (what an organization policy blocks, what is still missing, the next
 steps and any warning) opens in a box that stays until a key closes it (`↑` `↓` scroll it).
 Which sites the extension itself allows is kept inside the extension and nothing hands it to ssoxy,

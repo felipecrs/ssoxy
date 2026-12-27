@@ -44,8 +44,15 @@ extension once per browser profile.
      brave` removes it for both, and the same goes for `brave-origin`. Brave on Linux reads its own
      `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts` (Brave Origin's is
      `~/.config/BraveSoftware/Brave-Origin/NativeMessagingHosts`), and on Windows the registry key
-     it always did, `Chromium`'s, which Brave Origin should read too, by the same code (not run):
+     it always did, `Chromium`'s, which Brave Origin reads too:
      `uninstall` for one of them keeps the key while another still has its manifest.
+   - On Windows some browsers also read keys that another browser's `setup` wrote: Brave, Brave
+     Origin and Chromium read `Chromium`'s, then Chrome's
+     ([Chromium](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/extensions/api/messaging/launch_context_win.cc#L65-L83)),
+     and Edge reads its own, then those two
+     ([Microsoft](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
+     `ssoxy setup` then says `registered by Brave's setup`, for example, and `uninstall` names the
+     browsers that no longer find the host.
    - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
      its profile in `~/snap`, so for those `setup` prints the extension's store page, where you
      click "Add to Chrome".
