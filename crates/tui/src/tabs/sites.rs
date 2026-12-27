@@ -17,6 +17,7 @@ use serde_json::Value;
 use ssoxy_core::allow;
 use ssoxy_core::log::Timestamp;
 use ssoxy_core::settings::{Config, Method};
+use std::path::Path;
 use std::sync::Arc;
 
 pub const KEYS: &[(&str, &str)] = &[
@@ -78,6 +79,18 @@ pub struct Data {
     pub blocked: Vec<Blocked>,
 }
 
+/// The program of a site's `command`, never its arguments. A whole command written as one string
+/// (`["tool --token X"]`) loads too, so it is cut at its first space, unless it names a file
+/// (`C:\Program Files\...`). A word with `=` may be a variable and its value: it isn't drawn.
+fn program(first: &str) -> Option<String> {
+    let path = Path::new(first);
+    if path.is_absolute() && path.is_file() {
+        return Some(clean(first));
+    }
+    let word = first.split_whitespace().next()?;
+    (!word.contains('=')).then(|| clean(word))
+}
+
 /// How far back a turned-away host is listed.
 const BLOCKED_SECONDS: i64 = 24 * 3600;
 
@@ -125,7 +138,7 @@ pub fn load(
                         browser_set: s.browser.map(|b| b.0.id().to_owned()),
                         profile: s.profile.as_deref().map(clean),
                         shim: s.shim,
-                        program: s.command.first().map(|c| clean(c)),
+                        program: s.command.first().and_then(|c| program(c)),
                         env_keys: s.env.len(),
                         port: s.port,
                         allowed_by: data
@@ -681,6 +694,35 @@ mod tests {
             .unwrap();
         a.key(press(KeyCode::Char('m')));
         assert!(a.toast().unwrap().error);
+    }
+
+    /// `["tool --token X"]` loads, and the whole command is then its "program".
+    #[test]
+    fn a_command_written_as_one_string_is_not_drawn_past_its_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let spaced = dir.path().join("my tool");
+        std::fs::write(&spaced, "").unwrap();
+        let spaced = spaced.to_str().unwrap();
+        let config = serde_json::json!({"sites": {
+            "a": {"url": "https://a.example", "command": ["tool --token hunter2"]},
+            "b": {"url": "https://b.example", "command": ["TOKEN=hunter2 tool"]},
+            "c": {"url": "https://c.example", "command": [spaced]},
+        }});
+        let (_dir, mut a) = app_with(&config.to_string(), "");
+        a.key(press(KeyCode::Char('2')));
+        for _ in 0..3 {
+            let shown = crate::view::screen(&a, 200, 40, &Theme::new(true, true));
+            assert!(!shown.contains("hunter2"), "{shown}");
+            a.key(press(KeyCode::Down));
+        }
+        let programs: Vec<_> = a
+            .snap
+            .sites
+            .sites
+            .iter()
+            .map(|s| s.program.as_deref())
+            .collect();
+        assert_eq!(programs, [Some("tool"), None, Some(spaced)]);
     }
 
     #[test]
