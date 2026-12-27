@@ -249,13 +249,15 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     )
 }
 
-/// What `background.js` says when a script in a tab ran out of time. Every released extension
-/// answers it as a plain `read_failed`, with no code of its own, so its words are the only mark.
-const TAB_STALLED: &str = "the tab didn't answer in time";
+/// What `background.js` says when a script in a tab ran out of time, or the tab was frozen. Every
+/// released extension answers both as a plain `read_failed`, with no code of its own, so its words
+/// are the only mark.
+const TAB_STALLED: [&str; 2] = ["the tab didn't answer in time", "the tab is frozen"];
 
 /// `cause` as a failure when a step in the user's browser got no answer in time. An action's step
 /// whose answer was lost (ADR 0043) may have been done, and the run it started has been told to
-/// end. A page read, which changes nothing, is `timed_out`: the tab stalled, or nothing came back.
+/// end. A page read, which changes nothing, is `timed_out` when the tab stalled or nothing came
+/// back in time.
 fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     let lost = cause.downcast_ref::<ssoxy_extension::ExtensionFailed>()?;
     let silent = lost.code == ssoxy_extension::code::NO_ANSWER;
@@ -271,8 +273,12 @@ fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
         .user("is your browser still open and responding, with the ssoxy extension on?");
         return Some(f);
     }
-    let stalled = lost.code == "read_failed" && lost.message.contains(TAB_STALLED);
-    (lost.what == "read the page" && (silent || stalled)).then(|| Failure {
+    // `no_answer` also covers a host that died or hung up (`ssoxy_extension`'s `lost`): only the
+    // words of a timeout say "did not answer".
+    let late = silent && lost.message.contains("did not answer");
+    let stalled =
+        lost.code == "read_failed" && TAB_STALLED.iter().any(|said| lost.message.contains(said));
+    (lost.what == "read the page" && (late || stalled)).then(|| Failure {
         retry_after_s: Some(UNFINISHED_WAIT_S),
         ..Failure::new(Code::TimedOut, lost.to_string()).agent(
             "Call again after `retry_after_s` for this source alone, so fewer tabs load at once, \

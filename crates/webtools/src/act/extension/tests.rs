@@ -360,10 +360,18 @@ fn a_lost_answer_is_not_a_missing_extension_unless_it_was_an_action() {
     assert_eq!(f.code, ssoxy_core::code::Code::TimedOut, "{f}");
     assert_eq!(f.retry_after_s, Some(crate::failure::UNFINISHED_WAIT_S));
     assert!(f.message.contains("did not answer in time"), "{f}");
+    // A host that hung up gave no answer either, but nothing ran out of time.
+    let gone = anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+        code: "no_answer".to_owned(),
+        message: "the ssoxy native host closed the connection without answering".to_owned(),
+        what: "read the page".to_owned(),
+    });
+    let f = crate::failure::Failure::of(&gone);
+    assert_eq!(f.code, ssoxy_core::code::Code::Other, "{f}");
 }
 
-/// The tab that stalls (`read_failed` with the extension's own words for it) is `timed_out` too,
-/// and any other failed read stays `other`. The words are the extension's.
+/// A tab that stalls or is frozen (`read_failed` with the extension's own words for it) is
+/// `timed_out` too, and any other failed read stays `other`.
 #[test]
 fn a_stalled_tab_is_timed_out_and_another_failed_read_is_not() {
     let read = |message: &str| {
@@ -378,12 +386,16 @@ fn a_stalled_tab_is_timed_out_and_another_failed_read_is_not() {
         "/../extension/extension/background.js"
     ))
     .unwrap();
-    let stalled = "the tab didn't answer in time (frozen or busy)";
-    assert!(shipped.contains(stalled), "the extension's words changed");
-    let f = read(&format!(
-        "could not read shop.test in a background tab: {stalled}"
-    ));
-    assert_eq!(f.code, ssoxy_core::code::Code::TimedOut, "{f}");
+    for stalled in [
+        "the tab didn't answer in time (frozen or busy)",
+        "the tab is frozen (in a collapsed group, or by Energy Saver)",
+    ] {
+        assert!(shipped.contains(stalled), "the extension's words changed");
+        let f = read(&format!(
+            "could not read shop.test in a background tab: {stalled}"
+        ));
+        assert_eq!(f.code, ssoxy_core::code::Code::TimedOut, "{f}");
+    }
     let f =
         read("could not read shop.test in a background tab: Frame with ID 0 is showing error page");
     assert_eq!(f.code, ssoxy_core::code::Code::Other, "{f}");
