@@ -779,7 +779,8 @@ pub struct SiteSearched {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Shopped {
-    /// Every store's products, cheapest first when sorted by price.
+    /// Every store's products. Sorted by price, those whose title holds every word of the query
+    /// come first, then the rest, then `related` ones, each group cheapest first.
     pub products: Vec<Product>,
     /// What each store answered.
     pub stores: Vec<StoreAnswer>,

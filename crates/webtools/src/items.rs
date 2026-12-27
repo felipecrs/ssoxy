@@ -1081,6 +1081,15 @@ mod tests {
             related(format!("{}{}", card("Bicicleta", 1), card("Bike", 2))),
             [false, false]
         );
+        // A title that holds every word of the query is a match all the same, however it is
+        // written (`sites::holds_every_word`).
+        let shown = format!("{none}{}{}", card("SSD 1 TB", 1), card("SSD 500 GB", 2));
+        let page = Page::from_html("https://www.olx.com.br/brasil?q=x", shown);
+        let got = products(olx.read(&page, "ssd 1tb").unwrap().0, "olx", olx.style()).0;
+        assert_eq!(
+            got.iter().map(|p| p.related).collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]

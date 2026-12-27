@@ -12,17 +12,30 @@ over seven stores (ssoxy 0.17.1), none of 35 items was marked `related`, and the
 cheapest were other products (a JBL Grip, a JBL speaker, a JBL ceiling speaker, a JBL Flip 7 and a
 Galaxy Z Flip 6). Each of the five lacks a word of the query.
 
-So a price sort has three groups, each cheapest first: titles that hold every word of the query
-(case and accents aside), then titles that lack one, then what a store marks `related`. It is a
-sort, not a filter: nothing is dropped, and each store's `per_source` cut is made as before, in the
-store's own order. The cost of a wrong call is small and one-sided: a match worded otherwise (a
-title without "de", or "1 TB" for a query "1tb") comes after the other matches.
+So a price sort has three groups, each cheapest first: titles that hold every word of the query,
+then titles that lack one, then what a store marks `related`. It is a sort, not a filter: nothing
+is dropped, and each store's `per_source` cut is made as before, in the store's own order.
+
+A word is held however it is written, by rules that are the same for every store
+(`holds_every_word`, which also decides what on a "nothing found" page is a match all the same):
+
+- case and accents don't count;
+- two words written as one do ("1 TB" holds "1tb"), though two numbers are never run together;
+- so does a plural in "s" or "es";
+- a number's thousands mark doesn't count ("10.000mAh" holds "10000mah"), and a decimal stays one
+  number: "1,5L" is not "15L", and "Bluetooth 6.0" is not a "6".
+
+The rules read titles only, so an accessory or another model whose title holds every word ("Capa
+Case para JBL Flip 6") is in the first group too. Telling those apart would take lists of
+categories or models in each language, which ssoxy doesn't keep. The opposite mistake costs
+little: a match worded otherwise (a title without "de") comes after the other matches.
 
 ## A stalled read is `timed_out`, and ssoxy does not read it again
 
 A multi-store search failed to read four of eight stores (#393): two tabs "didn't answer in time
 (frozen or busy)" and one store got no answer from the extension. Both were `other`, which tells an
-agent nothing. They are now `timed_out`, with `retry_after_s`.
+agent nothing. They are now `timed_out`, with `retry_after_s`, and so is a tab the browser froze. A
+native host that died or closed the connection is not a timeout and stays `other`.
 
 ssoxy does not read the page again by itself:
 
