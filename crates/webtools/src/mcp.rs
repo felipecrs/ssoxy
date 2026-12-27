@@ -10,8 +10,8 @@ use crate::sites::Kind;
 use crate::skills::Catalog;
 use crate::tools::actions::Acting;
 use crate::tools::{
-    ASK, Allow, Ask, Cashback, Fetched, Flown, PROGRESS, Probed, Progress, Promos, Screenshot,
-    Searched, Shopped, SiteSearched, Sort, Stayed, Web,
+    ASK, Allow, Ask, CALL, Call, Cashback, Fetched, Flown, PROGRESS, Probed, Progress, Promos,
+    Screenshot, Searched, Shopped, SiteSearched, Sort, Stayed, Web, answer_by,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
@@ -339,11 +339,28 @@ impl Host {
                 .await
                 .ok()
                 .flatten(),
-            None => self
-                .0
-                .create_elicitation_with_timeout(params, Some(ASK_WITHIN))
-                .await
-                .ok(),
+            // The call answers before the host gives it up (ADR 0091), so the question is taken
+            // back just before, by rmcp's own timeout, which tells the host. That is no "no":
+            // the call's own wait ends it.
+            None => {
+                let within = answer_by().map_or(ASK_WITHIN, |at| {
+                    (at.saturating_duration_since(tokio::time::Instant::now()))
+                        .saturating_sub(Duration::from_millis(500))
+                        .min(ASK_WITHIN)
+                });
+                if within.is_zero() {
+                    return std::future::pending().await;
+                }
+                match (self.0)
+                    .create_elicitation_with_timeout(params, Some(within))
+                    .await
+                {
+                    Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
+                        std::future::pending().await
+                    }
+                    got => got.ok(),
+                }
+            }
         }
     }
 }
@@ -432,18 +449,29 @@ async fn run_with<T: serde::Serialize>(
 ) -> Result<CallToolResult, ErrorData> {
     // On the heap: in a debug build, `search_site`'s future, moved through the blocks below,
     // overflowed a tokio worker's 2 MiB stack.
-    let call = Box::pin(call);
+    let mut call = Box::pin(call);
     let task = tasks::TASK.try_with(Arc::clone).ok();
     let cancelled = cx.ct.clone();
+    // An MCP host gives a call up after a minute or two, so it answers first, unless it is a
+    // task, which the host waits for as long as it takes (ADR 0091).
+    let limit = ssoxy_core::allow::CALL_WITHIN;
+    let spent = Call::answering_within(task.is_none().then_some(limit));
     let call = async {
         if task.is_some() {
             return call.await;
         }
         tokio::select! {
-            got = call => got,
-            () = cancelled.cancelled() => Err(anyhow::anyhow!("cancelled")),
+            got = &mut call => got,
+            // Still alive here, so what it waits for is still known.
+            () = cancelled.cancelled() => Err(match spent.waiting_for() {
+                Some(code) => {
+                    Failure::new(code, "cancelled while it waited for the user").into()
+                }
+                None => anyhow::anyhow!("cancelled"),
+            }),
         }
     };
+    let call = CALL.scope(spent.clone(), call);
     let token = cx.meta.get_progress_token();
     let peer = cx.peer.clone();
     let call = async {
@@ -1018,7 +1046,9 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
     consent page in the user's browser, ssoxy brings its tab to the front, says which site and \
     what to do, and waits for the user; it never answers one and never looks for another way \
-    (another engine, a plain request). A failed call answers `isError` with an `error` object: \
+    (another engine, a plain request). It waits no longer than a host lets a call run: then the \
+    call fails with `needs_user` or `site_not_allowed`, so ask the user and call again. A failed \
+    call answers `isError` with an `error` object: \
     branch on its `code` (`needs_user`, `site_not_allowed` and `extension_not_connected` need \
     the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
@@ -1410,6 +1440,8 @@ mod tests {
         action: Option<ElicitationAction>,
         allowed: Arc<std::sync::atomic::AtomicBool>,
         asked: Arc<Mutex<Vec<String>>>,
+        /// The server took an unanswered question back.
+        withdrawn: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl rmcp::ClientHandler for Asking {
@@ -1428,13 +1460,16 @@ mod tests {
         async fn create_elicitation(
             &self,
             request: ElicitRequestParams,
-            _: rmcp::service::RequestContext<rmcp::RoleClient>,
+            context: rmcp::service::RequestContext<rmcp::RoleClient>,
         ) -> Result<ElicitResult, ErrorData> {
             let ElicitRequestParams::FormElicitationParams { message, .. } = request else {
                 panic!("a form");
             };
             self.asked.lock().unwrap().push(message);
             let Some(action) = self.action.clone() else {
+                context.ct.cancelled().await;
+                self.withdrawn
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 return std::future::pending().await;
             };
             if action == ElicitationAction::Accept {
@@ -1481,6 +1516,7 @@ mod tests {
             action,
             allowed: Arc::default(),
             asked: Arc::default(),
+            withdrawn: Arc::default(),
         }
     }
 
@@ -1576,14 +1612,28 @@ mod tests {
         assert!(host.asked.lock().unwrap().is_empty());
     }
 
+    /// #392: an MCP host gives a call up after a minute or two, and its user may not have answered
+    /// by then. The call ends first, saying what to do, and takes the question back.
     #[tokio::test(start_paused = true)]
-    async fn a_user_who_never_answers_the_host_is_left_after_five_minutes() {
+    async fn a_user_who_never_answers_the_host_is_left_before_the_host_gives_up() {
         let host = asking(true, None);
+        let started = tokio::time::Instant::now();
         let got = fetch_unallowed(host.clone()).await;
+        let waited = started.elapsed();
+        assert!(waited < std::time::Duration::from_secs(60), "{waited:?}");
         assert_eq!(got.is_error, Some(true));
         let error = &got.structured_content.unwrap()["error"];
         assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert_eq!(error["host"], "gated.example", "{error}");
+        assert!(
+            error["user"]
+                .as_str()
+                .unwrap()
+                .contains("Allow gated.example")
+        );
         assert_eq!(host.asked.lock().unwrap().len(), 1);
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert!(host.withdrawn.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]

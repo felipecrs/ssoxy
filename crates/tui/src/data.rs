@@ -7,8 +7,15 @@ use crate::logcache;
 use crate::tabs::{catalog, extension, health, services, settings, sites};
 use serde_json::Value;
 use ssoxy_core::log::{self, Timestamp};
-use std::path::PathBuf;
+use ssoxy_core::settings::Config;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// [`Config::load`] for the dashboard, whose errors end up on the screen: they say where the file
+/// breaks and never quote a value, which may be a command's token (AGENTS.md).
+pub fn read_config(path: &Path) -> anyhow::Result<Config> {
+    Config::load(path).map_err(|e| anyhow::Error::msg(Config::unreadable(path, &e)))
+}
 
 /// Where the dashboard reads, and what it asks the machine. Plain functions for the two questions
 /// that touch other processes, so a test answers them without any.
@@ -351,7 +358,7 @@ impl Loader {
                 (p.config.clone(), p.settings.clone(), p.notify.clone())
             }
             _ => {
-                let config = Arc::new(ssoxy_core::settings::Config::load(&env.config));
+                let config = Arc::new(read_config(&env.config));
                 let settings = Arc::new(settings::load(env, &config));
                 let notify = (*config).as_ref().ok().and_then(|c| {
                     let notify = c.settings(None).get("notify")?.as_str()?.to_owned();

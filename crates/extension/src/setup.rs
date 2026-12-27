@@ -315,15 +315,17 @@ fn gather(sites: &[(String, Url)], wanted: bool, web: Option<WebUse>) -> Facts {
     let mut checked = Vec::new();
     let mut unchecked = Vec::new();
     // `allow` first: the extension is asked about a site's cookies only once ssoxy may use them.
-    let listed = ssoxy_core::allow::Allow::load();
-    let allow = match &listed {
-        Ok(list) => Ok(list.count()),
-        Err(e) => Err(config_problem(e)),
-    };
+    let listed = ssoxy_core::settings::Paths::get()
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|paths| allow_list(&paths.config));
+    let allow = listed
+        .as_ref()
+        .map(ssoxy_core::allow::Allow::count)
+        .map_err(String::clone);
     for (name, url) in sites {
         let name = name.clone();
         match &listed {
-            Err(e) => checked.push((name, Allowed::Unknown(format!("{e:#}")))),
+            Err(e) => checked.push((name, Allowed::Unknown(e.clone()))),
             Ok(list) if list.check(url).is_err() => {
                 let host = url.host_str().unwrap_or_default().to_owned();
                 checked.push((name, Allowed::NotInAllow(host)));
@@ -344,10 +346,15 @@ fn gather(sites: &[(String, Url)], wanted: bool, web: Option<WebUse>) -> Facts {
     }
 }
 
-/// Why the config file can't be read, for `missing`. The parser quotes the value it refused, and an
-/// address in it may carry a password.
-fn config_problem(e: &anyhow::Error) -> String {
-    ssoxy_core::log::redact_urls(&format!("{e:#}"))
+/// The allow list of the config file at `path`, or why there is none, for `missing` and the report,
+/// which the dashboard draws too: a file that doesn't load is said by line and column, never with
+/// the value the parser quotes, which may be a command's token.
+fn allow_list(path: &std::path::Path) -> Result<ssoxy_core::allow::Allow, String> {
+    let config = ssoxy_core::settings::Config::load(path)
+        .map_err(|e| ssoxy_core::settings::Config::unreadable(path, &e))?;
+    // This error names the entry of `allow` that is no host; an address there may hold a password.
+    ssoxy_core::allow::Allow::of(&config)
+        .map_err(|e| ssoxy_core::log::redact_urls(&format!("{e:#}")))
 }
 
 /// Whether the local log says the user ran `ssoxy web`, or an MCP host called its tools.
@@ -893,26 +900,23 @@ mod tests {
         assert!(!text.contains("Next:"), "{text}");
     }
 
-    /// The parser quotes the value it refused, and an address in it may hold a password.
+    /// `missing` and the report show this, in a terminal and in the dashboard. The parser quotes
+    /// the value it refused, which may be a token, and an entry of `allow` may hold a password.
     #[test]
-    fn the_config_error_in_missing_keeps_no_password_of_an_address() {
-        let file = std::env::temp_dir().join(format!("ssoxy-setup-{}.jsonc", std::process::id()));
-        std::fs::write(
-            &file,
-            r#"{"sites": {"a": {"url": "https://a.test", "login-url": "https://me:hunter2@"}}}"#,
-        )
-        .unwrap();
-        let e = ssoxy_core::settings::Config::load(&file).unwrap_err();
-        let _ = std::fs::remove_file(&file);
-        assert!(
-            format!("{e:#}").contains("hunter2"),
-            "the parser no longer quotes: {e:#}"
-        );
-        let mut f = facts(vec![connected_chrome()], vec![]);
-        f.allow = Err(config_problem(&e));
-        let (text, missing, _) = report(&f, false);
-        assert!(missing[0].contains("is not a URL"), "{missing:?}");
-        assert!(!text.contains("hunter2"), "{text}");
+    fn why_the_allow_list_cannot_be_read_holds_no_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("setup.jsonc");
+        for (config, says) in [
+            (
+                r#"{"sites": {"a": {"url": "https://a.test", "command": "tool --token hunter2"}}}"#,
+                "on line 1 column",
+            ),
+            (r#"{"allow": ["https://me:hunter2@a.test"]}"#, "allow: "),
+        ] {
+            std::fs::write(&file, config).unwrap();
+            let why = allow_list(&file).unwrap_err();
+            assert!(why.contains(says) && !why.contains("hunter2"), "{why}");
+        }
     }
 
     #[test]
