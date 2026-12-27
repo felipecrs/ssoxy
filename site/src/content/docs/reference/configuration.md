@@ -171,8 +171,8 @@ read-only, give it certain paths only, or both.
 | Key | What it does |
 |---|---|
 | `read-only` | `true`: `GET` and `HEAD` only. |
-| `paths` | The only paths that get your session. `/api/projects` is that path alone, `/api/projects/*` also everything below it. Default: every path. |
-| `post` | Paths a `read-only` host also takes a `POST` on, written as `paths` are. |
+| `paths` | The only paths that get your session, apart from a `POST` to a `post` path. `/api/projects` is that path alone, `/api/projects/*` also everything below it. Default: every path. |
+| `post` | Paths a `read-only` host also takes a `POST` on, written as `paths` are. That `POST` gets your session even if `paths` doesn't list the path. |
 
 - A key is a host as `allow` writes it, or `*`. One entry counts for a host: its own, else the
   closest `*.domain`, else `*`. It replaces the wider one, it doesn't add to it: under a read-only

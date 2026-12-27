@@ -34,9 +34,9 @@ A top-level `limits` key in the config file, by host:
 }
 ```
 
-- `read-only` lets `GET` and `HEAD` through. `paths` names the only paths that get the session.
-  `post` names paths a read-only host also takes a `POST` on, because many reads are one: an MCP
-  server's [streamable HTTP endpoint](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http)
+- `read-only` lets `GET` and `HEAD` through. `paths` names the only paths that get the session,
+  apart from a `POST` to a `post` path. `post` names paths a read-only host also takes a `POST` on,
+  because many reads are one: an MCP server's [streamable HTTP endpoint](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http)
   takes every message as a `POST`, and so does
   [Grafana's data source query API](https://grafana.com/docs/grafana/latest/developer-resources/api-reference/http-api/api-legacy/data_source/#query-a-data-source).
 - One entry counts for a host: its own, else the closest `*.domain`, else `*`. It only narrows:
