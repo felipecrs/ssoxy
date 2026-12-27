@@ -71,3 +71,22 @@ provider (at most 5), the place's address and neighborhood, and `warnings`:
 - A place whose page loads no offers (the section is a heading with nothing under it) is reported
   as such on the place; in ssoxy's own browser the read waits for an offer first (`place.wait`).
 - `fetch` of a place's page is unchanged: it still returns the page as Markdown, offers or not.
+
+## Amendment (2026-12-27): the links repeat what was asked
+
+The claim that the page rewrites the `ts` of every link to what it priced was wrong. Measured with
+plain requests for Itaim Bibi, 1 adult, on 2026-12-27:
+
+| `ts` asked | The page's date box | The `ts` of its links |
+|---|---|---|
+| 26 to 28 January 2027 | 26 to 28 January 2027 | 26 to 28 January 2027 |
+| 10 to 12 January 2026 (past), list | 27 to 28 January 2027 | 10 to 12 January 2026 |
+| 10 to 12 January 2026 (past), a place | 23 to 25 March 2027 | 10 to 12 January 2026 |
+
+So a trip Google did not take showed as taken, with no caveat (#151). The same pages say what they
+priced in attributes: `data-default-days="2027-01-27,2027-01-28"` on the date box, and
+`data-adults="1"` on the guest picker, present on the list and on a place's page. `page` in
+`google-hotels.jsonc` now reads those, on the list and on each place's page it opens (`place.page`),
+so the objections under "Alternatives" to reading the date field (no year, a month word, a counter
+with no stable name) do not apply to them. The `protobuf` read rule stays for other sites; no
+built-in site uses it now.

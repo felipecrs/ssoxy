@@ -7,11 +7,12 @@ use crate::browser::{Browse, Load};
 use crate::failure::{Code, Failure};
 use crate::items::{self, OFFERS_MAX, Stay, StayOffer};
 use crate::mcp::{STAYS_OPENED_MAX, STAYS_PER_SITE_MAX};
-use crate::sites::{ADULTS_MAX, Item, Kind, Site, Trip};
+use crate::sites::{ADULTS_MAX, Item, Kind, Rules, Site, Trip};
 use anyhow::Result;
 use futures_util::future::join_all;
 use jiff::civil::Date;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use url::Url;
 
 /// A place's cheapest offer is flagged when it is under this share of the median of the other
@@ -249,17 +250,22 @@ pub fn trip(checkin: &str, checkout: &str, adults: u8) -> Result<Trip> {
     Ok(Trip::new(checkin, checkout, adults))
 }
 
-/// What `s`'s results `page` says it priced. Nothing for a site whose definition reads none.
-fn observed(s: &Site, about: &Item) -> Option<Observed> {
+/// What a page says it priced, read with the rules `reads` (a results page's, or a place's own):
+/// nothing for a definition that reads none of the trip.
+fn observed(
+    reads: &BTreeMap<String, Rules>,
+    assumed: Option<u8>,
+    about: &Item,
+) -> Option<Observed> {
     if !["checkin", "checkout", "adults"]
         .iter()
-        .any(|k| s.page.contains_key(*k))
+        .any(|k| reads.contains_key(*k))
     {
         return None;
     }
     // A page that names its dates but not its guests means the guests the site assumes.
     let adults = (about.get("adults").and_then(|n| n.parse().ok()))
-        .or_else(|| about.contains_key("checkin").then_some(s.adults).flatten());
+        .or_else(|| about.contains_key("checkin").then_some(assumed).flatten());
     Some(Observed {
         checkin: about.get("checkin").cloned(),
         checkout: about.get("checkout").cloned(),
@@ -267,15 +273,20 @@ fn observed(s: &Site, about: &Item) -> Option<Observed> {
     })
 }
 
-/// Where the page's prices are not for the trip asked.
-fn differences(trip: &Trip, s: &Site, o: &Observed) -> Vec<String> {
+/// Where the prices of `page` ("its page") are not for the trip asked.
+fn differences(
+    page: &str,
+    trip: &Trip,
+    reads: &BTreeMap<String, Rules>,
+    o: &Observed,
+) -> Vec<String> {
     let mut out = Vec::new();
     let (checkin, checkout) = (trip.checkin.to_string(), trip.checkout.to_string());
     let differs = |seen: &Option<String>, asked: &String| seen.as_ref().is_some_and(|d| d != asked);
     if differs(&o.checkin, &checkin) || differs(&o.checkout, &checkout) {
         let day = |d: &Option<String>| d.clone().unwrap_or_else(|| "?".into());
         out.push(format!(
-            "its page priced {} to {}, not the {checkin} to {checkout} asked: its prices are \
+            "{page} priced {} to {}, not the {checkin} to {checkout} asked: its prices are \
              for other nights",
             day(&o.checkin),
             day(&o.checkout)
@@ -283,16 +294,16 @@ fn differences(trip: &Trip, s: &Site, o: &Observed) -> Vec<String> {
     }
     if let Some(n) = o.adults.filter(|n| *n != trip.adults) {
         out.push(format!(
-            "its page priced {}, not the {} asked",
+            "{page} priced {}, not the {} asked",
             adults(n),
             adults(trip.adults)
         ));
     }
-    if s.page.contains_key("checkin") && o.checkin.is_none() {
-        out.push("its page did not say which dates it priced".into());
+    if reads.contains_key("checkin") && o.checkin.is_none() {
+        out.push(format!("{page} did not say which dates it priced"));
     }
-    if s.page.contains_key("adults") && o.adults.is_none() {
-        out.push("its page did not say how many adults it priced for".into());
+    if reads.contains_key("adults") && o.adults.is_none() {
+        out.push(format!("{page} did not say how many adults it priced for"));
     }
     out
 }
@@ -409,9 +420,9 @@ impl<B: Browse + 'static> Web<B> {
                                 trip.nights()
                             ));
                         }
-                        seen = observed(s, &about);
+                        seen = observed(&s.page, s.adults, &about);
                         if let Some(o) = &seen {
-                            caveats.extend(differences(trip, s, o));
+                            caveats.extend(differences("its page", trip, &s.page, o));
                         }
                         // Places with a price before those without (ads alone, which Google
                         // lists first), kept in order.
@@ -479,8 +490,17 @@ impl<B: Browse + 'static> Web<B> {
         .await;
         for (stay, read) in stays.iter_mut().zip(reads) {
             let Some((site, read)) = read else { continue };
+            // Where the place's page priced another trip than asked.
+            let mut off = Vec::new();
             let place = match read {
-                Ok((offers, about)) => items::place(offers, about, site.style()),
+                Ok((offers, about)) => {
+                    if let Some(p) = &site.place
+                        && let Some(o) = observed(&p.page, site.adults, &about)
+                    {
+                        off = differences("its own page", trip, &p.page, &o);
+                    }
+                    items::place(offers, about, site.style())
+                }
                 Err(e) => {
                     let why = Failure::of(&e).message;
                     stay.warnings
@@ -498,6 +518,7 @@ impl<B: Browse + 'static> Web<B> {
                 );
                 continue;
             }
+            stay.warnings.append(&mut off);
             let currency = stay.currency.clone().unwrap_or_default();
             stay.warnings
                 .extend(warnings(&place.offers, &currency, trip.adults));
@@ -707,6 +728,54 @@ mod tests {
         let e = got.sites[0].error.as_ref().unwrap();
         assert_eq!((e.code, e.status), (Code::HttpStatus, Some(403)));
         assert!(e.via.is_none() && got.via.method != "extension");
+    }
+
+    /// Google could not take the dates asked (they had passed) and priced other nights, but the
+    /// links it built went on saying the dates asked: only its date box says what it priced.
+    #[tokio::test]
+    async fn a_page_that_priced_other_nights_than_its_links_say_is_said_to() {
+        let w = web(vec![(
+            "www.google.com",
+            fixture("google-hotels-other-dates.html"),
+        )]);
+        let trip = on("2026-01-10", "2026-01-12", 1);
+        let got = (w.stays("Itaim Bibi", &trip, true, &[], Sort::Price, 10, 0))
+            .await
+            .unwrap();
+        let site = &got.sites[0];
+        assert_eq!(site.observed, seen("2027-01-27", "2027-01-28", 1));
+        assert!(
+            (site.caveats.iter())
+                .any(|c| c.starts_with("its page priced 2027-01-27 to 2027-01-28, not the")),
+            "{:?}",
+            site.caveats
+        );
+    }
+
+    #[tokio::test]
+    async fn a_place_page_that_priced_other_nights_says_so_on_its_place() {
+        let mut place = fixture("google-hotels-place.html");
+        place.html = place
+            .html
+            .replace("2026-12-14,2026-12-16", "2027-03-23,2027-03-25");
+        let w = web(vec![
+            ("www.google.com", fixture("google-hotels-trip.html")),
+            (GRAN, place),
+        ]);
+        let trip = on("2026-12-14", "2026-12-16", 1);
+        let got = (w.stays("Itaim Bibi", &trip, true, &[], Sort::Price, 10, 3))
+            .await
+            .unwrap();
+        // The results priced the trip; only the place's own page did not.
+        assert!(got.sites[0].caveats.is_empty());
+        let gran = &got.stays[2];
+        assert_eq!(
+            gran.warnings,
+            [
+                "its own page priced 2027-03-23 to 2027-03-25, not the 2026-12-14 to 2026-12-16 \
+                 asked: its prices are for other nights"
+            ]
+        );
     }
 
     /// The address the saved list gives Gran Chevalier Hotel, which the saved place page is for.

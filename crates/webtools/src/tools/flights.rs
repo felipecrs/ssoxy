@@ -9,6 +9,7 @@ use anyhow::Result;
 use futures_util::future::join_all;
 use jiff::civil::Date;
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Flown {
@@ -92,6 +93,9 @@ impl Flown {
                 facts.push(format!("{}–{}", net(d), net(a)));
             }
             facts.extend(f.duration.as_deref().map(net));
+            if let (Some(from), Some(to)) = (&f.from, &f.to) {
+                facts.push(format!("{}–{}", net(from), net(to)));
+            }
             facts.extend(f.stops.map(|n| match n {
                 0 => "direct".to_owned(),
                 1 => "1 stop".to_owned(),
@@ -204,6 +208,29 @@ pub fn journey(
     })
 }
 
+/// The airports `flights` say they fly that are not `asked`, as a caveat: a site may read a code
+/// it doesn't know as another place, and a city code (SAO) covers several airports.
+fn off_route(
+    flights: &[Flight],
+    asked: &str,
+    verb: &str,
+    code: fn(&Flight) -> Option<&str>,
+) -> Option<String> {
+    let seen: BTreeSet<&str> = flights.iter().filter_map(code).collect();
+    let others: Vec<&str> = (seen.iter().copied()).filter(|c| *c != asked).collect();
+    if others.is_empty() {
+        return None;
+    }
+    let which = match seen.contains(asked) {
+        true => "some of its flights",
+        false => "its flights",
+    };
+    Some(format!(
+        "{which} {verb} {}, not {asked} as asked: check that this is the route you meant",
+        others.join(", ")
+    ))
+}
+
 impl<B: Browse + 'static> Web<B> {
     /// Searches `sites` (every default flight search site when empty) side by side for
     /// `journey`. `adults_named` says the agent asked for a number of adults, which a site whose
@@ -261,6 +288,10 @@ impl<B: Browse + 'static> Web<B> {
                 caveats.extend(s.adults_caveat(journey.adults, adults_named, "passengers"));
                 let (found, total, price_level, error) = match got {
                     Ok(((mut found, total), mut about)) => {
+                        let (from, to) = (&journey.from, &journey.to);
+                        caveats
+                            .extend(off_route(&found, from, "leave from", |f| f.from.as_deref()));
+                        caveats.extend(off_route(&found, to, "land at", |f| f.to.as_deref()));
                         found.truncate(per_site);
                         {
                             let level = about.remove("price_level");
@@ -364,6 +395,37 @@ mod tests {
             got.sites[0].caveats,
             ["its address can't say how many adults: its prices are for 1"]
         );
+    }
+
+    /// Google read "XXQ" as a station in Budapest and listed flights from BUD.
+    #[tokio::test]
+    async fn flights_on_another_route_than_asked_say_so() {
+        let html = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/google-flights-other-route.html"
+        ))
+        .unwrap();
+        let w = web(vec![(
+            "www.google.com",
+            Page::from_html("about:blank", html),
+        )]);
+        let trip = journey("XXQ", "GRU", "2099-01-26", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        let f = &got.flights[0];
+        assert_eq!(
+            (f.from.as_deref(), f.to.as_deref()),
+            (Some("BUD"), Some("GRU"))
+        );
+        assert_eq!(
+            got.sites[0].caveats,
+            [
+                "its flights leave from BUD, not XXQ as asked: check that this is the route you \
+                 meant"
+            ]
+        );
+        assert!(got.markdown().contains("BUD–GRU"), "{}", got.markdown());
     }
 
     #[tokio::test]
