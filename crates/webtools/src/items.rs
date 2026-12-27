@@ -122,6 +122,10 @@ pub struct Product {
     /// Not a match: the store found nothing for the query and shows other products.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub related: bool,
+    /// The title lacks a word of the query (`sites::holds_every_word`). Set by a search
+    /// across stores, for its sort by price.
+    #[serde(skip)]
+    pub loose: bool,
 }
 
 /// Why a product comes without a price: `out_of_stock` (the store says it can't be bought now),
@@ -544,6 +548,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         installments: i.remove("installments"),
         sponsored: i.contains_key("sponsored"),
         related: i.contains_key("related"),
+        loose: false,
     })
 }
 
@@ -1088,6 +1093,15 @@ mod tests {
         assert_eq!(
             related(format!("{}{}", card("Bicicleta", 1), card("Bike", 2))),
             [false, false]
+        );
+        // A title that holds every word of the query is a match all the same, however it is
+        // written (`sites::holds_every_word`).
+        let shown = format!("{none}{}{}", card("SSD 1 TB", 1), card("SSD 500 GB", 2));
+        let page = Page::from_html("https://www.olx.com.br/brasil?q=x", shown);
+        let got = products(olx.read(&page, "ssd 1tb").unwrap().0, "olx", olx.style()).0;
+        assert_eq!(
+            got.iter().map(|p| p.related).collect::<Vec<_>>(),
+            [false, true]
         );
     }
 
