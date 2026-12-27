@@ -1051,7 +1051,11 @@ impl<B: Browse> Web<B> {
         Loaded {
             tiers,
             method: self.method.to_owned(),
-            started_by: match pages.iter().any(|(_, own)| *own) {
+            // Under the extension, ssoxy's own browser only when it loaded every page a browser
+            // did: with one in the user's, their session may be in the answer.
+            started_by: match pages.iter().any(|(_, own)| *own)
+                && !pages.contains(&(Tier::Browser, false))
+            {
                 true => StartedBy::Ssoxy,
                 false => self.browser.via().into(),
             },
@@ -6686,6 +6690,12 @@ pub(crate) mod tests {
         let plain = web_with(Via::User, fake());
         let got = plain.fetch("https://shop.test/", Extract::Auto, 0, 100);
         assert_eq!(got.await.unwrap().via.started_by, StartedBy::User);
+        // Some pages in the user's browser, some in ssoxy's with no session: their session may be
+        // in the answer.
+        let pages: std::collections::BTreeSet<_> =
+            [(Tier::Browser, true), (Tier::Browser, false)].into();
+        let mixed = TIERS.scope(std::cell::RefCell::new(pages), plain.loaded());
+        assert_eq!(mixed.await.started_by, StartedBy::User);
         // A failure of a load says it too.
         let render = web_with(Via::Own, Fake::default()).with_method("extension");
         let e = render

@@ -136,6 +136,9 @@ pub(crate) struct Quiet {
     /// Without any cookie, and unable to reach this machine or its network: for the pages the
     /// user's browser refused (ADR 0066).
     anonymous: wreq::Client,
+    /// Without any cookie, and kept off this machine and its network too: for a host outside
+    /// `allow` in a load kept public (ADR 0094), where a fake-IP VPN's addresses count as public.
+    outside: wreq::Client,
     /// The hosts the anonymous client may reach whatever their address: only a test's, whose server
     /// is on the loopback.
     reachable: Vec<String>,
@@ -221,10 +224,15 @@ impl Quiet {
             .build()
             .context("building the quiet client")
         };
+        let public_only = |fake_ip| PublicOnly {
+            reachable: reachable.clone(),
+            fake_ip,
+        };
         Ok(Quiet {
             session: build(Some(&jar), None)?,
             bare: build(None, None)?,
-            anonymous: build(None, Some(PublicOnly(reachable.clone())))?,
+            anonymous: build(None, Some(public_only(false)))?,
+            outside: build(None, Some(public_only(true)))?,
             reachable,
             jar,
             // The config's `--lang`, else the machine's own, as the browser's default is.
@@ -352,11 +360,8 @@ impl Quiet {
             // A redirect inside a host is the same page load; only a new host is paced, as the
             // caller paced the first.
             let there = at.host_str().unwrap_or_default();
-            if !anonymous
-                && load.public_outside_scope
-                && !load.scope.allows(there)
-                && crate::guard::private(&at).await
-            {
+            let kept_public = !anonymous && load.public_outside_scope && !load.scope.allows(there);
+            if kept_public && crate::guard::private(&at).await {
                 return Err(crate::guard::not_allowed_here(&at));
             }
             if hop > 0 && there != host {
@@ -369,6 +374,8 @@ impl Quiet {
                     reach(&at, &self.reachable)?;
                     &self.anonymous
                 }
+                // Its resolver too: the name may answer differently than it just did.
+                (false, _) if kept_public => &self.outside,
                 (false, true) => &self.bare,
                 (false, false) => &self.session,
             };
@@ -496,17 +503,29 @@ pub(crate) fn only_public(
         .collect()
 }
 
-/// The anonymous client's resolver: the system's, minus every address that is not the public
-/// internet's. What the client connects to is what this returned, so a name that resolves to a
-/// private address, and a name that resolves to one only on the second look, never reach it.
-struct PublicOnly(Vec<String>);
+/// The resolver of the clients kept off private addresses: the system's, minus every address that
+/// is not the public internet's. What the client connects to is what this returned, so a name that
+/// resolves to a private address, and a name that resolves to one only on the second look, never
+/// reach it.
+struct PublicOnly {
+    /// The names let through whatever their address: a test's.
+    reachable: Vec<String>,
+    /// Lets [`crate::guard::fake_ip`] addresses through too.
+    fake_ip: bool,
+}
 
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
-        let reachable = self.0.clone();
+        let (reachable, fake_ip) = (self.reachable.clone(), self.fake_ip);
         Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public = only_public(found.collect(), name.as_str(), &reachable);
+            let found: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            let public = match fake_ip {
+                true => found
+                    .into_iter()
+                    .filter(|a| public(a.ip()) || crate::guard::fake_ip(a.ip()))
+                    .collect(),
+                false => only_public(found, name.as_str(), &reachable),
+            };
             if public.is_empty() {
                 return Err(std::io::Error::other(format!(
                     "{name} resolves only to addresses on this machine or its network"
@@ -1371,6 +1390,18 @@ mod tests {
         let both = load(&["localhost", "127.0.0.1"]);
         let page = q.fetch(&url("localhost", "/go"), &both, &paced).await;
         assert!(page.unwrap().html.contains("inside"));
+    }
+
+    /// A name can answer a public address when it is checked and a private one when the client
+    /// looks again (DNS rebinding), so the client for a host kept public resolves for itself.
+    #[tokio::test]
+    async fn the_client_for_a_host_kept_public_connects_to_no_private_address() {
+        let (port, hits) = serve(|_, _, _| html("<main>inside</main>")).await;
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        let sent = q.outside.get(format!("http://localhost:{port}/")).send();
+        let said = format!("{:?}", sent.await.unwrap_err());
+        assert!(said.contains("this machine or its network"), "{said}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

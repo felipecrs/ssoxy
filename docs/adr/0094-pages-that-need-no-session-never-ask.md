@@ -30,8 +30,9 @@ the code, a refused page got no answer without the session when:
    no cookies.
 3. **The answer says how it loaded**: `via.tiers`, and `started_by: ssoxy` for the own browser.
 4. **An answer is a page nothing questions**: no captcha, sign-in, consent, subscription or block
-   mark, no password field, some text, a 2xx, 404 or 410 status, and, when a site entry reads it,
-   something the entry can read. Anything else asks for the click, as before. The own browser is
+   mark, no password field, some text, a 2xx status, and, when a site entry reads it, something the
+   entry can read. A 404 is not an answer: a private page (a private repository, say) answers it to
+   a visitor with no session. Anything else asks for the click, as before. The own browser is
    never tried against a check the quiet client met.
 5. **The own browser is kept off private addresses** by a proxy inside ssoxy (`guard.rs`). The
    browser sends every connection to it, and it resolves each name itself and connects only to the
@@ -114,10 +115,11 @@ each frame, in the own browser and in the quiet client. A local development serv
 `ssoxy allow add localhost`.
 
 These loads don't go through the proxy: it forwards no plain `http`, which a development server
-usually is, and it would replace a company proxy the browser needs. So this check is weaker than the
-proxy's in two ways. A name that answers with a public address first and a private one on the
-browser's own lookup gets through (DNS rebinding). And only documents are checked, not what a page
-then fetches.
+usually is, and it would replace a company proxy the browser needs. So in the browser this check is
+weaker than the proxy's in two ways. A name that answers with a public address first and a private
+one on the browser's own lookup gets through (DNS rebinding). And only documents are checked, not
+what a page then fetches. The quiet client has neither gap: it resolves such a host through the
+same filter as it connects, and fetches one document.
 
 ## What is left
 

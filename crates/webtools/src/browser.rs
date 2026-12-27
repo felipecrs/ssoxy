@@ -1062,8 +1062,8 @@ fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
 
 /// Why a page read with no session is no answer: a mark takes it for a check, a sign-in, a consent
 /// page or a block, it asks for a password, it shows no text, or the site refused it or failed to
-/// serve it. Each could differ with the user's session, and is theirs to allow (ADR 0066). A page
-/// that isn't there (404, 410) is what the site says to anyone. `None` for an answer.
+/// serve it. Each could differ with the user's session, and is theirs to allow (ADR 0066): a 404
+/// too, which a private page answers to a visitor with no session. `None` for an answer.
 fn questioned(page: &Page, marks: &Marks) -> Option<String> {
     if let Err(refused) = marks.check(page, false) {
         return Some(refused.what().to_owned());
@@ -1074,9 +1074,8 @@ fn questioned(page: &Page, marks: &Marks) -> Option<String> {
         return Some("the browser's error page".to_owned());
     }
     // A browser that did not say the status (0) read the page all the same.
-    let served = (200..300).contains(&page.status)
-        || matches!(page.status, 404 | 410)
-        || (page.status == 0 && page.tier == Tier::Browser);
+    let served =
+        (200..300).contains(&page.status) || (page.status == 0 && page.tier == Tier::Browser);
     if !served {
         return Some(format!("the site answered HTTP {}", page.status));
     }
@@ -2662,8 +2661,9 @@ pub(crate) mod tests {
             assert!(why.contains("needs a browser"), "{why}");
         }
         assert_eq!(hits.load(Ordering::Relaxed), 1);
-        // A page that isn't there is what the site says to anyone.
-        assert_eq!(b.anonymous(&at(gone), &may).await.unwrap().status, 404);
+        // A private page says it isn't there to a visitor with no session: the user's to allow.
+        let why = b.anonymous(&at(gone), &may).await.unwrap_err();
+        assert_eq!(why.as_deref(), Some("the site answered HTTP 404"));
     }
 
     #[test]
@@ -2682,8 +2682,8 @@ pub(crate) mod tests {
         };
         let text = "<main>".to_owned() + &"words of the page ".repeat(20) + "</main>";
         let marks = Marks::default();
-        // A page that isn't there is what the site says to anyone; 0 is a browser that didn't say.
-        for status in [0, 200, 404, 410] {
+        // 0 is a browser that didn't say.
+        for status in [0, 200] {
             assert_eq!(questioned(&page(status, &text), &marks), None, "{status}");
         }
         // The browser's own error page says 0 too.
@@ -2693,7 +2693,7 @@ pub(crate) mod tests {
         };
         assert!(questioned(&error, &marks).is_some());
         // Another error status is what the site said to nobody: it may say another to the user.
-        for status in [301, 401, 403, 429, 500] {
+        for status in [301, 401, 403, 404, 410, 429, 500] {
             assert!(
                 questioned(&page(status, &text), &marks).is_some(),
                 "{status}"

@@ -26,9 +26,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::{Host, Url};
 
+/// Whether `ip` is in `198.18.0.0/15`, from which a VPN with fake-IP DNS answers every name.
+pub(crate) fn fake_ip(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(a) if a.octets()[0] == 198 && a.octets()[1] & 0xfe == 18)
+}
+
 /// Whether `url` is at an address of this machine or its network: written as one, `localhost`, or
-/// a name that resolves to one now. For a name, `198.18.0.0/15` doesn't count: a VPN with fake-IP
-/// DNS answers every name from it.
+/// a name that resolves to one now. For a name, [`fake_ip`] addresses don't count.
 ///
 /// shortcut: the browser resolves the name again, so one that answers differently the second time
 /// gets through. Send this browser through [`Guard`] too once it forwards plain `http` and a
@@ -47,8 +51,7 @@ pub(crate) async fn private(url: &Url) -> bool {
     let Ok(found) = tokio::net::lookup_host((name, 0)).await else {
         return false;
     };
-    let fake = |ip: IpAddr| matches!(ip, IpAddr::V4(a) if a.octets()[0] == 198 && a.octets()[1] & 0xfe == 18);
-    found.map(|a| a.ip()).any(|ip| !public(ip) && !fake(ip))
+    found.map(|a| a.ip()).any(|ip| !public(ip) && !fake_ip(ip))
 }
 
 /// The failure of a load that would have reached this machine or its network for a host outside
@@ -166,7 +169,6 @@ async fn serve(
     };
     let line = String::from_utf8_lossy(&head[..end]);
     let target = (line.strip_prefix("CONNECT ")).and_then(|l| l.split_once(' '));
-    // A plain request says the whole URL: its host is noted, so that it counts as asked for.
     let host_port = target.map(|(t, _)| t).and_then(split);
     let Some((host, port)) = host_port else {
         return refuse(&mut client).await;
