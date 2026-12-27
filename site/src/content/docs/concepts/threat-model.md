@@ -29,9 +29,10 @@ It depends on what else the agent has.
   method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them.
   [Screenshots](/web/screenshot/), [`web.render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)
   and [API tools](/web/api-tools/) need the host in `allow` too.
-- **Questions.** Each [action](/web/actions/) run asks in your MCP host or in an ssoxy dialog, and
-  is refused when neither can ask. The `capture` method asks before it takes your screen.
-- **A token per run.** Another program can't use the proxy ssoxy started for your command without it.
+- **A question per action.** Each [action](/web/actions/) run asks in your MCP host or in an ssoxy
+  dialog, and is refused when neither can ask.
+- **A token per run.** Another program can't use your session through the proxy ssoxy started for
+  your command without it.
 
 No dialog asks before each use of a site you already allowed.
 
@@ -41,8 +42,9 @@ No dialog asks before each use of a site you already allowed.
   enough: `fetch` and `screenshot` load any public address without your session, query string
   included. No ssoxy setting closes both.
 - **Your local network.** With `cookies`, `capture`, `web.render` or `screenshot`, ssoxy's own
-  browser may also load addresses of your machine or network, without your session. Only the
-  [quiet fetch](/web/browsers/#the-quiet-fetch) refuses those.
+  browser may also load addresses of your machine or network. Only the
+  [load with no session under `extension`](/web/browsers/#sites-you-havent-allowed-in-the-extension)
+  refuses those.
 - **Broad entries.** `*.example.com` covers every host under it, and `*` in `allow` covers every site.
 - **A host that answers for you.** An MCP host that accepts questions on its own answers
   **Always allow** and action confirmations.
