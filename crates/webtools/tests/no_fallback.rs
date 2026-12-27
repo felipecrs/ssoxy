@@ -298,13 +298,16 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
         "{anonymous}"
     );
     assert!(!anonymous.contains("self.quiet()"), "{anonymous}");
-    // The other use of it is `hidden_hop`, which only asks where an address goes, and loads no page.
-    let hop = &functions(&file, "hidden_hop")[0];
+    // The other use of it is `landing`, which only asks where an address goes, when the load says it
+    // may, and loads no page.
+    let landing = &functions(&file, "landing")[0];
     assert!(
-        hop.contains("self.anonymous_quiet()") && hop.contains("quiet.landing("),
-        "{hop}"
+        landing.contains("load.lookup")
+            && landing.contains("self.anonymous_quiet()")
+            && landing.contains("quiet.landing("),
+        "{landing}"
     );
-    assert!(!hop.contains("self.quiet()"), "{hop}");
+    assert!(!landing.contains("self.quiet()"), "{landing}");
     assert_eq!(browser.matches("self.anonymous_quiet()").count(), 2);
     // The session's method is for ssoxy's own browser: its one use is in that arm.
     assert!(own_arm.contains("quiet.fetch("), "{own_arm}");

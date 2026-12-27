@@ -141,7 +141,8 @@ site to ask the user about. The quiet client with no session can look: it sends 
 `Anonymous::landing` follows only the redirects, stops at the first that leaves the page's scope
 without requesting it, and reads no page. A target on this machine or its network, by its address
 or by what its name resolves to, is not named: a page must not have the user asked to allow their
-router.
+router. It is not asked for a `"browser": "user"` site (ADR 0085) or an action's page: ssoxy
+requests their addresses in the user's browser alone.
 
 - A page that is no part of the session (`isolated`) goes on to the target as a page of its own,
   exactly as after a redirect the browser does show: the extension asks for the site, or the quiet
@@ -155,10 +156,18 @@ router.
 
 A tab can also show no address for a moment while it loads, on a busy machine between the blank page
 and its own. The extension up to 0.13 took that for a hop, so pages that redirect nowhere failed with
-`site_not_allowed` and `hop: true`. It now counts a hidden address only once it has lasted 1 s, and
-the binary reads a tab closed at no address once more, for the extensions already installed. A real
-hop to such a host closes its tab about a second later than before; the tab's rule still keeps it on
-the page's sites.
+`site_not_allowed` and `hop: true`. It now counts a hidden address only once it has lasted 1 s. A
+real hop to such a host closes its tab about a second later than before (and one that moves on to an
+allowed address within that second is read there); the tab's rule still keeps it on the page's sites.
+
+For the extensions already installed, the binary reads the tab once more, but only after the look,
+and only when it finds a page at the address itself: a redirect it can see, a download or a 204 is
+loaded once. Reading again first loaded every real redirect twice with the session, which spends a
+one-time link and repeats a download. Two gaps remain. A redirect that only a signed-in visitor
+gets, or only the first visit, looks like a page to the quiet client and is still loaded twice. And
+an installed extension still fails some reads on a busy machine: when the second read is false too,
+when the look can't run (the cases above that skip it), or when the address sends a visitor with no
+session to another host.
 
 In headless Chrome 159 with the machine at 100% CPU, the wrong moment lasted 80 ms at most in 12
 traced reads. Waiting for the tab to finish loading was tried first and dropped: under that load, a

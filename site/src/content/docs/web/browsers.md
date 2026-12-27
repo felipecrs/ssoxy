@@ -292,7 +292,12 @@ redirect your browser does show (so you are asked for that site, and a public pa
 session). A page that may have your session, such as one of a host in `allow` or a catalog site's
 results, is not followed: the call fails as `site_not_allowed` and names the target. It names none
 when the redirect is one a script or a `<meta>` makes, when `web.quiet` is `false`, or when a proxy
-is set. If it finds a download or an empty answer instead, the call fails as `unsupported`.
+is set. If it finds a download or an empty answer instead, the call fails as `unsupported`. ssoxy
+asks none of this for an action's page or a site with `"browser": "user"`.
+
+When the address shows a page of its own to a visitor with no session, your browser reads it once
+more, since on a busy machine the extension can take a loading tab for a redirect. A redirect that
+only your signed-in visit gets, or only the first visit (a one-time link), is then loaded twice.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
@@ -306,9 +311,9 @@ redirect follow there. Any other redirect, script navigation or meta refresh tha
 hosts is stopped before the request goes out: under the extension a rule on the reading tab blocks it,
 and the target loads as a page of its own, if you allowed it in the extension (else
 `site_not_allowed`, naming that site). A hop to one of the site's hosts that you haven't allowed in
-the extension does get the request (it is the site's), and the extension closes the tab about a
-second after it starts. Requests other than the tab's top-level loads (the page's images, scripts
-and frames) go out as on any visit.
+the extension does get the request (it is the site's), and the extension closes the tab unread
+after about a second, unless the page has moved on by then to an address it can see. Requests other
+than the tab's top-level loads (the page's images, scripts and frames) go out as on any visit.
 
 To let more hosts use your session, list them in `allow` in ssoxy's config file, the one list
 `run`, `mcp`, `request` and `cookies` read too ([Allowed sites](/reference/configuration/#allowed-sites)), or add

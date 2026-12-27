@@ -1385,6 +1385,7 @@ impl<B: Browse> Web<B> {
             marks: self.marks.clone(),
             isolated,
             anonymous: may_load_without_session(via, isolated, acting, backend),
+            lookup: may_look_up(acting, backend),
             scope,
             ..load
         };
@@ -3042,6 +3043,12 @@ fn trace_loaded(host: &str, by: &str) {
 /// turn automated clients away (`Backend::User`).
 fn may_load_without_session(via: Via, isolated: bool, acting: bool, backend: Backend) -> bool {
     via == Via::User && isolated && !acting && backend != Backend::User
+}
+
+/// Whether the quiet client may ask where a page's address goes when the extension won't say (ADR
+/// 0066, amended): not for an action's page, nor a site that only the user's browser opens.
+fn may_look_up(acting: bool, backend: Backend) -> bool {
+    !acting && backend != Backend::User
 }
 
 /// How a page loads in `via`, as [`trace`] says it: `isolated`, without the user's session.
@@ -5307,6 +5314,16 @@ pub(crate) mod tests {
     /// action reads and whose site doesn't need the user's browser loads with no session.
     #[test]
     fn only_such_a_page_may_load_without_a_session() {
+        for (acting, backend) in [
+            (false, Backend::Auto),
+            (true, Backend::Auto),
+            (false, Backend::User),
+        ] {
+            assert_eq!(
+                may_look_up(acting, backend),
+                !acting && backend == Backend::Auto
+            );
+        }
         for via in [Via::User, Via::Own] {
             for isolated in [false, true] {
                 for acting in [false, true] {

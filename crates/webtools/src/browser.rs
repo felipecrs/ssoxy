@@ -171,6 +171,10 @@ pub struct Load {
     /// and nothing questions what comes back (ADR 0066). Set for a page that has no business with
     /// the user's session: one the site's own entry doesn't read with it, and no action's.
     pub anonymous: bool,
+    /// Under the extension, ssoxy's quiet client may ask where this address goes, with no session,
+    /// when the extension closes its tab at an address it won't give. Not for a page of a site only
+    /// the user's browser opens (ADR 0085), nor for an action's.
+    pub lookup: bool,
     /// Where the tab may go. A redirect or navigation anywhere else is stopped before it is sent,
     /// and its target loads as a page of its own.
     pub scope: Scope,
@@ -293,8 +297,7 @@ impl std::error::Error for Gone {}
 /// A tab with the session was about to leave its hosts for `to`, by a redirect or a
 /// navigation: stopped before the request went out. `to` loads isolated. Under the extension
 /// [`Browse::open`] passes it on, for [`Web`](crate::tools::Web) to load `to` as a page of its own.
-/// Inside [`Browser`], `to` is the address asked when the browser hid where the tab went;
-/// [`Browser::hidden_hop`] then finds where.
+/// A tab whose address the extension hides ends in [`hidden_hop`] instead.
 #[derive(Debug)]
 pub(crate) struct Escaped {
     pub(crate) to: Url,
@@ -865,22 +868,11 @@ impl Browser {
         page
     }
 
-    /// The failure of a tab the extension closed at an address it wouldn't give, so `url`'s own:
-    /// most often a redirect to a site the user hasn't allowed, whose target the quiet client
-    /// finds with no session (ADR 0066, amended), and sometimes an address a tab shows no page of.
-    async fn hidden_hop(&self, url: &Url, load: &Load) -> anyhow::Error {
-        let landing = match self.anonymous_quiet() {
-            Some(quiet) => (quiet.landing(url, &load.scope, &self.paced).await).ok(),
-            None => None,
-        };
-        match landing {
-            // A page the session is no part of goes on there as a page of its own, as after a
-            // redirect the browser does show: the extension then asks for that site.
-            Some(Landing::At(to)) if load.isolated => Escaped { to }.into(),
-            Some(Landing::At(to)) => Hop(hop_not_allowed(url, Some(&to))).into(),
-            Some(Landing::NoPage) => no_page(url).into(),
-            Some(Landing::Here) | None => Hop(hop_not_allowed(url, None)).into(),
-        }
+    /// Where `url` goes with no session, as the quiet client finds it, when `load` may ask
+    /// (ADR 0066, amended).
+    async fn landing(&self, url: &Url, load: &Load) -> Option<Landing> {
+        let quiet = self.anonymous_quiet().filter(|_| load.lookup)?;
+        quiet.landing(url, &load.scope, &self.paced).await.ok()
     }
 
     /// The page at `url` with no session, from the quiet client, for a site the extension refused:
@@ -906,13 +898,16 @@ impl Browser {
             extra["prompt"] = json!(false);
         }
         let extra = &extra;
-        let v = read_tab(|again| async move {
+        let read = |again| async move {
             if again {
                 self.pace(url.host_str().unwrap_or_default()).await;
             }
             extension(url, read_args(load, extra.clone())).await
-        })
-        .await?;
+        };
+        let v = match read_tab(read, self.landing(url, load)).await? {
+            Ok(v) => v,
+            Err(landing) => return Err(hidden_hop(url, load.isolated, landing)),
+        };
         let mut page = page_from(&v, url);
         let kept = v["tab"].as_i64().map(|tab| Held {
             tab,
@@ -1079,10 +1074,7 @@ impl Browse for Browser {
             Err(e) => return Err(e),
         };
         match self.via {
-            // The extension may hide where a tab went, when the user didn't allow it there: `to`
-            // is then the address asked. Else the target is the caller's to load, and the
-            // extension asks for its own permission.
-            Via::User if &to == url => Err(self.hidden_hop(url, &load).await),
+            // The target is the caller's to load, and the extension asks for its own permission.
             Via::User => Err(Escaped { to }.into()),
             // The rest of the way as a page of its own, in a context without the session.
             Via::Own => {
@@ -1284,22 +1276,49 @@ async fn extension(url: &Url, read: Value) -> Result<Value> {
     tokio::task::spawn_blocking(move || ssoxy_extension::read_page(&target, &read)).await?
 }
 
-/// The [`Page`] a tab read, as `{url, title, html, status, type, linked, data, data_error, probe}`.
-/// What the extension answers a page read, asked once more (`read(true)`) when it closed the tab
-/// without saying where it went: on a busy machine a tab shows no address for a moment while it
-/// loads, which the extension took for a hop to a host the user didn't allow.
-// TODO: remove once `MIN_EXTENSION` (crates/extension/src/protocol.rs) is a release whose extension
-// waits for the address, as https://github.com/felipecrs/ssoxy/issues/394 asks.
+/// What the extension answers a page read (`read`). `Err` when it closed the tab without saying
+/// where it went, with what a request with no session then found (`landing`), for [`hidden_hop`].
+/// On a busy machine a tab also shows no address for a moment while it loads, which an installed
+/// extension takes for that: so when the address shows a page of its own, it is read once more
+/// (`read(true)`). Never otherwise: a redirect would be loaded twice with the session. One that only
+/// a signed-in visit gets looks like a page from here, and still is (PRIVACY.md).
+// TODO: remove the second read once `MIN_EXTENSION` (crates/extension/src/protocol.rs) is a release
+// whose extension waits for the address, as https://github.com/felipecrs/ssoxy/issues/394 asks.
 async fn read_tab<F: Future<Output = Result<Value>>>(
     mut read: impl FnMut(bool) -> F,
-) -> Result<Value> {
+    landing: impl Future<Output = Option<Landing>>,
+) -> Result<std::result::Result<Value, Option<Landing>>> {
+    let hidden = |v: &Value| v["escaped"] == true && v["url"].is_null();
     let v = read(false).await?;
-    match v["escaped"] == true && v["url"].is_null() {
-        true => read(true).await,
+    if !hidden(&v) {
+        return Ok(Ok(v));
+    }
+    let landing = landing.await;
+    if landing != Some(Landing::Here) {
+        return Ok(Err(landing));
+    }
+    let v = read(true).await?;
+    Ok(match hidden(&v) {
+        true => Err(landing),
         false => Ok(v),
+    })
+}
+
+/// The failure of a tab the extension closed at an address it wouldn't give, so `url`'s own, from
+/// where the address goes with no session (`landing`): most often a redirect to a site the user
+/// hasn't allowed, and sometimes an address a tab shows no page of.
+fn hidden_hop(url: &Url, isolated: bool, landing: Option<Landing>) -> anyhow::Error {
+    match landing {
+        // A page the session is no part of goes on there as a page of its own, as after a
+        // redirect the browser does show: the extension then asks for that site.
+        Some(Landing::At(to)) if isolated => Escaped { to }.into(),
+        Some(Landing::At(to)) => Hop(hop_not_allowed(url, Some(&to))).into(),
+        Some(Landing::NoPage) => no_page(url).into(),
+        Some(Landing::Here) | None => Hop(hop_not_allowed(url, None)).into(),
     }
 }
 
+/// The [`Page`] a tab read, as `{url, title, html, status, type, linked, data, data_error, probe}`.
 fn page_from(v: &Value, asked: &Url) -> Page {
     Page {
         linked: v["linked"].as_str().map(str::to_owned),
@@ -2563,29 +2582,49 @@ pub(crate) mod tests {
     }
 
     /// #394: an installed extension closes a tab on a busy machine as one at a hidden address, so
-    /// the page is read once more before that is taken for a redirect.
+    /// the page is read once more when the address shows a page of its own with no session, and
+    /// only then: a redirect the look can see is loaded once.
     #[tokio::test]
-    async fn a_tab_closed_at_no_address_is_read_once_more() {
+    async fn a_tab_closed_at_no_address_is_read_again_only_when_the_address_has_a_page() {
         let hidden = json!({ "escaped": true });
         let page = json!({ "html": "<main></main>" });
         let elsewhere = json!({ "escaped": true, "url": "https://b.example/" });
-        for (answers, reads, want) in [
-            (vec![&hidden, &page], 2, &page),
-            (vec![&hidden, &hidden], 2, &hidden),
-            (vec![&elsewhere], 1, &elsewhere),
-            (vec![&page], 1, &page),
+        let at = || Landing::At(Url::parse("https://b.example/").unwrap());
+        let here = || Some(Landing::Here);
+        for (answers, found, reads, looked, want) in [
+            (vec![&hidden, &page], here(), 2, true, Ok(&page)),
+            (vec![&hidden, &hidden], here(), 2, true, Err(here())),
+            (vec![&hidden], Some(at()), 1, true, Err(Some(at()))),
+            (
+                vec![&hidden],
+                Some(Landing::NoPage),
+                1,
+                true,
+                Err(Some(Landing::NoPage)),
+            ),
+            (vec![&hidden], None, 1, true, Err(None)),
+            (vec![&elsewhere], here(), 1, false, Ok(&elsewhere)),
+            (vec![&page], here(), 1, false, Ok(&page)),
         ] {
             let mut answers = answers.into_iter();
             let mut again = Vec::new();
-            let got = read_tab(|second| {
-                again.push(second);
-                let answer = answers.next().expect("one read too many").clone();
-                async move { Ok(answer) }
-            })
+            let asked = std::cell::Cell::new(false);
+            let got = read_tab(
+                |second| {
+                    again.push(second);
+                    let answer = answers.next().expect("one read too many").clone();
+                    async move { Ok(answer) }
+                },
+                async {
+                    asked.set(true);
+                    found
+                },
+            )
             .await
             .unwrap();
-            assert_eq!(&got, want);
+            assert_eq!(got, want.cloned());
             assert_eq!(again, [false, true][..reads]);
+            assert_eq!(asked.get(), looked);
         }
     }
 
@@ -2652,9 +2691,10 @@ pub(crate) mod tests {
             let load = Load {
                 scope: Scope::site(&url),
                 isolated,
+                lookup: true,
                 ..Load::default()
             };
-            b.hidden_hop(&url, &load).await
+            hidden_hop(&url, isolated, b.landing(&url, &load).await)
         };
         // A page the session is no part of goes on to the target, which it never requested.
         for path in ["/short", "/inside"] {
@@ -2689,6 +2729,13 @@ pub(crate) mod tests {
         let before = lock(&asked).len();
         let f = Failure::of(&hop(&without, "/short", true).await);
         assert!(f.hop && f.message.contains("doesn't name"), "{f:?}");
+        // Nor for a load that may not ask: a site of the user's browser only, an action's page.
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/short")).unwrap();
+        let load = Load {
+            scope: Scope::site(&url),
+            ..Load::default()
+        };
+        assert_eq!(fresh().landing(&url, &load).await, None);
         assert_eq!(lock(&asked).len(), before);
     }
 

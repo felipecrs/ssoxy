@@ -733,7 +733,11 @@ the gate for the session. It was also the user's say in which hosts an agent con
 machine; a session-less request to any public host, with any path and query, needs none now, as
 under `cookies` and `capture`. Pages of a site the user's own browser would have to open
 (`"browser": "user"`), an action's pages and a page a site's entry reads with the session never
-load this way. `web.quiet: false` turns it off.
+load this way. The same client also follows the redirects of an address whose tab the extension
+closed without saying where it went, to name the target (ADR 0066, amended): with no cookie,
+reading no page, with the path and query the agent gave, also for a page a site's entry reads with
+the session, and never for a `"browser": "user"` site or an action's page. `web.quiet: false` turns
+both off.
 
 ## The allow list
 
