@@ -548,13 +548,6 @@ pub(crate) fn answer_by() -> Option<tokio::time::Instant> {
     CALL.try_with(|c| c.answer_by).ok().flatten()
 }
 
-/// When the running call gives up a page still loading, if it has a limit: see [`Call`]. A task
-/// has none by then, as in `in_time`.
-fn loads_by() -> Option<tokio::time::Instant> {
-    let call = CALL.try_with(Arc::clone).ok()?;
-    call.loads_by.filter(|_| !(call.is_task)())
-}
-
 /// The running call waits for the user, until this drops.
 pub(crate) struct Pending(Option<Arc<Call>>, Code);
 
@@ -2426,10 +2419,7 @@ impl<B: Browse> Web<B> {
         // Some checks need nobody (a proof of work, a script that sets a cookie and reloads): the
         // page is past one within seconds, as in any browser. Only looking, never acting on it.
         if matches!(e, Refusal::Challenge { .. }) {
-            // A check met late in a call is still answered as one: the looks end before the
-            // load is given up as `timed_out` (`in_time`), with time to bring the tab forward.
-            let grace = tokio::time::Instant::now() + self.grace;
-            let deadline = loads_by().map_or(grace, |by| grace.min(by - POLL));
+            let deadline = tokio::time::Instant::now() + self.grace;
             match self
                 .watch(tab, url, load, &found, &mut reads, deadline)
                 .await
@@ -8087,41 +8077,6 @@ pub(crate) mod tests {
         let got = got.await;
         assert!(got.is_ok(), "{:?}", got.err());
         assert!(!released(&w).contains(&1), "{:?}", released(&w));
-    }
-
-    /// A check met as the call's time for loads runs out is still the user's to answer.
-    #[tokio::test(start_paused = true)]
-    async fn a_check_met_late_in_a_call_is_needs_user() {
-        let fake = Fake {
-            slow: Some(ssoxy_core::allow::READ_WITHIN - POLL * 2),
-            ..captcha_answered_late()
-        };
-        let w = web_with(Via::User, fake)
-            .with_grace(PASS_BY_ITSELF)
-            .attended(true);
-        let (f, _) = cut(w.search("x", Some("google"), 1)).await;
-        assert_eq!(f.code, Code::NeedsUser, "{f}");
-        assert!(f.message.contains("left the tab open"), "{f}");
-    }
-
-    /// A task has no limit on its loads: however old, a check gets its looks before the user
-    /// is asked.
-    #[tokio::test(start_paused = true)]
-    async fn a_check_met_late_in_a_task_gets_its_looks() {
-        let results = fixture("google-search.html", "https://www.google.com/search?q=x");
-        let fake = Fake {
-            pages: [("www.google.com", sorry())].into(),
-            answers: [("www.google.com", vec![results])].into(),
-            slow: Some(ssoxy_core::allow::READ_WITHIN + POLL),
-            ..Fake::default()
-        };
-        let w = web_with(Via::User, fake)
-            .with_grace(PASS_BY_ITSELF)
-            .attended(true);
-        let call = Call::until_a_task(|| true);
-        let got = CALL.scope(call, w.search("x", Some("google"), 1)).await;
-        assert_eq!(got.unwrap().results.len(), 10);
-        assert!(lock(&w.browser.fronted).is_empty());
     }
 
     /// The tab stays only when somebody was asked and the call's time ran out on them: with

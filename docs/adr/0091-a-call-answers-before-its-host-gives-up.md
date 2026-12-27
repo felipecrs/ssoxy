@@ -34,9 +34,7 @@ What a server can do to keep a host waiting, and why none of it works for every 
   that it no longer needs them. One tab stays per host: of two, the one held first. The
   extension closes it after six minutes in any case.
 - A check that passes by itself still gets its 8 seconds of looks, so a call that meets one late
-  can answer that much after the 45. In a call that is no task, the looks end 2 seconds before the
-  [limit on loads](#page-loads-end-too-amended-2026-12-27), so a check met more than 90 seconds in
-  gets fewer of them, or none, and is answered as `needs_user` rather than `timed_out`.
+  can answer that much after the 45.
 - The question to the host is withdrawn half a second before. That is no "no": the next call asks
   again. (rmcp tells the host a request is over only when rmcp's own timeout ends it.)
 - The `ssoxy request` that an API tool starts waits no longer than what is left of the call
