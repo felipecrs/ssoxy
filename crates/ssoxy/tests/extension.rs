@@ -1046,6 +1046,33 @@ fn setup_wants_the_extension_for_web_in_the_browser_it_names() {
     assert_eq!(said["data"]["missing"], json!([]), "{said}");
 }
 
+/// The dashboard's Health tab runs `ssoxy setup --json` and draws what it answers. The parser
+/// quotes the value it refuses, here a command with a token in it (AGENTS.md).
+#[test]
+fn setup_answers_no_value_of_a_config_file_that_does_not_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("broken.jsonc");
+    let config = json!({ "sites": {
+        "app": { "url": "https://app.test", "command": "tool --token SECRET123" } } });
+    std::fs::write(&file, config.to_string()).unwrap();
+    let out = Command::new(BIN)
+        .args(["setup", "--json"])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_NO_OPEN", "1")
+        .env("SSOXY_ENDPOINT", endpoint(&dir))
+        .env("SSOXY_HOME", dir.path())
+        .env("SSOXY_CONFIG", &file)
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("XDG_DATA_HOME", dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("the config file can't be read"), "{said}");
+    assert!(!said.contains("SECRET123"), "{said}");
+}
+
 #[test]
 fn run_fails_fast_when_no_host_is_listening() {
     let up = common::start();

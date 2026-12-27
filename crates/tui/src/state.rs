@@ -143,6 +143,9 @@ pub struct App {
     pub help: bool,
     /// The first line of the help that shows.
     pub help_scroll: usize,
+    /// What the help's box shows instead of the help, with its title: the answer of `ssoxy setup`
+    /// or `uninstall`, which the footer can't hold.
+    pub notice: Option<(String, String)>,
     pub quit: bool,
     /// Whether the mouse is the dashboard's (it is by default); off, the terminal selects text.
     pub mouse: bool,
@@ -217,6 +220,7 @@ impl App {
             tab: Tab::Services,
             help: false,
             help_scroll: 0,
+            notice: None,
             quit: false,
             mouse: true,
             hits: RefCell::default(),
@@ -348,6 +352,7 @@ impl App {
             KeyCode::Char('?') => {
                 self.help = true;
                 self.help_scroll = 0;
+                self.notice = None;
             }
             KeyCode::Char('M') => {
                 self.mouse = !self.mouse;
@@ -555,9 +560,12 @@ impl App {
                 input.text.pop();
                 self.sync_filter();
             }
-            // What is typed shows in the footer: no control character, no bidi override.
+            // What is typed shows in the footer: no control character, no bidi override. Ctrl
+            // alone is a chord; with Alt it is AltGr, as the Windows console reports it.
             KeyCode::Char(c)
-                if !k.modifiers.contains(KeyModifiers::CONTROL) && crate::fmt::plain(c) =>
+                if (!k.modifiers.contains(KeyModifiers::CONTROL)
+                    || k.modifiers.contains(KeyModifiers::ALT))
+                    && crate::fmt::plain(c) =>
             {
                 input.text.push(c);
                 self.sync_filter();

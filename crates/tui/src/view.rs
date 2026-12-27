@@ -545,8 +545,12 @@ pub fn list(f: &mut Frame, area: Rect, app: &App, list: Listing<'_>, t: &Theme) 
 /// checked against ([`crate::keys`]). It scrolls where it is taller than the screen.
 fn help(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let plain = |keys: &str| keys.replace('`', "");
-    let w = area.width.min(100);
-    let inner = usize::from(w.saturating_sub(2)).max(1);
+    let inner = usize::from(area.width.min(100).saturating_sub(2)).max(1);
+    if let Some((title, text)) = &app.notice {
+        let lines = text.split('\n').flat_map(|l| wrap(&clean(l), inner));
+        let lines = lines.map(Line::raw).collect();
+        return boxed(f, area, app, t, &clean(title), lines);
+    }
     let mut lines: Vec<Line> = Vec::new();
     let section = |lines: &mut Vec<Line>, title: String, rows: Vec<crate::keys::Row>| {
         lines.push(Line::styled(title, t.bold()));
@@ -597,6 +601,12 @@ fn help(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         .into_iter()
         .map(|l| Line::styled(l, t.faint())),
     );
+    boxed(f, area, app, t, "Help", lines);
+}
+
+/// `lines` in a box in the middle of the screen: the keys that move scroll it, any other closes it.
+fn boxed(f: &mut Frame, area: Rect, app: &App, t: &Theme, title: &str, lines: Vec<Line>) {
+    let w = area.width.min(100);
     let h = (lines.len() as u16 + 2).min(area.height);
     let rect = centered(area, w, h);
     let height = usize::from(rect.height.saturating_sub(2));
@@ -609,9 +619,9 @@ fn help(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     }
     let from = app.help_scroll.min(max);
     let title = match max {
-        0 => " Help (any key closes) ".to_owned(),
+        0 => format!(" {title} (any key closes) "),
         _ => format!(
-            " Help {}/{} (↑↓ scroll, any other key closes) ",
+            " {title} {}/{} (↑↓ scroll, any other key closes) ",
             from + 1,
             max + 1
         ),
@@ -660,6 +670,30 @@ mod tests {
         let mut a = a;
         a.key(press(KeyCode::Char('3')));
         assert!(screen(&a, 120, 40, &theme()).contains("the log is off"));
+    }
+
+    /// serde quotes the value it refuses, here a command with a token in it, and the dashboard
+    /// never draws a command's arguments (AGENTS.md). No child runs here: what `setup --json`
+    /// answers, which Health draws whole, is checked in crates/ssoxy/tests/extension.rs.
+    #[test]
+    fn a_config_that_does_not_load_never_puts_its_values_on_screen() {
+        let config = r#"{ "sites": { "x": { "url": "https://x.example", "command": "tool --token SECRET123" } } }"#;
+        let (_d, mut a) = app_with(config, "");
+        let mut seen = String::new();
+        for tab in Tab::ALL {
+            a.tab = tab;
+            seen += &screen(&a, 200, 60, &theme());
+        }
+        // The toasts of the changes it refuses.
+        crate::tabs::sites::add_host(&mut a, "x.example");
+        seen += &a.toast().unwrap().text;
+        crate::tabs::sites::remove_host(&mut a, "x.example");
+        seen += &a.toast().unwrap().text;
+        let path = ["method".to_owned()];
+        crate::tabs::settings::set(&mut a, &crate::edit::Scope::Global, &path, None);
+        seen += &a.toast().unwrap().text;
+        assert!(!seen.contains("SECRET123"), "{seen}");
+        assert!(seen.contains("on line 1 column"), "{seen}");
     }
 
     #[test]

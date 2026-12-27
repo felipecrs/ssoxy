@@ -4,7 +4,7 @@
 //! `ssoxy allow add|remove` for the allow list and [`settings::update`] for a site's keys. Every
 //! change that was made is also written to the local log, as the `tui` event, so the audit shows
 //! what a person changed in the dashboard.
-use crate::data::Env;
+use crate::data::{Env, read_config};
 use anyhow::{Result, bail};
 use clap::ValueEnum;
 use jsonc_parser::cst::CstObject;
@@ -75,7 +75,7 @@ fn audit(env: &Env, command: &str, host: Option<String>, hosts: Vec<String>, beg
 /// and is not logged.
 pub fn allow_add(env: &Env, host: &str) -> Result<(String, bool)> {
     let began = (env.now)();
-    let before = Config::load(&env.config)?.allow;
+    let before = read_config(&env.config)?.allow;
     let added = ssoxy_core::allow::add(&env.paths(), &[host.to_owned()])?;
     let _ = ssoxy_core::allow::take_accepted();
     let pattern = added.into_iter().next().unwrap_or_default();
@@ -89,6 +89,8 @@ pub fn allow_add(env: &Env, host: &str) -> Result<(String, bool)> {
 /// Takes `host` out of the allow list. Errors when it was not there.
 pub fn allow_remove(env: &Env, host: &str) -> Result<String> {
     let began = (env.now)();
+    // `remove` loads the file itself, and its error would quote the value.
+    read_config(&env.config)?;
     let (removed, missing) = ssoxy_core::allow::remove(&env.paths(), &[host.to_owned()])?;
     let _ = ssoxy_core::allow::take_accepted();
     if let Some(gone) = missing.first() {
@@ -166,7 +168,7 @@ fn apply(obj: &CstObject, path: &[String], value: &Option<Value>) {
 /// is not logged. The log line names the key and never the value.
 pub fn set_field(env: &Env, scope: &Scope, path: &[String], value: Option<Value>) -> Result<bool> {
     let began = (env.now)();
-    let config = Config::load(&env.config)?;
+    let config = read_config(&env.config)?;
     if let Scope::Site(name) = scope
         && config.site(name).is_none()
     {

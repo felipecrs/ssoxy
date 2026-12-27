@@ -771,6 +771,10 @@ impl Config {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(e) => {
+                // A link to nothing or a loop of links: say which, as `load` does. Paths only.
+                if let Err(link) = resolve(path) {
+                    return format!("{link:#}");
+                }
                 return format!(
                     "{}: ssoxy cannot read the file ({})",
                     path.display(),
@@ -2341,7 +2345,10 @@ mod tests {
             let want = format!("ssoxy links to {}, which doesn't exist", gone.display());
             assert!(e.ends_with(&want), "{e}");
         };
-        dangling(Config::load(&path).unwrap_err());
+        let why = Config::load(&path).unwrap_err();
+        // What a screen says of it, too.
+        dangling(anyhow::Error::msg(Config::unreadable(&path, &why)));
+        dangling(why);
         let add = |top: &CstObject| {
             set(top, "browser", &Value::String("brave".into()));
             Ok(())
