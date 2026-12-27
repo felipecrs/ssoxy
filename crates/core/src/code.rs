@@ -17,6 +17,7 @@ pub enum Code {
     RateLimited,
     HttpStatus,
     Unfinished,
+    TimedOut,
     EmptyPage,
     SiteNotAllowed,
     NotPermitted,
@@ -94,6 +95,7 @@ impl Code {
         Code::RateLimited,
         Code::HttpStatus,
         Code::Unfinished,
+        Code::TimedOut,
         Code::EmptyPage,
         Code::SiteNotAllowed,
         Code::NotPermitted,
@@ -114,6 +116,7 @@ impl Code {
             Code::RateLimited => "rate_limited",
             Code::HttpStatus => "http_status",
             Code::Unfinished => "unfinished",
+            Code::TimedOut => "timed_out",
             Code::EmptyPage => "empty_page",
             Code::SiteNotAllowed => "site_not_allowed",
             Code::NotPermitted => "not_permitted",
@@ -140,6 +143,9 @@ impl Code {
             }
             Code::Unfinished => {
                 "The page didn't finish loading what ssoxy waits for, a chain of redirects through other sites ran for five minutes, or the user's answer to a confirmation never came."
+            }
+            Code::TimedOut => {
+                "A page read in the user's browser got no answer in time: the tab stayed busy or frozen, or the extension said nothing. ssoxy doesn't read it again by itself."
             }
             Code::EmptyPage => {
                 "The page loaded and showed no text: it may not have finished, or be a bot check ssoxy doesn't know."
@@ -209,6 +215,7 @@ mod tests {
             | Code::RateLimited
             | Code::HttpStatus
             | Code::Unfinished
+            | Code::TimedOut
             | Code::EmptyPage
             | Code::SiteNotAllowed
             | Code::NotPermitted

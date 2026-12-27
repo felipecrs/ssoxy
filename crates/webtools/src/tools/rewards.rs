@@ -1,6 +1,6 @@
 //! Cashback-aware prices (#146): what a product, a stay's offer or a flight costs after the best
 //! cashback or points program pays back at its seller, from the `cashback` tool's own lookup.
-use super::{NOTICES, Shopped, Skipped, Sort, Web, merge};
+use super::{NOTICES, Shopped, Skipped, Sort, Web, merge, merge_products};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{Detail, Flight, Offer, Product, Reward};
@@ -227,7 +227,7 @@ impl<B: Browse> Web<B> {
             }
         }
         let products = std::mem::take(&mut got.products);
-        got.products = merge(vec![products], sort, |p| p.effective_price.or(p.price));
+        got.products = merge_products(vec![products], sort, |p| p.effective_price.or(p.price));
         got.warnings.extend(l.warnings);
         got.skipped.extend(l.skipped);
     }

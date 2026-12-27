@@ -781,7 +781,8 @@ pub struct SiteSearched {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Shopped {
-    /// Every store's products, cheapest first when sorted by price.
+    /// Every store's products. Sorted by price, those whose title holds every word of the query
+    /// come first, then the rest, then `related` ones, each group cheapest first.
     pub products: Vec<Product>,
     /// What each store answered.
     pub stores: Vec<StoreAnswer>,
@@ -848,7 +849,8 @@ pub enum Sort {
     /// Each source's own order, taking turns between sources.
     #[default]
     Relevance,
-    /// Cheapest first; products without a price last.
+    /// Cheapest first, those without a price last. A product search then lists titles that lack
+    /// a word of the query after the others, and `related` products after those.
     Price,
 }
 
@@ -2681,9 +2683,14 @@ impl<B: Browse> Web<B> {
                     // `total` counts past the ITEMS_MAX kept, so a cap at it shows too.
                     Ok((mut found, total)) => {
                         let more = total > per_store;
+                        for p in &mut found {
+                            p.loose = !sites::holds_every_word(&p.title, query);
+                        }
                         let matching = found.iter().filter(|p| !p.related).count();
-                        // A store's matches before the other products it shows, kept in order.
-                        found.sort_by_key(|p| p.related);
+                        // A store's matches before the other products it shows, and by price, titles
+                        // that hold the query before the rest, so the cut keeps them. Each group
+                        // stays in the store's order.
+                        found.sort_by_key(|p| (p.related, sort == Sort::Price && p.loose));
                         found.truncate(per_store);
                         (found, matching, more, None)
                     }
@@ -2702,7 +2709,7 @@ impl<B: Browse> Web<B> {
             }
             said_once(&mut stores);
             Ok(Shopped {
-                products: merge(lists, sort, |p| p.price),
+                products: merge_products(lists, sort, |p| p.price),
                 stores,
                 skipped,
                 via: self.loaded().await,
@@ -3503,6 +3510,21 @@ fn merge<T>(lists: Vec<Vec<T>>, sort: Sort, price: impl Fn(&T) -> Option<f64>) -
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => std::cmp::Ordering::Equal,
         });
+    }
+    out
+}
+
+/// [`merge`] of the stores' products. By price, what may not be the product searched comes last:
+/// titles lacking a word of the query, then what a store marks `related`. A stable sort, so each
+/// group stays in price order.
+fn merge_products(
+    lists: Vec<Vec<Product>>,
+    sort: Sort,
+    price: impl Fn(&Product) -> Option<f64>,
+) -> Vec<Product> {
+    let mut out = merge(lists, sort, price);
+    if sort == Sort::Price {
+        out.sort_by_key(|p| (p.related, p.loose));
     }
     out
 }
@@ -4634,8 +4656,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(got.products.len(), 10);
+        // Each store has five titles with every word of the query, so the cut keeps only those.
+        assert!(got.products.iter().all(|p| !p.loose));
         let prices: Vec<f64> = got.products.iter().filter_map(|p| p.price).collect();
-        assert!(prices.is_sorted(), "{prices:?}");
+        assert!(!prices.is_empty() && prices.is_sorted(), "{prices:?}");
         let ml = &got.stores[2];
         assert_eq!((ml.store.as_str(), ml.products_total), ("mercadolivre", 0));
         let error = ml.error.as_ref().unwrap().to_string();
@@ -4644,31 +4668,34 @@ pub(crate) mod tests {
         assert!(w.shop("x", &["nope".into()], Sort::Price, 5).await.is_err());
     }
 
-    #[tokio::test]
-    async fn a_match_among_other_products_is_kept_and_counted() {
-        // Mercado Livre with little that matches: six other products, then the one match.
-        let mut titles = vec!["Outro produto"; 6];
-        titles.push("Matriz AB1234 para bordado");
-        let cards: Vec<String> = (titles.iter().enumerate())
-            .map(|(i, t)| {
+    /// A Mercado Livre results page of `cards`, each a title and a price; `pages` 0 is its way of
+    /// saying that nothing matched.
+    fn ml_listing(cards: &[(&str, usize)], pages: u32) -> Page {
+        let cards: Vec<String> = (cards.iter().enumerate())
+            .map(|(i, (t, price))| {
                 format!(
-                    r#"{{"polycard": {{"metadata": {{"id": "MLB{i}", "url": "www.mercadolivre.com.br/x/up/MLBU{i}"}}, "components": [{{"type": "title", "title": {{"text": "{t}"}}}}]}}}}"#
+                    r#"{{"polycard": {{"metadata": {{"id": "MLB{i}", "url": "www.mercadolivre.com.br/x/up/MLBU{i}"}}, "components": [{{"type": "title", "title": {{"text": "{t}"}}}}, {{"type": "price", "price": {{"current_price": {{"value": {price}, "currency": "BRL"}}}}}}]}}}}"#
                 )
             })
             .collect();
         let data = format!(
-            r#"{{"optimizedResponse": {{"results": [{}], "pagination": {{"page_count": 0}}}}}}"#,
+            r#"{{"optimizedResponse": {{"results": [{}], "pagination": {{"page_count": {pages}}}}}}}"#,
             cards.join(",")
         );
         let html = format!(
             "<script>_n.ctx.s[\"nr\"].q({})</script>",
             serde_json::to_string(&format!("0:{data}")).unwrap()
         );
-        let url = "https://lista.mercadolivre.com.br/ab1234";
-        let w = web(vec![(
-            "lista.mercadolivre.com.br",
-            Page::from_html(url, &html),
-        )]);
+        Page::from_html("https://lista.mercadolivre.com.br/ab1234", &html)
+    }
+
+    #[tokio::test]
+    async fn a_match_among_other_products_is_kept_and_counted() {
+        // Mercado Livre with little that matches: six other products, cheaper than the one
+        // match, which comes last.
+        let mut cards: Vec<_> = (1..=6).map(|i| ("Outro produto", i)).collect();
+        cards.push(("Matriz AB1234 para bordado", 100));
+        let w = web(vec![("lista.mercadolivre.com.br", ml_listing(&cards, 0))]);
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ab1234", &ml, Sort::Relevance, 5).await.unwrap();
         assert_eq!(got.stores[0].products_total, 1);
@@ -4676,6 +4703,52 @@ pub(crate) mod tests {
         assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
         assert!(!got.products[0].related);
         assert!(got.products[1..].iter().all(|p| p.related));
+        // By price, too: the cheaper other products don't move above the match.
+        let got = w.shop("ab1234", &ml, Sort::Price, 5).await.unwrap();
+        assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
+        let prices: Vec<f64> = got.products[1..].iter().filter_map(|p| p.price).collect();
+        assert_eq!(prices, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[tokio::test]
+    async fn a_sort_by_price_lists_what_lacks_a_word_of_the_query_last_and_drops_nothing() {
+        // A store's loose matches, none marked `related`: cheaper than the speaker searched.
+        let cards = [
+            ("JBL Grip", 431),
+            ("Arandela JBL 6co3r+", 629),
+            ("Caixa de Som JBL Flip 6 Preta", 700),
+            ("Samsung Galaxy Z Flip 6", 2509),
+            ("JBL Flip 7", 661),
+            ("Caixa JBL FLIP6 Azul", 690),
+        ];
+        let w = web(vec![("lista.mercadolivre.com.br", ml_listing(&cards, 1))]);
+        let ml = ["mercadolivre".to_owned()];
+        let got = w.shop("JBL Flip 6", &ml, Sort::Price, 10).await.unwrap();
+        assert!(got.products.iter().all(|p| !p.related));
+        assert_eq!(got.stores[0].products_total, 6);
+        let titles: Vec<_> = got.products.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Caixa JBL FLIP6 Azul",
+                "Caixa de Som JBL Flip 6 Preta",
+                "JBL Grip",
+                "Arandela JBL 6co3r+",
+                "JBL Flip 7",
+                "Samsung Galaxy Z Flip 6",
+            ]
+        );
+        // The `per_source` cut keeps them too, however far down the store's page they are.
+        let got = w.shop("JBL Flip 6", &ml, Sort::Price, 2).await.unwrap();
+        let titles: Vec<_> = got.products.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Caixa JBL FLIP6 Azul", "Caixa de Som JBL Flip 6 Preta"]
+        );
+        // By relevance, the store's own order stands.
+        let got = w.shop("JBL Flip 6", &ml, Sort::Relevance, 2).await.unwrap();
+        let titles: Vec<_> = got.products.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["JBL Grip", "Arandela JBL 6co3r+"]);
     }
 
     #[tokio::test]

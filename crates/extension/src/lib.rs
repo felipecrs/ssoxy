@@ -730,9 +730,23 @@ impl std::error::Error for ExtensionFailed {}
 
 #[cfg(unix)]
 fn read_answer(mut conn: std::os::unix::net::UnixStream) -> Result<Vec<u8>> {
-    read_frame(&mut conn)
-        .context("reading the answer of the ssoxy native host")?
-        .context("the ssoxy native host closed the connection without answering")
+    match read_frame(&mut conn) {
+        // The read timeout `connect` set, said as the Windows side says it.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            anyhow::bail!(
+                "the ssoxy native host did not answer within {}s",
+                ANSWER_TIMEOUT.as_secs()
+            )
+        }
+        read => read
+            .context("reading the answer of the ssoxy native host")?
+            .context("the ssoxy native host closed the connection without answering"),
+    }
 }
 
 #[cfg(windows)]
