@@ -471,8 +471,8 @@ pub enum Allow {
 /// Saves a host into `allow` in the config file: [`Web::saving_allow`].
 pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
-/// Whether the config file has a host in `allow` by now: [`Web::reading_allow`].
-pub type ReadAllow = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// The config file's `limits`, once it has a host in `allow`: [`Web::reading_allow`].
+pub type ReadAllow = Arc<dyn Fn(&str) -> Option<ssoxy_core::limits::Limits> + Send + Sync>;
 
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
 /// call, across every wait of the request.
@@ -2356,7 +2356,12 @@ impl<B: Browse> Web<B> {
             // `ssoxy allow add` run elsewhere while the card waits.
             if looked.elapsed() >= POLL {
                 looked = tokio::time::Instant::now();
-                if self.read_allow.as_ref().is_some_and(|listed| listed(host)) {
+                if let Some(file) = self.read_allow.as_ref().and_then(|read| read(host)) {
+                    // `limits` is the run's copy: a host the file now narrows another way gets
+                    // no session until both are read again.
+                    if file.of_host(host) != self.limits.of_host(host) {
+                        return Ok(None);
+                    }
                     self.grant(host);
                     card.allowed();
                     return Ok(Some(false));
@@ -4838,15 +4843,30 @@ pub(crate) mod tests {
     /// `ssoxy allow add` run while the card waits ends the wait, with nothing left to click.
     #[tokio::test(start_paused = true)]
     async fn a_host_allowed_elsewhere_ends_the_cards_wait() {
+        use ssoxy_core::limits::{Limit, Limits};
+        let url = "https://intranet.example/";
         screen_with([]);
         let (w, saved) = web_with_card(intranet_signin());
-        let w = w.reading_allow(Arc::new(|host| host == "intranet.example"));
-        let got = w
-            .fetch("https://intranet.example/", Extract::Auto, 0, 100)
-            .await;
+        let w = w.reading_allow(Arc::new(|_| Some(Limits::default())));
+        let got = w.fetch(url, Extract::Auto, 0, 100).await;
         let got = got.unwrap().content;
         assert!(got.contains("The intranet."), "{got}");
         assert!(lock(&saved).is_empty());
+        // Added to `limits` too, which this run didn't read: no session.
+        screen_with([]);
+        let (w, _) = web_with_card(intranet_signin());
+        let w = w.reading_allow(Arc::new(|host| {
+            let mut file = ssoxy_core::settings::Config::default();
+            let limit = Limit {
+                paths: vec!["/api".to_owned()],
+                ..Limit::default()
+            };
+            file.limits.insert(host.to_owned(), limit);
+            Some(Limits::of(&file))
+        }));
+        assert!(w.fetch(url, Extract::Auto, 0, 100).await.is_err());
+        assert!(!lock(&w.session).allows("intranet.example"));
+        on_screen(|s| assert_eq!(s.closed.len(), 1));
     }
 
     /// A captcha page offers it too. A no earlier in the run, `--ask never` and nobody there

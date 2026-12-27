@@ -38,7 +38,9 @@ It follows the rules the other ways of asking have:
 - A tool call still answers in time ([ADR 0091](0091-a-call-answers-before-its-host-gives-up.md)):
   the card goes with its wait, and the next call shows it again. The ×, or five minutes without a
   click, ends the offer for the run. Neither is a "no": `request_access` still asks.
-- A host added to `allow` while its card waits, by `ssoxy allow add` for one, ends the wait.
+- A host added to `allow` while its card waits, by `ssoxy allow add` for one, ends the wait. When
+  the file also narrows it in `limits` another way than this run read, the card goes and the host
+  gets no session until ssoxy reads the file again.
 - [`limits`](0092-read-only-hosts-and-paths.md) are untouched: a narrowed host stays narrowed.
 - A page that loads without asking ([ADR 0094](0094-pages-that-need-no-session-never-ask.md))
   brings no card, and neither does an action's own read, which offers no wider session.

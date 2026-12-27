@@ -154,8 +154,14 @@ impl Window {
     }
 }
 
+/// The screen the card is on: the primary one, with the menu bar. `mainScreen` follows the
+/// keyboard focus, which would move a card to another display, under the pointer (ADR 0095).
+fn primary_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+    NSScreen::screens(mtm).firstObject()
+}
+
 fn read_env(mtm: MainThreadMarker) -> Env {
-    let scale = NSScreen::mainScreen(mtm).map_or(1.0, |s| s.backingScaleFactor() as f32);
+    let scale = primary_screen(mtm).map_or(1.0, |s| s.backingScaleFactor() as f32);
     // "Dark" only when set: a light Mac has no such key.
     let style = NSUserDefaults::standardUserDefaults()
         .stringForKey(&NSString::from_str("AppleInterfaceStyle"));
@@ -278,7 +284,7 @@ impl Window {
         image.addRepresentation(&rep);
         self.view.setImage(Some(&image));
         self.size = size;
-        let area = NSScreen::mainScreen(self.mtm)
+        let area = primary_screen(self.mtm)
             .map(|s| s.visibleFrame())
             .unwrap_or(NSRect::new(
                 NSPoint::new(0.0, 0.0),
