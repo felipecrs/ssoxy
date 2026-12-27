@@ -9,6 +9,7 @@ use anyhow::Result;
 use futures_util::future::join_all;
 use jiff::civil::Date;
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Flown {
@@ -92,6 +93,9 @@ impl Flown {
                 facts.push(format!("{}–{}", net(d), net(a)));
             }
             facts.extend(f.duration.as_deref().map(net));
+            if let (Some(from), Some(to)) = (&f.from, &f.to) {
+                facts.push(format!("{}–{}", net(from), net(to)));
+            }
             facts.extend(f.stops.map(|n| match n {
                 0 => "direct".to_owned(),
                 1 => "1 stop".to_owned(),
@@ -204,6 +208,38 @@ pub fn journey(
     })
 }
 
+/// Where `flights` are not on what was asked, as a caveat: a site may read a code it doesn't know
+/// as another place or a day as another day, and a city code (SAO) covers several airports. `of`
+/// reads it from a flight, which does `verb` with that `noun`. A definition that reads it
+/// (`read`) and got none says so, rather than pass the flights as checked.
+fn off_asked(
+    flights: &[Flight],
+    read: bool,
+    asked: &str,
+    (noun, verb): (&str, &str),
+    of: impl Fn(&Flight) -> Option<String>,
+) -> Option<String> {
+    let seen: BTreeSet<String> = flights.iter().filter_map(of).collect();
+    if seen.is_empty() {
+        return (read && !flights.is_empty()).then(|| {
+            format!("its flights did not say which {noun} they {verb}: check that it is {asked}")
+        });
+    }
+    let others: Vec<&str> = (seen.iter().map(String::as_str))
+        .filter(|c| *c != asked)
+        .collect();
+    let which = match seen.contains(asked) {
+        true => "some of its flights",
+        false => "its flights",
+    };
+    (!others.is_empty()).then(|| {
+        format!(
+            "{which} {verb} {}, not {asked} as asked: check that this is the trip you meant",
+            others.join(", ")
+        )
+    })
+}
+
 impl<B: Browse + 'static> Web<B> {
     /// Searches `sites` (every default flight search site when empty) side by side for
     /// `journey`. `adults_named` says the agent asked for a number of adults, which a site whose
@@ -261,6 +297,23 @@ impl<B: Browse + 'static> Web<B> {
                 caveats.extend(s.adults_caveat(journey.adults, adults_named, "passengers"));
                 let (found, total, price_level, error) = match got {
                     Ok(((mut found, total), mut about)) => {
+                        let reads = |k: &str| s.fields.contains_key(k);
+                        let leave = ("airport", "leave from");
+                        caveats.extend(off_asked(
+                            &found,
+                            reads("from"),
+                            &journey.from,
+                            leave,
+                            |f| f.from.clone(),
+                        ));
+                        let land = ("airport", "land at");
+                        caveats.extend(off_asked(&found, reads("to"), &journey.to, land, |f| {
+                            f.to.clone()
+                        }));
+                        let (day, on) = (journey.depart.to_string(), ("day", "leave on"));
+                        caveats.extend(off_asked(&found, reads("date"), &day, on, |f| {
+                            f.date.map(|d| d.to_string())
+                        }));
                         found.truncate(per_site);
                         {
                             let level = about.remove("price_level");
@@ -363,6 +416,77 @@ mod tests {
         assert_eq!(
             got.sites[0].caveats,
             ["its address can't say how many adults: its prices are for 1"]
+        );
+    }
+
+    /// Google read "XXQ" as a station in Budapest and listed flights from BUD.
+    #[tokio::test]
+    async fn flights_on_another_route_than_asked_say_so() {
+        let html = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/google-flights-other-route.html"
+        ))
+        .unwrap();
+        let w = web(vec![(
+            "www.google.com",
+            Page::from_html("about:blank", html),
+        )]);
+        let trip = journey("XXQ", "GRU", "2099-01-26", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        let f = &got.flights[0];
+        assert_eq!(
+            (f.from.as_deref(), f.to.as_deref()),
+            (Some("BUD"), Some("GRU"))
+        );
+        assert_eq!(
+            got.sites[0].caveats,
+            [
+                "its flights leave from BUD, not XXQ as asked: check that this is the trip you \
+                 meant"
+            ]
+        );
+        assert!(got.markdown().contains("BUD–GRU"), "{}", got.markdown());
+    }
+
+    #[tokio::test]
+    async fn flights_on_another_day_than_asked_say_so() {
+        let mut page = google_flights();
+        // Whatever follows the itinerary in the link, the airport it lands at is still read.
+        page.html = page.html.replace("20990210\"", "20990210&amp;x=1\"");
+        let w = web(vec![("www.google.com", page)]);
+        let trip = journey("CNF", "LIS", "2099-02-11", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        assert_eq!(got.flights[0].to.as_deref(), Some("LIS"));
+        assert_eq!(
+            got.sites[0].caveats,
+            [
+                "its flights leave on 2099-02-10, not 2099-02-11 as asked: check that this is the \
+                 trip you meant"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn flights_whose_airports_and_day_cant_be_read_say_so() {
+        let mut page = google_flights();
+        page.html = (page.html).replace("data-travelimpactmodelwebsiteurl", "data-gone");
+        let w = web(vec![("www.google.com", page)]);
+        let trip = journey("CNF", "LIS", "2099-02-10", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        assert_eq!(got.flights.len(), 3);
+        assert_eq!(
+            got.sites[0].caveats,
+            [
+                "its flights did not say which airport they leave from: check that it is CNF",
+                "its flights did not say which airport they land at: check that it is LIS",
+                "its flights did not say which day they leave on: check that it is 2099-02-10"
+            ]
         );
     }
 
