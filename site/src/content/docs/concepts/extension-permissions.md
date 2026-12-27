@@ -25,17 +25,28 @@ column is Chrome's, from its
 
 ## What it can't do
 
-- Read a site you haven't allowed in its popup. `activeTab` also lets an extension run code in the
-  tab you open its popup on; ssoxy only reads that tab's address. Its tabs can still send a site you
-  haven't allowed your cookies, as any visit does, with a page's images and scripts for one
+- Read a site you haven't allowed in its popup, except as `activeTab` lets it
+  ([below](#what-only-its-code-prevents)). Its tabs can still send a site you haven't allowed your
+  cookies, as any visit does, with a page's images and scripts for one
   ([privacy policy](https://github.com/felipecrs/ssoxy/blob/master/PRIVACY.md)).
 - Attach the browser's debugger: it has no `debugger` permission.
-- Run anything on the pages you visit: it declares no content scripts.
 - Read your history, bookmarks or downloads, watch your requests or manage other extensions: it
   has no permission for any of those.
-- Take messages from web pages or other extensions: it declares no `externally_connectable` and
-  listens to no outside messages.
+- Take messages from web pages: it declares no `externally_connectable`. Without that key, other
+  extensions [can still connect](https://developer.chrome.com/docs/extensions/reference/manifest/externally-connectable),
+  but it has no listener for their messages or connections.
 - Send data to the developer: it has no server ([privacy policy](https://github.com/felipecrs/ssoxy/blob/master/PRIVACY.md)).
+
+## What only its code prevents
+
+The permissions would allow more than the extension does:
+
+- `scripting` and your permission for a site would let it run code in any tab of that site. It runs
+  code only in tabs it opened ([actions](https://github.com/felipecrs/ssoxy/blob/3f92e7b523477ecd42c148d7342d24c6eec159af/crates/extension/extension/act.js#L110-L111),
+  [page reads](https://github.com/felipecrs/ssoxy/blob/3f92e7b523477ecd42c148d7342d24c6eec159af/crates/extension/extension/background.js#L500-L501)). It declares no content scripts, so nothing
+  runs on a page by itself.
+- `activeTab` would let it run code in the tab you open its popup on, whatever the site. It only
+  [reads that tab's address](https://github.com/felipecrs/ssoxy/blob/3f92e7b523477ecd42c148d7342d24c6eec159af/crates/extension/extension/popup.js#L20-L27).
 
 ## Who can use it
 
