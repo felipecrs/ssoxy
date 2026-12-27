@@ -57,5 +57,27 @@ What a server can do to keep a host waiting, and why none of it works for every 
 - The card that asks for an Allow goes away with the call's wait, so after 45 seconds, and the
   next call shows it again.
 - A host that gives a call less than 45 seconds still times out.
+- A page load gets longer than a wait does: see below.
 - The wait is counted from the start of the call, so a call that loads slowly for a while leaves
   less of it for the person.
+
+## Page loads end too (amended 2026-12-27)
+
+The 45 seconds end waits for the person only. Nothing ended the loads themselves. One exchange with
+the extension is bounded (45 s in the host, 60 s in ssoxy), but several add up: a wait for one of
+the four tabs behind other calls, a redirect from site to site, a walk over results pages, the
+cashback lookups, another call's load of the same page.
+
+- A tool call that is no task stops waiting for any page load **100 seconds** after it started, and
+  that load is `timed_out`. A search of many sources keeps what did load.
+- `run_action` has no such limit: cut after a click, it would leave the outcome unknown, and the
+  agent might run it again.
+- A load that ssoxy stopped waiting for ends by itself in the browser, and its tab closes (a tab
+  kept at a check, after six minutes).
+
+Why 100: mcpproxy ends a tool call after 120 seconds unless `call_tool_timeout` says more, and
+[#392](https://github.com/felipecrs/ssoxy/issues/392) reports calls ending there. 100 leaves 20
+seconds of margin under it, and a slow page most of that time to load.
+
+So a host that gives a call less than 100 seconds, such as the TypeScript SDK's 60, can still give up
+on a slow load. A limit under 60 would cover it, but would fail slow pages that would have loaded.

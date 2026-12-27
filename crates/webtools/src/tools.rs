@@ -1365,9 +1365,8 @@ impl<B: Browse> Web<B> {
         let mut deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
-            let got = self
-                .visit_as(&at, load.clone(), backend, &read, own.clone(), host)
-                .await;
+            let got = boxed(|| self.visit_as(&at, load.clone(), backend, &read, own.clone(), host));
+            let got = in_time(at.as_str(), got).await;
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
             let went = (got.as_ref().err())
@@ -2595,8 +2594,11 @@ impl<B: Browse> Web<B> {
         // Its own load reports its own waits.
         let what = format!("Waiting for another call to load {}", key.0);
         let loader = || loads.load(std::sync::atomic::Ordering::Relaxed);
-        let got = reporting_unless(&what, TICK, loader, got).await;
-        got.clone().map_err(anyhow::Error::from)
+        let got = reporting_unless(&what, TICK, loader, got);
+        // The call that loads it may have more time than this one, or none set.
+        // shortcut: one that joined late gets the loader's `timed_out` with time of its own left;
+        // it loads anew when called again.
+        in_time(&key.0, async { got.await.clone().map_err(Into::into) }).await
     }
 
     async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
@@ -2707,10 +2709,11 @@ impl<B: Browse> Web<B> {
             let (name, template) = match defined {
                 Some(s) => (s.id.clone(), String::new()),
                 None => {
-                    let home = home(site)?;
-                    if let Some(f) = self.searched_elsewhere(&home, query) {
+                    // Before `home`, which refuses a bare id.
+                    if let Some(f) = self.searched_elsewhere(site, query) {
                         return Err(f.into());
                     }
+                    let home = home(site)?;
                     let template = self.opensearch(&home).await?;
                     (home.host_str().unwrap_or_default().to_owned(), template)
                 }
@@ -2830,26 +2833,44 @@ impl<B: Browse> Web<B> {
         .await
     }
 
-    /// A [`Code::WrongTool`] failure for a site that `search` or `search_products` reads with
-    /// its definition: an engine or a store whose results host is `home`'s host, or whose results
-    /// host's domain is, bare or with `www.`.
-    fn searched_elsewhere(&self, home: &Url, query: &str) -> Option<Failure> {
-        let host = home.host_str().unwrap_or_default();
-        let at = |s: &&Site| serves(s, host);
+    /// A [`Code::WrongTool`] failure for a site that another tool reads with its definition: the
+    /// one whose id is `site`, or else an engine or a store whose results host is the host of
+    /// `site`, or whose results host's domain is, bare or with `www.`.
+    fn searched_elsewhere(&self, site: &str, query: &str) -> Option<Failure> {
+        let host = home(site)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let at = |s: &&Site| host.as_deref().is_some_and(|h| serves(s, h));
+        let found = (self.sites.iter().find(|s| s.id == site && s.kind.is_some()))
+            .or_else(|| self.sites.of(Kind::Search).find(at))
+            .or_else(|| self.sites.of(Kind::Shop).find(at))?;
+        let id = &found.id;
         let query = serde_json::to_string(query).unwrap_or_default();
-        let (tool, arg) = match self.sites.of(Kind::Search).find(at) {
-            Some(e) => ("search", format!("`engine: \"{}\"`", e.id)),
-            None => {
-                let s = self.sites.of(Kind::Shop).find(at)?;
-                ("search_products", format!("`sources: [\"{}\"]`", s.id))
-            }
+        let (tool, args) = match found.kind? {
+            Kind::Search => ("search", format!("`query: {query}` and `engine: \"{id}\"`")),
+            Kind::Shop => (
+                "search_products",
+                format!("`query: {query}` and `sources: [\"{id}\"]`"),
+            ),
+            Kind::Stay => (
+                "search_stays",
+                format!("`sources: [\"{id}\"]`, `place`, `checkin` and `checkout`"),
+            ),
+            Kind::Flight => (
+                "search_flights",
+                format!("`sources: [\"{id}\"]`, `from`, `to` and `depart`"),
+            ),
+            Kind::Promo => ("search_promos", format!("`sources: [\"{id}\"]`")),
+            Kind::Cashback => ("search_cashback", "`store`, a store's name".to_owned()),
+            Kind::Site => return None,
         };
-        let f = Failure::new(
+        let name = host.as_deref().unwrap_or(site);
+        let mut f = Failure::new(
             Code::WrongTool,
-            format!("{host} is searched with `{tool}`, which reads its results as they are"),
+            format!("{name} is searched with `{tool}`, which reads its results as they are"),
         )
-        .host(host)
-        .agent(format!("Call `{tool}` with `query: {query}` and {arg}."));
+        .agent(format!("Call `{tool}` with {args}."));
+        f.host = host;
         Some(f)
     }
 
@@ -3779,6 +3800,26 @@ fn goes_on(once: &str, left: Duration) -> String {
     }
 }
 
+/// `load`, of the page at `url`, given up when the running call has to answer (ADR 0091):
+/// `timed_out` then, so a search of many keeps what did load. A task and a command have no limit.
+async fn in_time<T>(url: &str, load: impl Future<Output = Result<T>>) -> Result<T> {
+    use ssoxy_core::allow::{CALL_WITHIN, READ_WITHIN};
+    // `answer_by` ends the waits for the user; a page that is loading gets the rest.
+    let Some(by) = answer_by().map(|at| at + (READ_WITHIN - CALL_WITHIN)) else {
+        return load.await;
+    };
+    tokio::time::timeout_at(by, load).await.unwrap_or_else(|_| {
+        let url = Url::parse(url).ok();
+        let host = url.as_ref().and_then(Url::host_str).unwrap_or_default();
+        let f = Failure::timed_out(format!(
+            "{host} hadn't loaded {} seconds into the call, so ssoxy stopped waiting to answer \
+             before your MCP host gives up: its tab was slow or stuck, or behind other loads",
+            READ_WITHIN.as_secs()
+        ));
+        Err(f.host(host).into())
+    })
+}
+
 /// A future built and boxed in a frame of its own. A debug build gives a future built where it is
 /// awaited a slot of its whole size in that frame, and these page loads are deep already: a test
 /// thread's 2 MiB stack overflowed when this wait grew.
@@ -4209,6 +4250,8 @@ pub(crate) mod tests {
         gate: Arc<tokio::sync::Mutex<()>>,
         /// Every load holds `gate` and never ends.
         stall: bool,
+        /// The hosts whose loads never end.
+        hangs: Vec<&'static str>,
         /// Every load in ssoxy's browser once cookies are in it never ends.
         stall_seeded: bool,
         /// The user's browser stops a tab that goes on to a site outside its scope, as the
@@ -4256,6 +4299,9 @@ pub(crate) mod tests {
                 std::future::pending::<()>().await;
             }
             let host = url.host_str().unwrap_or_default();
+            if self.hangs.contains(&host) {
+                std::future::pending::<()>().await;
+            }
             lock(&self.loads).push((host.to_owned(), self.via));
             lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
@@ -7730,6 +7776,103 @@ pub(crate) mod tests {
         assert!(lock(&w.not_allowed).is_empty());
     }
 
+    /// The failure of `call`, made as an MCP call that is no task, and how long it took. It fails
+    /// here rather than hang when nothing ends it.
+    async fn cut<T>(call: impl Future<Output = Result<T>>) -> (Failure, Duration) {
+        let started = tokio::time::Instant::now();
+        let got = tokio::time::timeout(Duration::from_secs(600), CALL.scope(a_call(), call)).await;
+        let e = got
+            .expect("the call ends by itself")
+            .err()
+            .expect("it fails");
+        (Failure::of(&e), started.elapsed())
+    }
+
+    /// #392: a page that never loads (a stuck tab, a silent extension, a wait for a free tab)
+    /// ends in the call's time, and so does a call that waits on another's load of it.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_that_never_loads_is_timed_out_before_the_host_gives_up() {
+        use ssoxy_core::allow::READ_WITHIN;
+        let fake = || Fake {
+            stall: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake());
+        let fetch = || w.fetch("https://slow.example/", Extract::Auto, 0, 100);
+        let (f, took) = cut(fetch()).await;
+        assert_eq!((f.code, took), (Code::TimedOut, READ_WITHIN), "{f}");
+        assert_eq!(f.host.as_deref(), Some("slow.example"));
+        assert_eq!(f.retry_after_s, Some(10));
+        assert!(f.message.contains("hadn't loaded 100 seconds"), "{f}");
+        // The first of these two has no limit, as a task has none.
+        let w = web_with(Via::User, fake());
+        let fetch = || w.fetch("https://slow.example/", Extract::Auto, 0, 100);
+        let second = async {
+            tokio::task::yield_now().await;
+            cut(fetch()).await
+        };
+        let (f, took) = tokio::select! {
+            _ = fetch() => unreachable!("it never loads"),
+            got = second => got,
+        };
+        assert_eq!((f.code, took), (Code::TimedOut, READ_WITHIN), "{f}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_that_never_loads_leaves_the_others_answers() {
+        let fake = Fake {
+            pages: [(
+                "www.aliexpress.com",
+                fixture("aliexpress.html", "about:blank"),
+            )]
+            .into(),
+            hangs: vec!["www.amazon.com.br"],
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let stores = ["aliexpress", "amazon"].map(String::from);
+        let started = tokio::time::Instant::now();
+        let shop = w.shop("ssd nvme 1tb", &stores, Sort::Relevance, 5);
+        let got = tokio::time::timeout(Duration::from_secs(600), CALL.scope(a_call(), shop));
+        let got = got.await.expect("the call ends by itself").unwrap();
+        assert_eq!(started.elapsed(), ssoxy_core::allow::READ_WITHIN);
+        assert_eq!(got.products.len(), 5);
+        assert_eq!(
+            got.stores[1].error.as_ref().map(|e| e.code),
+            Some(Code::TimedOut)
+        );
+    }
+
+    /// Loads one after another, each in its own time, share the call's: here a redirect through
+    /// three sites.
+    #[tokio::test(start_paused = true)]
+    async fn loads_one_after_another_share_the_calls_time() {
+        let end = Page::from_html("about:blank", "<main><p>Kettle for sale</p></main>");
+        let sites = ["t.example", "bit.example", "shop.example"];
+        let w = chain_with(&sites, end, Some(Duration::from_secs(40)));
+        let (f, took) = cut(w.fetch("https://t.example/r", Extract::Auto, 0, 100)).await;
+        assert_eq!(
+            (f.code, took),
+            (Code::TimedOut, ssoxy_core::allow::READ_WITHIN),
+            "{f}"
+        );
+        assert_eq!(f.host.as_deref(), Some("shop.example"));
+    }
+
+    /// A look at a tab held for the user that never answers ends too.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_tab_that_never_answers_a_look_is_timed_out() {
+        let w = web_with(Via::User, captcha_then_results()).attended(true);
+        w.browser.stuck.store(true, Ordering::Relaxed);
+        let (f, took) = cut(w.search("x", Some("google"), 1)).await;
+        assert_eq!(
+            (f.code, took),
+            (Code::TimedOut, ssoxy_core::allow::READ_WITHIN),
+            "{f}"
+        );
+        assert_eq!(released(&w), [1]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_question_counts_in_the_five_minutes() {
         let w = web_with(Via::User, captcha_then_results());
@@ -9452,6 +9595,30 @@ pub(crate) mod tests {
             (
                 "https://www.google.com/",
                 r#"Call `search` with `query: "ssd"` and `engine: "google"`."#,
+            ),
+        ] {
+            let e = w.search_site(site, "ssd", 1).await.err().unwrap();
+            let f = Failure::of(&e);
+            assert_eq!(f.code, Code::WrongTool, "{site}");
+            assert_eq!(f.agent.as_deref(), Some(call), "{site}");
+        }
+        // By its id too, whichever tool takes it.
+        for (site, call) in [
+            (
+                "aliexpress",
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["aliexpress"]`."#,
+            ),
+            (
+                "bing",
+                r#"Call `search` with `query: "ssd"` and `engine: "bing"`."#,
+            ),
+            (
+                "google_hotels",
+                r#"Call `search_stays` with `sources: ["google_hotels"]`, `place`, `checkin` and `checkout`."#,
+            ),
+            (
+                "comparemania",
+                "Call `search_cashback` with `store`, a store's name.",
             ),
         ] {
             let e = w.search_site(site, "ssd", 1).await.err().unwrap();

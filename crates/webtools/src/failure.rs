@@ -95,6 +95,17 @@ impl Failure {
         self
     }
 
+    /// A page read that got no answer in time, which may work for this source alone.
+    pub fn timed_out(message: impl Into<String>) -> Failure {
+        Failure {
+            retry_after_s: Some(UNFINISHED_WAIT_S),
+            ..Failure::new(Code::TimedOut, message).agent(
+                "Call again after `retry_after_s` for this source alone, so fewer tabs load at \
+                 once, or use another source.",
+            )
+        }
+    }
+
     /// Marks the refusal as one for a site `host` sent the browser on to.
     pub fn hop(mut self) -> Failure {
         self.hop = true;
@@ -303,13 +314,8 @@ fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     let late = silent && lost.message.contains("did not answer");
     let stalled =
         lost.code == "read_failed" && TAB_STALLED.iter().any(|said| lost.message.contains(said));
-    (lost.what == "read the page" && (late || stalled)).then(|| Failure {
-        retry_after_s: Some(UNFINISHED_WAIT_S),
-        ..Failure::new(Code::TimedOut, lost.to_string()).agent(
-            "Call again after `retry_after_s` for this source alone, so fewer tabs load at once, \
-             or use another source.",
-        )
-    })
+    (lost.what == "read the page" && (late || stalled))
+        .then(|| Failure::timed_out(lost.to_string()))
 }
 
 /// How `agent` points at `user` in the structured answer, which plain text says in place.
