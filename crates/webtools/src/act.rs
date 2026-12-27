@@ -406,7 +406,7 @@ impl CdpTab {
             bail!("ssoxy stopped following the tab the click opened: {why}");
         }
         if !leaves {
-            self.page.guard(&self.scope).await?;
+            self.page.guard(Some(&self.scope), None).await?;
         }
         self.top = Doc {
             session,

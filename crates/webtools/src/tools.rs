@@ -449,8 +449,9 @@ tokio::task_local! {
     pub static PROGRESS: Progress;
     /// What the running tool call's answer should tell the agent once: see [`note`].
     static NOTICES: std::cell::RefCell<Vec<String>>;
-    /// What loaded the pages of the running tool call, for its answer's `via`.
-    static TIERS: std::cell::RefCell<std::collections::BTreeSet<Tier>>;
+    /// What loaded the pages of the running tool call, for its answer's `via`: each tier, and
+    /// whether it was ssoxy's own browser with no session, under the extension (ADR 0094).
+    static TIERS: std::cell::RefCell<std::collections::BTreeSet<(Tier, bool)>>;
     /// Whether a page of the running load of [`Web::page`] loaded with no session, under the
     /// extension (ADR 0066): such a page is not kept.
     static ANONYMOUS: std::cell::Cell<bool>;
@@ -648,6 +649,12 @@ pub struct Web<B> {
     /// terminal, or at a desktop that shows dialogs. Without one, and when no MCP host can ask,
     /// a call that meets such a page stops at once as `needs_user`.
     attended: bool,
+    /// Whether a site the user hasn't allowed is never read with no session
+    /// ([`Web::only_as_configured`]).
+    as_configured: bool,
+    /// Whether ssoxy's own browser loads this machine's pages without `allow`
+    /// ([`Web::loading_this_machine`]).
+    this_machine: bool,
     /// Sites the user was told about this run.
     told: Mutex<HashSet<String>>,
     /// Pages read lately.
@@ -980,6 +987,8 @@ impl<B: Browse> Web<B> {
             ask_never: false,
             cookies: None,
             attended: false,
+            as_configured: false,
+            this_machine: false,
             told: Mutex::default(),
             // A page past its ten minutes loads again, even one read a moment ago: it may
             // have changed. Counts of the pages before the asked one keep its numbers steady.
@@ -1047,12 +1056,20 @@ impl<B: Browse> Web<B> {
 
     /// How this run loads pages, for each answer.
     async fn loaded(&self) -> Loaded {
+        let pages = TIERS.try_with(|t| t.borrow().clone()).unwrap_or_default();
+        let mut tiers: Vec<Tier> = pages.iter().map(|(tier, _)| *tier).collect();
+        tiers.dedup();
         Loaded {
-            tiers: TIERS
-                .try_with(|t| t.borrow().iter().copied().collect())
-                .unwrap_or_default(),
+            tiers,
             method: self.method.to_owned(),
-            started_by: self.browser.via().into(),
+            // Under the extension, ssoxy's own browser only when it loaded every page a browser
+            // did: with one in the user's, their session may be in the answer.
+            started_by: match pages.iter().any(|(_, own)| *own)
+                && !pages.contains(&(Tier::Browser, false))
+            {
+                true => StartedBy::Ssoxy,
+                false => self.browser.via().into(),
+            },
             browser: self.browser.browser().await,
         }
     }
@@ -1077,6 +1094,21 @@ impl<B: Browse> Web<B> {
     /// call stops at once as `needs_user`, naming the site. It never looks for another way.
     pub fn attended(mut self, attended: bool) -> Self {
         self.attended = attended;
+        self
+    }
+
+    /// For tests, whose pages are on this machine: ssoxy's own browser loads them without `allow`,
+    /// which would give them the session too.
+    #[doc(hidden)]
+    pub fn loading_this_machine(mut self) -> Self {
+        self.this_machine = true;
+        self
+    }
+
+    /// Loads pages the configured way only: a site the user hasn't allowed is never read with no
+    /// session (ADR 0094), as `catalog check`, which tests that way, needs.
+    pub fn only_as_configured(mut self) -> Self {
+        self.as_configured = true;
         self
     }
 
@@ -1480,7 +1512,11 @@ impl<B: Browse> Web<B> {
             hold: true,
             marks: self.marks.clone(),
             isolated,
-            anonymous: may_load_without_session(via, isolated, acting, backend),
+            public_outside_scope: via == Via::Own && !self.this_machine,
+            anonymous: !self.as_configured
+                && may_load_without_session(via, acting, backend)
+                // A site whose entry says its results need the user signed in has none without.
+                && !self.sites.owner(url).is_some_and(|s| s.sign_in),
             lookup: may_look_up(acting, backend),
             scope,
             ..load
@@ -1532,6 +1568,8 @@ impl<B: Browse> Web<B> {
         let mut seeded = false;
         // The user said they allowed the host in the extension.
         let mut asked = false;
+        // Why the page couldn't be read with no session, for a site the user hasn't allowed.
+        let mut unread = None;
         let mut waiting: Option<Waiting> = None;
         loop {
             let mut page = match self.browser.open(url, load.clone()).await {
@@ -1554,6 +1592,10 @@ impl<B: Browse> Web<B> {
                 }
                 Err(e) => {
                     let mut f = Failure::of(&e);
+                    unread = unread.or_else(|| {
+                        e.downcast_ref::<crate::browser::Unread>()
+                            .map(|u| u.1.clone())
+                    });
                     // The browser has tried this page with no session, if it could: not on every
                     // look of the wait below.
                     load.anonymous = false;
@@ -1578,6 +1620,15 @@ impl<B: Browse> Web<B> {
                             f.message.trim_end_matches('.')
                         );
                     }
+                    if via == Via::User && f.code == Code::SiteNotAllowed && !f.hop {
+                        ssoxy_core::log::unread(host, unread.as_deref());
+                        if let Some(why) = &unread {
+                            f.message = format!(
+                                "{}. Without their session it could not be read: {why}.",
+                                f.message.trim_end_matches('.')
+                            );
+                        }
+                    }
                     trace(host, by, &f);
                     f.host = Some(host.to_owned());
                     return Err(f.into());
@@ -1594,9 +1645,11 @@ impl<B: Browse> Web<B> {
             let mut verdict = judge(&page, &found);
             let by = match page.tier {
                 Tier::Quiet => "ssoxy's quiet client",
+                Tier::Browser if page.anonymous => "a private context of ssoxy's own browser",
                 Tier::Browser => by,
             };
-            let _ = TIERS.try_with(|t| t.borrow_mut().insert(page.tier));
+            let own = page.anonymous && page.tier == Tier::Browser;
+            let _ = TIERS.try_with(|t| t.borrow_mut().insert((page.tier, own)));
             // The quiet tier's response says it needs its scripts (a `<noscript>` that asks for
             // them, an empty app root), and holds no check, sign-in or other refusal. Anything
             // else it said is the answer (ADR 0058).
@@ -1650,10 +1703,9 @@ impl<B: Browse> Web<B> {
                         self.limits.check("GET", &page.url)?;
                     }
                     trace_loaded(host, by);
-                    if via == Via::User && page.tier == Tier::Quiet {
-                        // Under the extension, the quiet tier means no session (ADR 0066): the
-                        // load is not kept, and the agent is told, with the way to the user's
-                        // version of the page.
+                    if page.anonymous {
+                        // Read with no session (ADR 0066, 0094): the load is not kept, and the
+                        // agent is told, with the way to the user's version of the page.
                         let _ = ANONYMOUS.try_with(|a| a.set(true));
                         note(format!(
                             "{host} loaded without the user's session, as it isn't allowed in \
@@ -1663,6 +1715,13 @@ impl<B: Browse> Web<B> {
                         ));
                     }
                     return Ok((got, page));
+                }
+                // No answer without their session: the call asks for it (ADR 0094).
+                Err(e) if page.anonymous => {
+                    trace(host, by, &Failure::from(&e));
+                    unread = Some(e.what().to_owned());
+                    load.anonymous = false;
+                    continue;
                 }
                 Err(e) => e,
             };
@@ -3258,11 +3317,11 @@ fn trace_loaded(host: &str, by: &str) {
 }
 
 /// Whether a page the extension refuses may load with no session in the quiet client (ADR 0066):
-/// under the extension, for a page that has no business with the user's session (`isolated`: not
-/// one the site's entry reads with it), that no action reads (`acting`), and whose site doesn't
-/// turn automated clients away (`Backend::User`).
-fn may_load_without_session(via: Via, isolated: bool, acting: bool, backend: Backend) -> bool {
-    via == Via::User && isolated && !acting && backend != Backend::User
+/// under the extension, for a page no action reads (`acting`), of a site that doesn't turn
+/// automated clients away (`Backend::User`). A catalog site's pages are among them (ADR 0094):
+/// only what turns out to need the session asks for it.
+fn may_load_without_session(via: Via, acting: bool, backend: Backend) -> bool {
+    via == Via::User && !acting && backend != Backend::User
 }
 
 /// Whether the quiet client may ask where a page's address goes when the extension won't say (ADR
@@ -4140,6 +4199,8 @@ pub(crate) mod tests {
         shots: Arc<Mutex<Vec<Shoot>>>,
         /// The hosts loaded in a private browser context.
         isolated: Mutex<Vec<String>>,
+        /// Each load's [`Load::public_outside_scope`].
+        kept_public: Mutex<Vec<bool>>,
         /// The scope each load got, by host.
         scopes: Mutex<Vec<(String, Vec<String>)>>,
         /// How many times a held tab's whole page was read while the user answered.
@@ -4196,6 +4257,7 @@ pub(crate) mod tests {
             }
             let host = url.host_str().unwrap_or_default();
             lock(&self.loads).push((host.to_owned(), self.via));
+            lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
                 lock(&self.shots).push((**shoot).clone());
             }
@@ -4227,9 +4289,15 @@ pub(crate) mod tests {
             {
                 lock(&self.anonymous_seen).push((host.to_owned(), load.anonymous));
                 let page = self.anonymous.get(host);
-                if let Some(page) = page.filter(|_| load.anonymous && !load.render) {
+                if let Some(page) = page.filter(|_| load.anonymous) {
+                    // A page that needs its scripts loads in ssoxy's own browser.
+                    let tier = match load.render {
+                        true => Tier::Browser,
+                        false => Tier::Quiet,
+                    };
                     return Ok(Page {
-                        tier: Tier::Quiet,
+                        tier,
+                        anonymous: true,
                         ..page.clone()
                     });
                 }
@@ -4582,6 +4650,8 @@ pub(crate) mod tests {
         assert!(loads(&w).is_empty());
         let own = w.pictures.as_ref().unwrap();
         assert_eq!(loads(own), [("grafana.test".to_owned(), Via::Own)]);
+        // ADR 0094: the picture's browser reaches this machine only for a host in `allow`.
+        assert_eq!(*lock(&own.browser.kept_public), [true]);
         // Its other pages still load in the user's.
         w.fetch("https://grafana.test/d/ops", Extract::Auto, 0, 1000)
             .await
@@ -5535,6 +5605,53 @@ pub(crate) mod tests {
         assert!(said.contains("allow it"), "{said}");
     }
 
+    /// ADR 0094: a site the catalog reads with the session loads with no session too while the
+    /// extension refuses it, so research that meets dozens of sites asks for none of them.
+    #[tokio::test]
+    async fn an_unallowed_catalog_site_loads_with_no_session_without_asking() {
+        let url = "https://lista.mercadolivre.com.br/ssd";
+        let open = Page::from_html(url, "<main><p>Open to all.</p></main>");
+        let w = gated("lista.mercadolivre.com.br", vec![], open);
+        let got = w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
+        assert!(got.content.contains("Open to all."), "{}", got.content);
+        assert!(lock(&w.extension_asks).is_empty());
+        assert_eq!(
+            *lock(&w.browser.anonymous_seen),
+            [("lista.mercadolivre.com.br".to_owned(), true)]
+        );
+        let said = got.warnings.join(" ");
+        assert!(said.contains("without the user's session"), "{said}");
+    }
+
+    /// ADR 0092 with ADR 0094: `limits` hold for a page read with no session too, before it loads
+    /// and where a redirect took it.
+    #[tokio::test]
+    async fn limits_hold_for_a_page_read_with_no_session() {
+        let mut config = ssoxy_core::settings::Config::default();
+        let limit = ssoxy_core::limits::Limit {
+            read_only: true,
+            paths: vec!["/open/*".to_owned()],
+            ..Default::default()
+        };
+        config.limits.insert("gated.example".into(), limit);
+        let asked = "https://gated.example/open/a";
+        // A read with no session of `asked` that ends at `ended`.
+        let read = async |asked: &str, ended: &str| {
+            let page = Page::from_html(ended, "<main><p>Open to all.</p></main>");
+            let w = gated("gated.example", vec![], page)
+                .with_limits(ssoxy_core::limits::Limits::of(&config));
+            let got = w.fetch(asked, Extract::Auto, 0, 100).await;
+            let loads = lock(&w.browser.loads).len();
+            (got.map_err(|e| Failure::of(&e).code), loads)
+        };
+        let (got, _) = read(asked, asked).await;
+        assert!(got.unwrap().content.contains("Open to all."));
+        let (got, loads) = read("https://gated.example/account", asked).await;
+        assert_eq!((got.err(), loads), (Some(Code::NotPermitted), 0));
+        let (got, _) = read(asked, "https://gated.example/account").await;
+        assert_eq!(got.err(), Some(Code::NotPermitted));
+    }
+
     /// ADR 0066: what the quiet client saw with no session is not kept, so that once the user
     /// allows the site, the next call shows their own load of it, and that one is kept.
     #[tokio::test]
@@ -5561,8 +5678,8 @@ pub(crate) mod tests {
         assert_eq!(lock(&w.browser.loads).len(), 3);
     }
 
-    /// ADR 0066: only a page under the extension that has no business with the session, that no
-    /// action reads and whose site doesn't need the user's browser loads with no session.
+    /// ADR 0066, 0094: only a page under the extension that no action reads and whose site doesn't
+    /// need the user's browser loads with no session.
     #[test]
     fn only_such_a_page_may_load_without_a_session() {
         for (acting, backend) in [
@@ -5576,17 +5693,14 @@ pub(crate) mod tests {
             );
         }
         for via in [Via::User, Via::Own] {
-            for isolated in [false, true] {
-                for acting in [false, true] {
-                    for backend in [Backend::Auto, Backend::User] {
-                        let want =
-                            via == Via::User && isolated && !acting && backend == Backend::Auto;
-                        assert_eq!(
-                            may_load_without_session(via, isolated, acting, backend),
-                            want,
-                            "{via:?} isolated={isolated} acting={acting} {backend:?}"
-                        );
-                    }
+            for acting in [false, true] {
+                for backend in [Backend::Auto, Backend::User] {
+                    let want = via == Via::User && !acting && backend == Backend::Auto;
+                    assert_eq!(
+                        may_load_without_session(via, acting, backend),
+                        want,
+                        "{via:?} acting={acting} {backend:?}"
+                    );
                 }
             }
         }
@@ -6654,6 +6768,12 @@ pub(crate) mod tests {
         let plain = web_with(Via::User, fake());
         let got = plain.fetch("https://shop.test/", Extract::Auto, 0, 100);
         assert_eq!(got.await.unwrap().via.started_by, StartedBy::User);
+        // Some pages in the user's browser, some in ssoxy's with no session: their session may be
+        // in the answer.
+        let pages: std::collections::BTreeSet<_> =
+            [(Tier::Browser, true), (Tier::Browser, false)].into();
+        let mixed = TIERS.scope(std::cell::RefCell::new(pages), plain.loaded());
+        assert_eq!(mixed.await.started_by, StartedBy::User);
         // A failure of a load says it too.
         let render = web_with(Via::Own, Fake::default()).with_method("extension");
         let e = render

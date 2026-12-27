@@ -151,7 +151,9 @@ is the window you are using, the popup also opens by itself with the list: click
 two to five sites are listed, **Allow all N** (what every row says it allows), and then answer the
 browser's own question. It never opens over another program, because the browser refuses to open it
 unless its window is the active one; then the badge and ssoxy's card are what you see. It opens at
-most once every five minutes, until you allow a site.
+most once every five minutes, until you allow a site. A page that `ssoxy web` could
+[read without your session](/web/browsers/#sites-you-havent-allowed-in-the-extension) isn't listed.
+(An extension that doesn't know this lists it too.)
 
 `--ask never`, `SSOXY_NO_OPEN` (or `--no-open` for `run`) and `CI` (unless you pass `--ask always`)
 keep it from opening. `--notify never` does not: it turns off ssoxy's notification cards, and this

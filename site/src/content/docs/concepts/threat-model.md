@@ -30,7 +30,10 @@ It depends on what else the agent has.
   `HEAD`, to paths you name, or both, and `ssoxy web` runs no action on a narrowed host. The
   ssoxy program enforces it, and only you write it.
 - **The extension's permission per site.** Only your click grants it. With the default `extension`
-  method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them.
+  method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them. A site you
+  haven't allowed there is still [read with no
+  session](/web/browsers/#sites-you-havent-allowed-in-the-extension), from public addresses only, so
+  the agent can read the public web without a click.
   [Screenshots](/web/screenshot/), [`web.render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)
   and [API tools](/web/api-tools/) need the host in `allow` too.
 - **A question per action.** Each [action](/web/actions/) run asks in your MCP host or in an ssoxy
@@ -49,10 +52,13 @@ No dialog asks before each use of a site you already allowed.
 - **Data leaving.** The agent can send what it read anywhere its tools reach. The web tools are
   enough: `fetch` and `screenshot` load any public address without your session, query string
   included. No ssoxy setting closes both.
-- **Your local network.** With `cookies`, `capture`, `web.render` or `screenshot`, ssoxy's own
-  browser may also load addresses of your machine or network. Only the
+- **Your local network.** An address of your machine or network loads only for a host you
+  allowed. The checks differ in strength. A
   [load with no session under `extension`](/web/browsers/#sites-you-havent-allowed-in-the-extension)
-  refuses private address ranges. It goes
+  sends every connection through ssoxy, which refuses private addresses. With `cookies`, `capture`,
+  `web.render` or `screenshot`, ssoxy checks only the pages, redirects and frames its own browser
+  asks for: a name that answers with a public address first and a private one next gets through (DNS
+  rebinding), and so may what a loaded page fetches. Both go
   [by range](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#ssoxy-web), so a global IPv6
   address of your machine or network still gets through.
 - **Broad entries.** `*.example.com` covers every host under it, and `*` in `allow` covers every site.

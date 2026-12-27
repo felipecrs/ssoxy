@@ -352,6 +352,9 @@ const action = (opens = () => true) => {
   assert.deepEqual(await listed(), [["c.a.test", "c.a.test"], ["sub.a.test", "*.a.test"]], "cookies list their host");
   assert.equal((await ctx.readPage("http://r.a.test/", { scope: ["a.test", "*.a.test"] })).code, "site_not_allowed");
   assert.deepEqual(await listed(), [["c.a.test", "c.a.test"], ["r.a.test", "*.a.test"], ["sub.a.test", "*.a.test"]], "a read lists its host");
+  // The look ssoxy makes before it tries a page with no session lists nothing (ADR 0094).
+  assert.equal((await ctx.readPage("http://q.a.test/", { scope: ["a.test", "*.a.test"], listed: false })).code, "site_not_allowed");
+  assert.ok(!(await listed()).some(([host]) => host === "q.a.test"));
 
   // What the host says of an update is kept for the popup (ADR 0079): the version ssoxy needs, when
   // it says one; nothing, or anything that isn't a version, is no update.

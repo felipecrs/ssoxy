@@ -76,8 +76,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   session through the extension and load the pages in that browser, not in your own. See
   [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
   off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
-  ssoxy's own browser starts, and `extension` uses, with no session, for a site you haven't allowed
-  in the extension (default `true`). `"extensions"` lists folders of unpacked browser extensions
+  ssoxy's own browser starts, and, under `extension`, the whole
+  [read with no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) of a site you
+  haven't allowed (default `true`). `"extensions"` lists folders of unpacked browser extensions
   that ssoxy loads into its own browser, such as an ad blocker: see
   [Extensions in ssoxy's own browser](/web/browsers/#extensions-in-ssoxys-own-browser), where
   the risk is said. `"settings"` holds the values an
@@ -132,6 +133,10 @@ own browser, so a site works the same everywhere or fails the same way:
   list. `extension` needs the host in the list too, and the extension's own permission for the site,
   which the browser grants from a click in the extension's popup. A site that isn't in the list
   fails with `site_not_allowed`, and the message says which one is missing.
+- `ssoxy web`'s own browser (`cookies`, `capture`, `web.render` and `screenshot`) loads an address
+  of this machine or your network only for a host in the list, so a development server needs
+  `ssoxy allow add localhost`
+  ([ADR 0094](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0094-pages-that-need-no-session-never-ask.md)).
 - `ssoxy allow add <host>...` adds hosts and keeps your comments and layout; `ssoxy allow remove`
   takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them (`--json` for the file and the list as data). A
   URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`

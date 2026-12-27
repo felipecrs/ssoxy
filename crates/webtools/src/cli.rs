@@ -901,7 +901,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
         } => {
             Box::pin(async move {
                 // Nobody is asked to answer a page here: an entry that needs the user is its result.
-                let web = web.attended(false);
+                let web = web.attended(false).only_as_configured();
                 Box::pin(check(&web, &entries, report, write_status.as_deref(), &out)).await
             })
             .await

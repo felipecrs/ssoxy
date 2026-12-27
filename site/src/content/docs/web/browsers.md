@@ -28,11 +28,13 @@ Two settings decide it, and they are about different things:
   here as they do for you. Every page of a site you allowed in the extension loads there, with
   your session, the sites outside the catalog too
   ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)).
-  A site you **haven't** allowed loads in [the quiet fetch](#sites-you-havent-allowed-in-the-extension),
-  with no session at all, when the page needs none and nothing about the answer is in doubt
-  ([ADR 0066](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0066-anonymous-first-under-the-extension.md)).
-  Anything else about such a site fails with `site_not_allowed`, which names the host and the
-  click ("Allow"), and when the extension doesn't answer the error is
+  A site you **haven't** allowed loads [with no session at all](#sites-you-havent-allowed-in-the-extension),
+  without asking you, when nothing about the answer is in doubt
+  ([ADR 0066](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0066-anonymous-first-under-the-extension.md),
+  [ADR 0094](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0094-pages-that-need-no-session-never-ask.md)).
+  Anything else about such a site fails with `site_not_allowed`, which names the host, the
+  click ("Allow") and why it couldn't be read without your session, and when the extension doesn't
+  answer the error is
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
   extension versions. When the extension runs in more than one browser, `--browser`, the config
   file's `web.browser` or its `browser` picks one.
@@ -239,27 +241,35 @@ its pages: `quiet`, `browser`, or both.
 
 Your extension's per-site permission exists because a tab in your browser carries your session: a
 page an agent picked could otherwise read what you see signed in. A request with **no session** has
-nothing to protect, so ssoxy sends one first, for a page of a site you haven't allowed:
+nothing to protect, so ssoxy reads a page of a site you haven't allowed that way first, and asks you
+nothing:
 
-- It sends no cookie, to any host, and refuses the ranges reserved for this machine and private
-  networks: an address of the loopback, a private range, link-local (where cloud metadata services
-  listen) or carrier-grade NAT, a name that resolves only to those, and a redirect to one all fail
-  the load. The click-to-allow covers those, since your browser may reach them. The guard is by
-  range, so a service on this machine's own global IPv6 address is not covered.
-- It is the answer only when the site served it (a 2xx status), it is a web page that shows text of
-  its own and asks for no password, and no mark takes it for a captcha, a bot check, a sign-in, a
-  consent page or a block. The same page may look different with your session, or be a check no mark
-  names, so anything else is yours to decide: the call asks you to allow the site in the extension,
-  as before, and your browser loads it. The answer carries a warning that it loaded without your
-  session, with that way to your version, and ssoxy doesn't keep the page for ten minutes as it
-  does others, so the next call after you allow the site shows your own load.
-- A page that needs its scripts (a `<noscript>` that asks for JavaScript, an empty app root, a
-  site whose file says `"render": true`, `scroll` or `probe`) and a response that isn't a web page
-  (JSON, plain text, a PDF) isn't loaded this way: the extension loads it once you allow the site.
-- Sites that turn automated clients away (`"browser": "user"`), an action's pages and the pages a
-  site's entry reads with your session never load this way.
-- `via` says `"tiers": ["quiet"]` with `"method": "extension"`: under `extension` with no `render`
-  that means ssoxy fetched the page itself, with no session.
+- It tries [the quiet fetch](#the-quiet-fetch). When the page needs its scripts (a `<noscript>` that
+  asks for JavaScript, an empty app root, or a site whose file says `"render": true` or `scroll`),
+  ssoxy's own headless browser loads it in a private context with no cookies. The catalog's sites
+  are read this way too until you allow them.
+- It sends no cookie, to any host, and reaches only public addresses: the loopback, private ranges,
+  link-local (where cloud metadata services listen) and carrier-grade NAT are refused, whether
+  written as an address, resolved from a name or reached by a redirect. That browser connects
+  through a proxy inside ssoxy that resolves names itself, so a name that changes its answer gets
+  nowhere ([ADR 0094](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0094-pages-that-need-no-session-never-ask.md)).
+  The proxy only tunnels HTTPS, so a plain `http` page that needs scripts isn't read this way. The
+  guard is by range, so a service on this machine's own global IPv6 address is not covered.
+- It is the answer only when nothing questions it: the site served it (a 2xx status, so not a 404,
+  which a private page answers to a visitor with no session), it shows text of its own and asks for
+  no password, and no mark takes it for a captcha, a bot check, a sign-in, a consent page or a block. A check is never loaded
+  another way. The same page may look different with your session, so the answer carries a warning,
+  with the way to your version, and ssoxy doesn't keep the page for ten minutes as it does others.
+- Otherwise the call asks you to allow the site in the extension, and says why the page couldn't be
+  read without your session. [`ssoxy log`](/reference/log/) lists those as `unread`, and the
+  popup's "Requested by ssoxy" lists only them.
+- Never read this way: sites that turn automated clients away (`"browser": "user"`), sites whose
+  file says `"sign_in": true`, an action's pages, a picture and a probe.
+- `via` says how, under `"method": "extension"`: `"tiers": ["quiet"]` is the quiet fetch with no
+  session, and `"started_by": "ssoxy"` with `["browser"]` is ssoxy's own headless browser with none.
+
+`"web": {"quiet": false}` in the config file turns all of this off, as does a proxy set on your
+machine: then every site you haven't allowed waits for your click.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
@@ -274,6 +284,10 @@ session only with `/search`, so `search_stays` and `search_flights` load them in
 reported as it is. An [action](/web/actions/)'s `origins` are the same kind of claim:
 its list reads your session only for a host in `allow`, while the run you confirm copies it for the
 sites its plan names, for that run only.
+
+That browser also loads an address of your machine or your network, such as `localhost` or your
+router's page, only for a host in `allow`. It checks each page, redirect and frame before asking
+for it. It saves no download.
 
 With `extension`, the extension's own permission is the gate for your session. Your browser is yours,
 so a page loads there with the session it holds, and only on a site you allowed in the extension: for a site outside the

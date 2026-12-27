@@ -48,6 +48,11 @@ Chromium-based browser installed (Chrome, Edge, Brave, Brave Origin, Chromium or
   comes through the extension, for a site you allowed in its popup and have in `allow`; any other
   page loads with no session. Every other tool still loads its pages in your browser.
 
+An address of this machine or your network, such as a development server on `localhost` or your
+router's page, is pictured only when its host is in [`allow`](/reference/configuration/#allowed-sites):
+`ssoxy allow add localhost`. Without that, a link an agent was handed could show it what only your
+machine can reach.
+
 A site that turns automated browsers away and loads only in your own browser (a catalog entry marked
 `"browser": "user"`) has no picture, whether its host is in `allow` or not: it fails as `unsupported`
 (under `cookies` and `capture`, as `extension_required`), and `fetch` reads it. A page is matched to its
