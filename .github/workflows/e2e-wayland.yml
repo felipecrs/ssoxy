@@ -50,8 +50,7 @@ jobs:
       # clients, so these are what is left to look at.
       # Printed too, so a failure that doesn't come back on a rerun can be read in the job's log. Whole
       # files: a first case's portal error is followed by every later case's output.
-      # TEMP (drop before merge): print KDE's logs on a passing run too.
-      - if: failure() || (always() && matrix.desktop == 'kde')
+      - if: failure()
         run: find target/e2e-wayland-logs -type f -exec tail -v -n +1 {} + || true
       - if: failure()
         uses: actions/upload-artifact@v7

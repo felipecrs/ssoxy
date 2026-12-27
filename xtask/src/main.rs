@@ -160,8 +160,7 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         .args([&desktop.name, "/usr/local/bin/in-session.sh", "/e2e/screen"])
         .args(test_args);
     let code = Command::from(exec).status()?.code().unwrap_or(1);
-    // TEMP (drop before merge): collect KDE's logs on a passing run too.
-    if code != 0 || image.ends_with("kde") {
+    if code != 0 {
         // The desktop's own log and the stand-in user's errors, kept for CI to upload: the
         // container goes when the guard drops.
         let dir = root.join("target/e2e-wayland-logs").join(&image);
