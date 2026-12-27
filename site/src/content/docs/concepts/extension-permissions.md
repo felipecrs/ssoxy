@@ -52,7 +52,8 @@ The permissions would allow more than the extension does:
 
 The extension answers the ssoxy native messaging host, and the host answers any program that runs
 under your account, not only the commands you started. Such a program can get the cookies of the
-sites you allowed. On Windows, this goes around App-Bound Encryption for those sites
+sites you allowed, whatever [`limits`](/reference/configuration/#limits) says: the ssoxy program
+enforces those, not the extension. On Windows, this goes around App-Bound Encryption for those sites
 ([The extension method](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#the-extension-method)).
 
 ## Installing and updating

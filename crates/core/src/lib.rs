@@ -90,6 +90,7 @@ pub mod config;
 pub mod cookie;
 pub mod expiry;
 pub mod jar;
+pub mod limits;
 pub mod log;
 pub mod mcp_config;
 pub mod notify;

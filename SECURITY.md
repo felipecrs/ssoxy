@@ -773,6 +773,32 @@ What stops an agent from widening it, and what doesn't:
   with until it restarts, and a host removed from `allow` stays usable by the commands already
   running.
 
+## Read-only hosts and paths
+
+An allowed host gets your whole session, so an agent that follows injected text can do there
+whatever you can. `limits` in the config file narrows a host to `GET` and `HEAD` (`read-only`), to
+some `paths`, or both, with the `post` paths a read-only host still takes
+([ADR 0092](docs/adr/0092-read-only-hosts-and-paths.md),
+[configuration](https://ssoxy.felipecrs.com/reference/configuration/#limits)). ssoxy's proxy checks
+each request that would carry your session, for `run`, shims, `mcp`, `request` and the API tools of
+`ssoxy web`, whichever method reads it, and refuses with `not_permitted`. `ssoxy web` checks a
+page load as a `GET` and runs no action on a narrowed host. No command writes `limits`.
+
+What it doesn't cover:
+
+- A `GET` that changes something. Read-only trusts the site.
+- A `post` path lets through everything a `POST` there does: a GraphQL mutation, SQL that a
+  Grafana data source runs, any tool of an MCP server.
+- The pages `ssoxy web` loads run the site's own scripts, which can send any request with your
+  session. A redirect can send a `GET` outside `paths` before the page is refused.
+- ssoxy's own upkeep: the `GET` for a CSRF token and Grafana's session token rotation.
+- Paths are matched as the URL is sent. A `..` behind `%2F`, `%5C`, a second encoding or `;` is
+  refused, but a server that rewrites a path some other way is beyond ssoxy.
+- An agent with a shell can edit `config.jsonc`, point `SSOXY_CONFIG` at a file of its own, or
+  read your browser's files, as above.
+- `limits` is read when a command starts, as `allow` is: restart a running `run` or `mcp --port`.
+- An older ssoxy that shares the file skips `limits` with a warning and enforces nothing.
+
 ## Reporting a vulnerability
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.

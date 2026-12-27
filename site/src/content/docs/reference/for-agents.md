@@ -54,7 +54,8 @@ Two commands are the exception. [`web catalog check`](/reference/exit-codes/#web
 which entries work, with codes of its own. [`request`](/guides/request/) is `curl` for a site: its
 stdout is the site's answer, its `--json` is curl's (a JSON body to send), so it prints no envelope,
 not even for a usage error, and its exit code is `22` for an HTTP status of 400 or more and `1` when
-the session expired and the user has to sign in.
+the user has to act: a sign-in, a site to allow, or a request their
+[`limits`](/reference/configuration/#limits) refused.
 
 ## When the user has to act
 
