@@ -42,7 +42,7 @@ pub struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     pub host: Option<String>,
-    /// `done`, `needs_user` or `failed`; [`ACTING`] before a page load or click.
+    /// `done`, `needs_user`, `failed` or `unknown`; [`ACTING`] before a page load or click.
     pub outcome: String,
     pub detail: String,
     /// What a guard matched when it stopped the item for the user: an element (a captcha's

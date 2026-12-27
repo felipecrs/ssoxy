@@ -93,7 +93,8 @@ pub struct Event {
     pub host: String,
     /// The MCP client's name, when it gave one.
     pub client: String,
-    /// `done`, `failed`, `needs_user`, `declined`, `exited`, `running`, `waiting` or `acting`.
+    /// `done`, `failed`, `needs_user`, `unknown`, `declined`, `exited`, `running`, `waiting` or
+    /// `acting`.
     pub outcome: String,
     /// The error code of a failure.
     pub error: String,

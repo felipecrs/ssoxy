@@ -148,7 +148,7 @@ impl Theme {
         match outcome {
             "done" => self.ok(),
             "running" | "acting" | "waiting" => self.accent(),
-            "needs_user" | "declined" => self.warn(),
+            "needs_user" | "declined" | "unknown" => self.warn(),
             "failed" | "exited" => self.err(),
             _ => self.faint(),
         }

@@ -708,6 +708,8 @@ struct FakeTab {
     blanks_frame: bool,
     /// What the browser saw rendered inside the frame, when not `challenges`.
     frame_challenges: Option<Vec<String>>,
+    /// A click is sent and never answers.
+    hangs_click: bool,
 }
 
 impl FakeTab {
@@ -730,6 +732,7 @@ impl FakeTab {
             later: None,
             blanks_frame: false,
             frame_challenges: None,
+            hangs_click: false,
         }
     }
 
@@ -853,6 +856,9 @@ impl Tab for FakeTab {
             return Ok(Some(h));
         }
         self.clicks.push(at.target.css.clone());
+        if self.hangs_click {
+            std::future::pending::<()>().await;
+        }
         let key = self.url.to_string();
         let page = self.pages.get(&key).cloned().unwrap_or_default();
         self.pages.insert(key, (self.on_click)(&page));
@@ -906,7 +912,14 @@ async fn run_gog(tab: &mut FakeTab) -> Outcome {
 
 async fn run_gog_in(tab: &mut impl Tab) -> Outcome {
     let (a, p) = (claim("gog"), no_params());
-    run::run(&job("GOG", &a, &p, true), &gog_item(), tab, &log_ok).await
+    run::run(
+        &job("GOG", &a, &p, true),
+        &gog_item(),
+        tab,
+        &log_ok,
+        &mut None,
+    )
+    .await
 }
 
 /// A tab whose every call fails with what a page said.
@@ -944,6 +957,7 @@ fn a_needs_user_keeps_the_items_url() {
             cause: Some("no `signed_in` mark `#me` on https://shop.test/login".into()),
         },
         handed: false,
+        clicked: None,
     };
     let json = serde_json::to_string(&acted).unwrap();
     assert_eq!(json.matches("\"url\"").count(), 1, "{json}");
@@ -1043,10 +1057,11 @@ async fn two_matching_buttons_mean_no_click() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_button_that_does_nothing_fails_after_the_wait() {
+async fn a_button_that_does_nothing_is_unknown_after_the_wait() {
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
     let out = run_gog(&mut tab).await;
-    assert!(matches!(out, Outcome::Failed { why } if why.contains("to go away")));
+    // A slow server and a click the page ignored look the same.
+    assert!(matches!(out, Outcome::Unknown { why, .. } if why.contains("to go away")));
     assert_eq!(tab.clicks.len(), 1);
 }
 
@@ -1103,7 +1118,14 @@ fn ml_activated(page: &str, item: &str) -> String {
 
 async fn run_ml(tab: &mut FakeTab, item: &Item) -> Outcome {
     let (a, p) = (coupons(), no_params());
-    run::run(&job("Mercado Livre", &a, &p, true), item, tab, &log_ok).await
+    run::run(
+        &job("Mercado Livre", &a, &p, true),
+        item,
+        tab,
+        &log_ok,
+        &mut None,
+    )
+    .await
 }
 
 #[test]
@@ -1364,7 +1386,14 @@ async fn run_wheel(tab: &mut FakeTab) -> Outcome {
     let item = listed(&a, IG_SHOWCASE, &ig_page(true, true))
         .items
         .remove(0);
-    run::run(&job("IndieGala", &a, &p, true), &item, tab, &log_ok).await
+    run::run(
+        &job("IndieGala", &a, &p, true),
+        &item,
+        tab,
+        &log_ok,
+        &mut None,
+    )
+    .await
 }
 
 #[test]
@@ -1489,7 +1518,7 @@ fn epic_tab() -> FakeTab {
 async fn run_epic(tab: &mut FakeTab) -> Outcome {
     let (a, p) = (claim("epic"), no_params());
     let j = job("Epic Games Store", &a, &p, true);
-    run::run(&j, &epic_item(), tab, &log_ok).await
+    run::run(&j, &epic_item(), tab, &log_ok, &mut None).await
 }
 
 /// "Get", then the checkout's "Add to library"; the game then shows in the library. The
@@ -1516,7 +1545,7 @@ async fn epic_clicks_nothing_in_a_checkout_that_asks_to_pay() {
     tab.frames
         .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.into()));
     match run_epic(&mut tab).await {
-        Outcome::Failed { why } => {
+        Outcome::Unknown { why, .. } => {
             assert!(why.contains("add to library"), "{why}");
             assert!(why.contains("1 dialog"), "{why}");
             assert!(why.contains("store.epicgames.com/checkout"), "{why}");
@@ -1666,7 +1695,14 @@ async fn meliuz_hands_off_to_the_store() {
     let mut tab = FakeTab::new(&[(MELIUZ_MAGALU, page)], |p| p.to_owned());
     tab.redirect = Some("https://www.magazineluiza.com.br/?partner_id=meliuz");
     let p = params(&[("store", "cupom-magazine-luiza")]);
-    let out = run::run(&job("Méliuz", &a, &p, true), &item, &mut tab, &log_ok).await;
+    let out = run::run(
+        &job("Méliuz", &a, &p, true),
+        &item,
+        &mut tab,
+        &log_ok,
+        &mut None,
+    )
+    .await;
     // The user finishes the purchase in the tab ssoxy leaves them, as Méliuz asks.
     assert!(
         matches!(&out, Outcome::Done { detail } if detail.contains("www.magazineluiza.com.br") && detail.contains("in that tab")),
@@ -1684,7 +1720,7 @@ async fn meliuz_hands_off_to_the_store() {
     let never = CancellationToken::new();
     let two = [item.clone(), item.clone()];
     let handing = job("Méliuz", &a, &p, true);
-    let out = act(&handing, &two, &mut tab, &log, &never, false).await;
+    let out = act(&handing, &two, &mut tab, &log, &never, None).await;
     assert!(matches!(out[0].outcome, Outcome::Done { .. }), "{out:?}");
     assert!(
         matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("handed you a tab")),
@@ -1697,7 +1733,14 @@ async fn meliuz_hands_off_to_the_store() {
     let url = "https://www.meliuz.com.br/desconto/amazon";
     let mut tab = FakeTab::new(&[(url, page)], |p| p.to_owned());
     let p = params(&[("store", "amazon")]);
-    let out = run::run(&job("Méliuz", &a, &p, true), &item, &mut tab, &log_ok).await;
+    let out = run::run(
+        &job("Méliuz", &a, &p, true),
+        &item,
+        &mut tab,
+        &log_ok,
+        &mut None,
+    )
+    .await;
     assert!(matches!(out, Outcome::Done { detail } if detail.contains("no cashback")));
     assert!(tab.clicks.is_empty());
 }
@@ -1734,7 +1777,7 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
     let mut tab = FakeTab::new(&[(SEARCHES, form.into())], |p| {
         p.replace("</body>", "<p class=saved>Search saved</p></body>")
     });
-    let out = run::run(&added, &item, &mut tab, &log_ok).await;
+    let out = run::run(&added, &item, &mut tab, &log_ok, &mut None).await;
     assert_eq!(
         out,
         Outcome::Done {
@@ -1751,7 +1794,7 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
         (&job("Shop", a, &p, true), "no total of zero"),
     ] {
         let mut tab = FakeTab::new(&[(SEARCHES, form.into())], |p| p.to_owned());
-        let out = run::run(j, &item, &mut tab, &log_ok).await;
+        let out = run::run(j, &item, &mut tab, &log_ok, &mut None).await;
         assert!(
             matches!(&out, Outcome::NeedsUser { why: w, .. } if w.contains(why)),
             "{out:?}"
@@ -1770,7 +1813,14 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
         let mut tab = FakeTab::new(&[(SEARCHES, free.into())], |p| {
             p.replace("</body>", "<p class=saved>Search saved</p></body>")
         });
-        let out = run::run(&job("Shop", a, &p, built_in), &item, &mut tab, &log_ok).await;
+        let out = run::run(
+            &job("Shop", a, &p, built_in),
+            &item,
+            &mut tab,
+            &log_ok,
+            &mut None,
+        )
+        .await;
         assert_eq!(
             tab.clicks.len() == 1,
             clicked,
@@ -1788,7 +1838,7 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
     let form = r#"<html><body><button>Save</button></body></html>"#;
     let mut tab = FakeTab::new(&[(SEARCHES, form.into())], |p| p.to_owned());
     let broken = |_: &str| -> Result<()> { bail!("not done: the audit log can't be written") };
-    let out = run::run(&added, &item, &mut tab, &broken).await;
+    let out = run::run(&added, &item, &mut tab, &broken, &mut None).await;
     assert!(
         matches!(&out, Outcome::Failed { why } if why.contains("audit log")),
         "{out:?}"
@@ -2001,7 +2051,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_user() {
         built_in: true,
     };
     let never = CancellationToken::new();
-    let out = act(&job, &items, &mut tab, &log, &never, false).await;
+    let out = act(&job, &items, &mut tab, &log, &never, None).await;
     assert!(matches!(out[0].outcome, Outcome::NeedsUser { .. }));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("earlier item")));
     let logged = std::fs::read_to_string(log.path()).unwrap();
@@ -2024,7 +2074,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_user() {
     // Signed in, the click is logged before it happens, then what came of it.
     std::fs::remove_file(log.path()).unwrap();
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
-    act(&job, &items[..1], &mut tab, &log, &never, false).await;
+    act(&job, &items[..1], &mut tab, &log, &never, None).await;
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let outcomes: Vec<&str> = logged
         .lines()
@@ -2073,8 +2123,11 @@ async fn a_cancelled_run_stops_where_it_is() {
         tokio::time::sleep(Duration::from_secs(8)).await;
         cancel.cancel();
     });
-    let out = act(&job, &items, &mut tab, &log, &stop, false).await;
-    assert!(matches!(&out[0].outcome, Outcome::Failed { why } if why.contains("cancelled")));
+    let out = act(&job, &items, &mut tab, &log, &stop, None).await;
+    assert!(
+        matches!(&out[0].outcome, Outcome::Unknown { why, .. } if why.contains("cancelled")),
+        "{out:?}"
+    );
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.starts_with("not run")));
     assert_eq!(
         tab.clicks.len(),
@@ -2082,10 +2135,25 @@ async fn a_cancelled_run_stops_where_it_is() {
         "the click before the cancel, and nothing after"
     );
 
+    // Cancelled while the click has no answer yet: it may have been made.
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    tab.hangs_click = true;
+    let midway = CancellationToken::new();
+    let cancel = midway.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        cancel.cancel();
+    });
+    let out = act(&job, &items[..1], &mut tab, &log, &midway, None).await;
+    assert!(
+        matches!(&out[0].outcome, Outcome::Unknown { why, .. } if why.contains("cancelled")),
+        "{out:?}"
+    );
+
     // Cancelled before anything began: no item runs, none is logged, and none counts.
     std::fs::remove_file(log.path()).unwrap();
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
-    let out = act(&job, &items, &mut tab, &log, &stop, false).await;
+    let out = act(&job, &items, &mut tab, &log, &stop, None).await;
     for o in &out {
         assert!(
             matches!(&o.outcome, Outcome::Failed { why } if why == "not run: the run was cancelled"),
@@ -2151,4 +2219,30 @@ fn a_value_that_names_another_field_is_not_filled_again() {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .into();
     assert_eq!(fill("x {a} {b} {c} {a", &fields), "x {b} secret {c} {a");
+}
+
+/// Run again once the user answered a page: the first run's click stays made, so a run that can't
+/// go on is not `failed`.
+#[tokio::test(start_paused = true)]
+async fn a_run_again_after_a_click_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::new(dir.path().join("actions.jsonl"));
+    let (a, p) = (claim("gog"), no_params());
+    let claiming = job("GOG", &a, &p, true);
+    let items = [gog_item()];
+    let never = CancellationToken::new();
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    let first = act(&claiming, &items, &mut tab, &log, &never, None).await;
+    assert_eq!(first[0].clicked.as_deref(), Some(GOG_HOME));
+    let twice = gog_signed_in().replace(
+        "</main>",
+        "<button selenium-id=\"giveawayButton\">Add to library</button></main>",
+    );
+    let mut tab = FakeTab::new(&[(GOG_HOME, twice)], |p| p.to_owned());
+    let out = act(&claiming, &items, &mut tab, &log, &never, Some(&first[0])).await;
+    assert!(
+        matches!(&out[0].outcome, Outcome::Unknown { why, .. } if why.contains("2 elements")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
 }
