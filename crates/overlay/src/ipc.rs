@@ -5,6 +5,8 @@
 //!
 //! The name follows `SSOXY_HOME` when it is set (a test's own home gets its own overlay), and is the
 //! user's otherwise.
+#[cfg(windows)]
+use std::sync::{Arc, Mutex, PoisonError};
 use std::{
     io::{self, Read, Write},
     time::Duration,
@@ -21,6 +23,9 @@ pub struct Conn {
     read_timeout: Option<Duration>,
     #[cfg(windows)]
     write_timeout: Option<Duration>,
+    /// Set by `shutdown` and shared by the clones: `CancelIoEx` ends only what already waits.
+    #[cfg(windows)]
+    over: Arc<Mutex<bool>>,
 }
 
 impl Conn {
@@ -35,6 +40,7 @@ impl Conn {
             inner,
             read_timeout: None,
             write_timeout: None,
+            over: Arc::default(),
         }
     }
 
@@ -47,6 +53,7 @@ impl Conn {
             inner: self.inner.try_clone()?,
             read_timeout: self.read_timeout,
             write_timeout: self.write_timeout,
+            over: self.over.clone(),
         });
     }
 
@@ -79,14 +86,14 @@ impl Conn {
         let _ = self.inner.shutdown(std::net::Shutdown::Both);
         // A pipe has no shutdown: cancel what waits on it, and the last handle closed ends it.
         #[cfg(windows)]
-        windows::cancel(&self.inner);
+        windows::cancel(self);
     }
 }
 
 impl Read for Conn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         #[cfg(windows)]
-        return windows::read(&self.inner, buf, self.read_timeout);
+        return windows::read(self, buf);
         #[cfg(unix)]
         return (&self.inner).read(buf);
     }
@@ -95,7 +102,7 @@ impl Read for Conn {
 impl Write for Conn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         #[cfg(windows)]
-        return windows::write(&self.inner, buf, self.write_timeout);
+        return windows::write(self, buf);
         #[cfg(unix)]
         return (&self.inner).write(buf);
     }
@@ -339,10 +346,11 @@ mod windows {
     /// while another writes on the same connection; a synchronous handle would make the write wait
     /// for the read, which waits for the peer.
     fn overlapped(
-        pipe: &std::fs::File,
+        conn: &Conn,
         timeout: Option<Duration>,
         start: impl FnOnce(*mut OVERLAPPED) -> i32,
     ) -> io::Result<usize> {
+        let pipe = conn.inner.as_raw_handle();
         // SAFETY: `event` and `ov` live until the operation is over, which `GetOverlappedResult` waits for.
         unsafe {
             let event = CreateEventW(ptr::null(), 1, 0, ptr::null());
@@ -352,7 +360,19 @@ mod windows {
             let mut ov: OVERLAPPED = std::mem::zeroed();
             ov.hEvent = event;
             let mut n = 0u32;
-            let started = start(&mut ov) != 0 || GetLastError() == ERROR_IO_PENDING;
+            // Under the lock `cancel` takes: it finds the operation waiting, or keeps it from
+            // starting.
+            let start_code = {
+                let over = conn.over.lock().unwrap_or_else(PoisonError::into_inner);
+                if *over {
+                    ERROR_OPERATION_ABORTED
+                } else if start(&mut ov) != 0 {
+                    0
+                } else {
+                    GetLastError()
+                }
+            };
+            let started = matches!(start_code, 0 | ERROR_IO_PENDING);
             // Past the timeout the operation is cancelled, and then waited for: it is over, one way
             // or the other, before `ov` and the buffer go.
             let mut timed_out = false;
@@ -362,10 +382,15 @@ mod windows {
                     == WAIT_TIMEOUT
             {
                 timed_out = true;
-                CancelIoEx(pipe.as_raw_handle(), &ov);
+                CancelIoEx(pipe, &ov);
             }
-            let ok = started && GetOverlappedResult(pipe.as_raw_handle(), &ov, &mut n, 1) != 0;
-            let code = if ok { 0 } else { GetLastError() };
+            let code = if !started {
+                start_code
+            } else if GetOverlappedResult(pipe, &ov, &mut n, 1) != 0 {
+                0
+            } else {
+                GetLastError()
+            };
             CloseHandle(event);
             match code {
                 0 => Ok(n as usize),
@@ -410,22 +435,21 @@ mod windows {
         }
     }
 
-    /// Ends a read that another thread waits in, so that thread lets go of the connection.
-    pub(super) fn cancel(pipe: &std::fs::File) {
+    /// Ends a read that another thread waits in, or is about to start, so that thread lets go of
+    /// the connection.
+    pub(super) fn cancel(conn: &Conn) {
+        let mut over = conn.over.lock().unwrap_or_else(PoisonError::into_inner);
+        *over = true;
         // SAFETY: the handle is open for the call; no overlapped is named, so every operation on it ends.
-        unsafe { CancelIoEx(pipe.as_raw_handle(), ptr::null()) };
+        unsafe { CancelIoEx(conn.inner.as_raw_handle(), ptr::null()) };
     }
 
-    pub(super) fn read(
-        pipe: &std::fs::File,
-        buf: &mut [u8],
-        timeout: Option<Duration>,
-    ) -> io::Result<usize> {
+    pub(super) fn read(conn: &Conn, buf: &mut [u8]) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
         // SAFETY: `buf` outlives the call, which waits for the read.
-        overlapped(pipe, timeout, |ov| unsafe {
+        overlapped(conn, conn.read_timeout, |ov| unsafe {
             ReadFile(
-                pipe.as_raw_handle(),
+                conn.inner.as_raw_handle(),
                 buf.as_mut_ptr().cast(),
                 len,
                 ptr::null_mut(),
@@ -434,16 +458,12 @@ mod windows {
         })
     }
 
-    pub(super) fn write(
-        pipe: &std::fs::File,
-        buf: &[u8],
-        timeout: Option<Duration>,
-    ) -> io::Result<usize> {
+    pub(super) fn write(conn: &Conn, buf: &[u8]) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
         // SAFETY: `buf` outlives the call, which waits for the write.
-        overlapped(pipe, timeout, |ov| unsafe {
+        overlapped(conn, conn.write_timeout, |ov| unsafe {
             WriteFile(
-                pipe.as_raw_handle(),
+                conn.inner.as_raw_handle(),
                 buf.as_ptr().cast(),
                 len,
                 ptr::null_mut(),

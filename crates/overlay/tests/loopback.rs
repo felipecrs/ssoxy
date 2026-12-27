@@ -8,7 +8,7 @@ use ssoxy_overlay::{
 };
 use std::{
     io::{BufReader, Write},
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
@@ -21,7 +21,10 @@ fn a_card_goes_over_and_a_click_comes_back() {
     let mut listener = Listener::bind().expect("bind");
 
     let server = std::thread::spawn(move || {
-        let conn = listener.accept().expect("accept");
+        let mut conn = listener.accept().expect("accept");
+        // A hang-up that never shows fails the test instead of hanging it.
+        conn.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let mut out = conn.try_clone().unwrap();
         let mut input = BufReader::new(conn);
         let hello = protocol::read_line(&mut input).unwrap().unwrap();
@@ -48,13 +51,21 @@ fn a_card_goes_over_and_a_click_comes_back() {
             })
         )
         .unwrap();
-        // Hold the connection until the client has read it.
-        let _ = protocol::read_line(&mut input);
+        // Held until the client hangs up.
+        assert!(
+            matches!(protocol::read_line(&mut input), Ok(None)),
+            "no hang-up"
+        );
     });
 
     let (tx, rx) = mpsc::channel();
+    // The handler runs on the reading thread and is held until the client is gone, so the next read
+    // starts after the hang-up: the order that left a read on a Windows pipe waiting for ever.
+    let (gone, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
     let handler = Arc::new(move |event| {
         let _ = tx.send(event);
+        let _ = wait.lock().unwrap().recv();
     });
     // The overlay is already listening, so this binary is never started.
     let client =
@@ -70,5 +81,6 @@ fn a_card_goes_over_and_a_click_comes_back() {
     // Checked here: on Unix it connects to the listener to see whether it is alive.
     assert!(Listener::bind().is_err(), "a second overlay must not bind");
     drop(client);
+    drop(gone);
     server.join().unwrap();
 }
