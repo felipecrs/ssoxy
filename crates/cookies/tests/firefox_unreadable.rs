@@ -164,6 +164,33 @@ fn a_firefox_profile_that_cannot_be_read_is_not_a_missing_one_nor_skipped() {
         "{named}"
     );
 
+    // A session store that can't be read beside a database that can: the login may be a session
+    // cookie, which only that store has. The profile looks signed out, and is not skipped.
+    let dir = tempfile::tempdir().unwrap();
+    let root = home(dir.path());
+    let folders = profiles(&root, &["good", "bad"]);
+    sign_in(&folders[0]);
+    sign_in_at(&folders[1], "other.example.net");
+    let store = folders[1].join("sessionstore.js");
+    std::fs::write(&store, "not json").unwrap();
+    let skipped = failure(None);
+    assert!(
+        skipped.starts_with("could not read every Firefox profile for app.example.org")
+            && skipped.contains("session store"),
+        "{skipped}"
+    );
+    let named = failure(Some("bad"));
+    assert!(
+        named.starts_with("could not read the Firefox cookies"),
+        "{named}"
+    );
+    // Firefox keeps several copies: a broken one costs nothing while another reads.
+    let backups = folders[1].join("sessionstore-backups");
+    std::fs::create_dir(&backups).unwrap();
+    std::fs::write(backups.join("recovery.jsonlz4"), "not lz4").unwrap();
+    std::fs::write(&store, r#"{"windows":[]}"#).unwrap();
+    assert_eq!(read(None).unwrap().cookies.len(), 1);
+
     first_lines_have_no_path();
 
     #[cfg(unix)]

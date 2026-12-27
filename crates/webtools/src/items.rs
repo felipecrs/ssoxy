@@ -809,6 +809,44 @@ mod tests {
         assert!(snippet.contains("HTML-to-Markdown converter"), "{snippet}");
     }
 
+    /// Where a video result has its address, Google puts its numbers (issue #405).
+    #[test]
+    fn a_videos_numbers_are_not_its_site() {
+        let result = |href: &str, cite: &str| {
+            format!(
+                r#"<div class="MjjYud"><a href="{href}"><h3>T</h3><cite>{cite}</cite></a></div>"#
+            )
+        };
+        let page = [
+            result(
+                "https://www.youtube.com/watch?v=od4utASNcbo",
+                "Mais de 2,3 mil visualizações · há 19 horas",
+            ),
+            result("https://youtu.be/od4utASNcbo", "1.2K views · 3 hours ago"),
+            result("https://example.com/a", "example.com › a"),
+            result("/goto?url=CAES", "2 marcações \"Gostei\" · há 10 meses"),
+        ];
+        let page = format!(r#"<div id="rso">{}</div>"#, page.concat());
+        let sites = Sites::built_in().unwrap();
+        let google = sites.get(Kind::Search, "google").unwrap();
+        let url = "https://www.google.com/search?q=t";
+        let (items, _) = google.read(&Page::from_html(url, page), "t").unwrap();
+        let site: Vec<_> = items
+            .iter()
+            .map(|i| i.get("site").map(String::as_str))
+            .collect();
+        // A `/goto` link names no target, so there is no host to give.
+        assert_eq!(
+            site,
+            [
+                Some("www.youtube.com"),
+                Some("youtu.be"),
+                Some("example.com › a"),
+                None
+            ]
+        );
+    }
+
     #[test]
     fn google_in_portuguese() {
         let hits = search("google", "google-search-pt.html", "melhor air fryer 2026");

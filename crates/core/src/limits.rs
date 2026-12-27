@@ -8,8 +8,9 @@
 use crate::allow;
 use crate::settings::{Config, Paths};
 use anyhow::{Result, bail};
-use hyper::header::HeaderMap;
+use hyper::header::{CONTENT_TYPE, HeaderMap};
 use percent_encoding::percent_decode;
+use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use url::Url;
@@ -98,14 +99,76 @@ fn hides_dots(path: &str) -> bool {
 
 /// Whether the request names another method in `_method`, as Rails and Laravel read it from a form
 /// or a body.
-fn renames_method(url: &Url, body: &[u8]) -> bool {
-    let form = |bytes| url::form_urlencoded::parse(bytes).any(|(name, _)| name == "_method");
+fn renames_method(url: &Url, headers: &HeaderMap, body: &[u8]) -> bool {
+    let form =
+        |bytes| url::form_urlencoded::parse(bytes).any(|(name, _)| names_method(name.as_bytes()));
     let json = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body)
         .is_ok_and(|object| object.contains_key("_method"));
-    let multipart = [&b"name=\"_method\""[..], b"name=_method"]
+    // Written plainly, it counts whatever the body is said to be.
+    let plain = [&b"name=\"_method\""[..], b"name=_method"]
         .iter()
         .any(|name| body.windows(name.len()).any(|w| w == *name));
-    url.query().is_some_and(|q| form(q.as_bytes())) || form(body) || json || multipart
+    url.query().is_some_and(|q| form(q.as_bytes()))
+        || form(body)
+        || json
+        || plain
+        || multipart_mentions_method(headers, body)
+}
+
+/// Whether a multipart body spells `_method` anywhere. Servers unquote, unescape and unfold a part's
+/// name each their own way, and Rack also takes it from `Content-ID`: instead of following them,
+/// any spelling counts, without the backslashes and white space that can split it.
+fn multipart_mentions_method(headers: &HeaderMap, body: &[u8]) -> bool {
+    let multipart = headers.get_all(CONTENT_TYPE).iter().any(|v| {
+        let start = v.as_bytes().get(..10);
+        start.is_some_and(|s| s.eq_ignore_ascii_case(b"multipart/"))
+    });
+    multipart && {
+        let text: Vec<u8> = (body.iter().copied())
+            .filter(|b| !(b.is_ascii_whitespace() || matches!(b, b'\\' | 0x0b)))
+            .collect();
+        text.windows(7).any(|w| w == b"_method" || w == b".method")
+    }
+}
+
+/// Whether a server reads a field `name` as `_method`. PHP ends a name at a NUL, drops its leading
+/// spaces and turns `.` and spaces into `_`; Rails on Rack 2 drops brackets around it.
+fn names_method(name: &[u8]) -> bool {
+    let mut name = name.split(|b| *b == 0).next().unwrap_or_default();
+    name = name.trim_ascii_start();
+    while let [b'[' | b']', rest @ ..] = name {
+        name = rest;
+    }
+    while let [rest @ .., b']'] = name {
+        name = rest;
+    }
+    matches!(name, [b'_' | b'.', rest @ ..] if rest == b"method")
+}
+
+/// `limits` as written. A host written twice is refused: the second would silently replace the
+/// first, and with it what the first narrowed.
+pub(crate) fn hosts<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Limit>, D::Error> {
+    struct Hosts;
+    impl<'de> Visitor<'de> for Hosts {
+        type Value = BTreeMap<String, Limit>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object of hosts")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut hosts = BTreeMap::new();
+            while let Some((host, limit)) = map.next_entry::<String, Limit>()? {
+                if hosts.contains_key(&host) {
+                    let why = format!("`limits` names {host:?} twice: keep one");
+                    return Err(A::Error::custom(why));
+                }
+                hosts.insert(host, limit);
+            }
+            Ok(hosts)
+        }
+    }
+    d.deserialize_map(Hosts)
 }
 
 /// Refuses a `limits` entry that names no host or path, or wouldn't narrow as it reads.
@@ -232,11 +295,15 @@ impl Limits {
         let Some(limit) = self.of_host(host) else {
             return Ok(());
         };
-        if let Some(name) = OVERRIDES.iter().find(|name| headers.contains_key(**name)) {
+        // A server that puts headers in variables, as PHP does, reads `_` in a name as `-`.
+        let overrides = |name: &&hyper::header::HeaderName| {
+            OVERRIDES.contains(&name.as_str().replace('_', "-").as_str())
+        };
+        if let Some(name) = headers.keys().find(overrides) {
             let why = format!("the header {name} asks the server for another method or path");
             return Err(self.refusal(host, why));
         }
-        if limit.read_only && method == "POST" && renames_method(url, body) {
+        if limit.read_only && method == "POST" && renames_method(url, headers, body) {
             let why = "`_method` asks the server for another method than POST".to_owned();
             return Err(self.refusal(host, why));
         }
@@ -342,6 +409,70 @@ mod tests {
                 .check_request("POST", &url, &headers, graphql)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_method_named_the_way_the_server_reads_it_is_refused() {
+        let limits = limits(r#"{"a.test": {"read-only": true, "post": ["/q"]}}"#);
+        let post = |query: &str, body: &str, headers: &HeaderMap| {
+            let url = Url::parse(&format!("https://a.test/q{query}")).unwrap();
+            limits.check_request("POST", &url, headers, body.as_bytes())
+        };
+        let none = HeaderMap::new();
+        assert!(post("?.method=delete", "", &none).is_err());
+        for body in [
+            ".method=delete",
+            "+.method=delete",
+            "_method%00x=delete",
+            "%5B_method%5D=delete",
+        ] {
+            assert!(post("", body, &none).is_err(), "{body}");
+        }
+        let mut multipart = HeaderMap::new();
+        let form_data = "Multipart/Form-Data; boundary=b".parse().unwrap();
+        multipart.insert("content-type", form_data);
+        let part = |head: &str| format!("--b\r\n{head}\r\n\r\nDELETE\r\n--b--\r\n");
+        for head in [
+            "Content-Disposition: form-data; name='_method'",
+            "Content-Disposition: form-data; NAME=\"_method\"",
+            "Content-Disposition: form-data; Name== \".method\"",
+            // Rack ends a bare name at any of these, unescapes a quoted one, and takes one from
+            // `Content-ID` too. PHP joins a folded line to the one before.
+            "Content-Disposition: form-data; name=_method,",
+            "Content-Disposition: form-data; name=.method:",
+            "Content-Disposition: form-data; name=\"\\_method\"",
+            "Content-ID: _method",
+            "Content-Disposition: form-data; name=\"_me\r\n thod\"",
+        ] {
+            assert!(post("", &part(head), &multipart).is_err(), "{head}");
+        }
+        // Written plainly it is refused whatever the body is said to be.
+        assert!(post("", "name=_method,", &none).is_err());
+        for (body, headers) in [
+            ("method=delete", &none),
+            ("a_method=1", &none),
+            // No multipart: a mention in a query's text is only that.
+            (r#"{"query": "SELECT payment_method -- x"}"#, &none),
+            (
+                "--b\r\nContent-Disposition: form-data; name=q\r\n\r\n1",
+                &multipart,
+            ),
+        ] {
+            assert!(post("", body, headers).is_ok(), "{body}");
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("X_HTTP_Method_Override", "DELETE".parse().unwrap());
+        assert!(post("", "a=1", &headers).is_err());
+    }
+
+    #[test]
+    fn a_host_written_twice_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.jsonc");
+        let text = r#"{"limits": {"a.test": {"read-only": true}, "a.test": {"paths": ["/x"]}}}"#;
+        std::fs::write(&path, text).unwrap();
+        let e = format!("{:#}", Config::load(&path).unwrap_err());
+        assert!(e.contains("a.test") && e.contains("twice"), "{e}");
     }
 
     #[test]
