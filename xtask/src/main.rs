@@ -170,8 +170,8 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         };
         let logs = linux.cmd("docker").args(["logs", &desktop.name]);
         save("desktop.log", logs.ignore_status().quiet().output()?)?;
-        // The session's own logs: user.py's errors, and on GNOME the shell's and the session's
-        // (gnome-session.sh writes them there); `docker logs` has only the entrypoint's.
+        // The session's own logs: user.py's errors, the session's output (gnome-session.sh and
+        // kde.Dockerfile send it there) and GNOME's shell's; `docker logs` has only the entrypoint's.
         for file in ["user.err", "shell.log", "session.log"] {
             let read = linux.cmd("docker").args([
                 "exec",

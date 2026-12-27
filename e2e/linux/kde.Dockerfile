@@ -15,4 +15,10 @@ ENV SSOXY_E2E_BROWSER=chromium
 # browser keeps the key in its profile instead, through the package's own flags directory.
 RUN echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --password-store=basic"' > /etc/chromium.d/ssoxy-e2e
 ENV SSOXY_E2E_USER=abc
+# The image starts the session with its output thrown away (line 177 of
+# https://github.com/linuxserver/docker-webtop/blob/43574d93a89bb4abca22798c3a3806b563245eb0/root/defaults/startwm_wayland.sh),
+# so why xdg-desktop-portal refused a request is in no log. Keep it where the xtask collects it; the
+# grep fails the build if a new image no longer has that line.
+RUN grep -q '^dbus-run-session .* > /dev/null 2>&1$' /defaults/startwm_wayland.sh \
+  && sed -i '/^dbus-run-session /s|> /dev/null 2>&1$|>> "$XDG_RUNTIME_DIR/session.log" 2>\&1|' /defaults/startwm_wayland.sh
 COPY in-session.sh user.py /usr/local/bin/

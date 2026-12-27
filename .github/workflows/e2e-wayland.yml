@@ -48,9 +48,10 @@ jobs:
       # The desktop's log and the stand-in user's (what it answered, and its errors), which the xtask
       # saves from the container when a case fails. Both desktops refuse screenshots to ordinary
       # clients, so these are what is left to look at.
-      # Printed too, so a failure that doesn't come back on a rerun can be read in the job's log.
+      # Printed too, so a failure that doesn't come back on a rerun can be read in the job's log. Whole
+      # files: a first case's portal error is followed by every later case's output.
       - if: failure()
-        run: find target/e2e-wayland-logs -type f -exec tail -v -n 100 {} + || true
+        run: find target/e2e-wayland-logs -type f -exec tail -v -n +1 {} + || true
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
