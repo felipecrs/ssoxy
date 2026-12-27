@@ -7,6 +7,7 @@
 //! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
 //! its 15-page set against 73% for dom_smoothie alone.
 use dom_query::{Document, Selection};
+use htmd::element_handler::{Context, ContextKind, Element, HandlerResult, Handlers};
 use url::Url;
 
 /// What [`convert`] keeps.
@@ -197,31 +198,43 @@ fn to_markdown(html: &str) -> String {
             pad_table_cells: false,
             ..Default::default()
         })
+        .add_handler(vec!["a"], link)
         .scripting_enabled(true)
         .build()
         .convert(html)
         .unwrap_or_default();
-    tidy(&plain_urls(&md))
+    tidy(&md)
 }
 
-/// Link URLs without htmd's backslash escapes (`\&`, `\(`): valid CommonMark, but an agent
-/// copies the URL as written. Parentheses become `%28` and `%29`, the same URL to a server.
-fn plain_urls(md: &str) -> String {
-    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        // A destination with at least one escape: escapes and plain characters up to a space or
-        // the closing parenthesis.
-        regex::Regex::new(r"\]\(((?:\\.|[^\s)\\])*\\.(?:\\.|[^\s)\\])*)").unwrap()
+/// A link as `[text](url "title")`, with the URL as written. htmd's own writes `\&` and `\(`,
+/// valid CommonMark that an agent copies as it reads it. What CommonMark or a table would read
+/// otherwise is percent-encoded, which is the same URL to a server.
+fn link(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let Some(href) = element.node.attr("href") else {
+        return Some(handlers.walk_children(element.node, element.context));
+    };
+    let inline = Context {
+        kind: ContextKind::Inline,
+        ..element.context
+    };
+    let mut text = handlers.walk_children_content(element.node, inline);
+    if !element.context.literal {
+        text = text.replace(['\r', '\n'], " ");
+    }
+    let mut url = String::with_capacity(href.len());
+    for c in href.chars() {
+        match c {
+            ' ' | '(' | ')' | '<' | '>' | '\\' | '|' => url += &format!("%{:02X}", u32::from(c)),
+            _ => url.push(c),
+        }
+    }
+    let title = element.node.attr("title").map_or_else(String::new, |t| {
+        let t = crate::dom::squash(&t)
+            .replace('\\', r"\\")
+            .replace('"', "\\\"");
+        format!(" \"{t}\"")
     });
-    LINK.replace_all(md, |c: &regex::Captures| {
-        let url = c[1]
-            .replace("\\(", "%28")
-            .replace("\\)", "%29")
-            // In a table cell htmd escapes `|`.
-            .replace("\\|", "%7C")
-            .replace('\\', "");
-        format!("]({url}")
-    })
-    .into_owned()
+    Some(format!("[{text}]({url}{title})").into())
 }
 
 /// At most one blank line in a row, and no trailing spaces.
@@ -505,6 +518,22 @@ mod tests {
         assert_eq!(
             md,
             "[Write](mailto:ana@blog.test) [Call](tel:+551140000000)"
+        );
+    }
+
+    #[test]
+    fn code_keeps_its_backslashes() {
+        let md = convert(
+            r"<body><pre><code>re = '[a](\d+\.)'</code></pre>
+              <p>Or <code>x[0](\n)</code>, or <a href='tel:+55 11'>call</a>.</p></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "```\nre = '[a](\\d+\\.)'\n```\n\nOr `x[0](\\n)`, or [call](tel:+55%2011)."
         );
     }
 
