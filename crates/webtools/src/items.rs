@@ -122,6 +122,10 @@ pub struct Product {
     /// Not a match: the store found nothing for the query and shows other products.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub related: bool,
+    /// The title lacks a word of the query (`sites::holds_every_word`). Set by a search
+    /// across stores, for its sort by price.
+    #[serde(skip)]
+    pub loose: bool,
 }
 
 /// Why a product comes without a price: `out_of_stock` (the store says it can't be bought now),
@@ -321,6 +325,16 @@ pub struct Reward {
 pub struct Flight {
     /// The airline, or airlines, as the site names them.
     pub airline: String,
+    /// The airport it leaves from, by IATA code, as the site says it (the outbound leg's on a
+    /// round trip): a site may take a code or city it doesn't know for another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The airport it lands at, by IATA code, as `from`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The day it leaves, as the site says it: compared with the day asked, not shown.
+    #[serde(skip)]
+    pub date: Option<jiff::civil::Date>,
     /// What it costs in `currency`: for every passenger, and both ways on a round trip, as the
     /// site prices it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -534,6 +548,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         installments: i.remove("installments"),
         sponsored: i.contains_key("sponsored"),
         related: i.contains_key("related"),
+        loose: false,
     })
 }
 
@@ -566,6 +581,9 @@ fn flight(i: Item, site: &str, how: dom::Style) -> Option<Flight> {
         cashback: None,
         effective_price: None,
         airline,
+        from: i.remove("from"),
+        to: i.remove("to"),
+        date: i.remove("date").and_then(|d| d.parse().ok()),
         currency: (i.remove("currency"))
             .or_else(|| price.as_ref().or(taxes.as_ref()).and_then(|p| p.1.clone())),
         price: price.map(|p| p.0),
@@ -1076,6 +1094,15 @@ mod tests {
             related(format!("{}{}", card("Bicicleta", 1), card("Bike", 2))),
             [false, false]
         );
+        // A title that holds every word of the query is a match all the same, however it is
+        // written (`sites::holds_every_word`).
+        let shown = format!("{none}{}{}", card("SSD 1 TB", 1), card("SSD 500 GB", 2));
+        let page = Page::from_html("https://www.olx.com.br/brasil?q=x", shown);
+        let got = products(olx.read(&page, "ssd 1tb").unwrap().0, "olx", olx.style()).0;
+        assert_eq!(
+            got.iter().map(|p| p.related).collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]
@@ -1458,9 +1485,8 @@ mod tests {
     }
 
     #[test]
-    fn google_hotels_says_what_its_links_priced() {
+    fn google_hotels_says_what_its_date_box_priced() {
         let url = "https://www.google.com/travel/search?q=hot%C3%A9is+em+Belo+Horizonte";
-        // The links of the older page carry no guests field: Google's default.
         let (_, about) = read(Kind::Stay, "google_hotels", "google-hotels.html", url, "x");
         let about: Vec<_> = about
             .iter()
@@ -1468,7 +1494,11 @@ mod tests {
             .collect();
         assert_eq!(
             about,
-            [("checkin", "2026-12-30"), ("checkout", "2027-01-02")]
+            [
+                ("adults", "2"),
+                ("checkin", "2026-12-30"),
+                ("checkout", "2027-01-02")
+            ]
         );
         // A page of 1 adult, 2 nights: three places.
         let (items, about) = read(

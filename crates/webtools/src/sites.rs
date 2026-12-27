@@ -203,7 +203,7 @@ pub struct Site {
     pub units: BTreeMap<String, u64>,
     /// For a `stay` or `flight` whose addresses have no `{adults}`: how many adults its prices
     /// are for when nothing in its address (the `url` or a `protobuf` template) asks for them, or
-    /// how many its page means when a link leaves the guests out.
+    /// how many its page means when it states the dates and not the guests.
     #[serde(default)]
     pub adults: Option<u8>,
     /// For a `flight`: the results page of a trip with a return, with `{return}` too. Without
@@ -338,7 +338,8 @@ pub struct PlacePage {
     /// `guests`.
     #[serde(default)]
     pub fields: BTreeMap<String, Rules>,
-    /// Fields of the whole page: `address`, `neighborhood`.
+    /// Fields of the whole page: `address`, `neighborhood`, and `checkin`, `checkout` and
+    /// `adults` as a results page's.
     #[serde(default)]
     pub page: BTreeMap<String, Rules>,
 }
@@ -698,9 +699,6 @@ pub struct Rule {
     /// URLs: drop these query parameters, which only track the click.
     #[serde(default)]
     strip_params: Vec<String>,
-    /// The link has a protobuf message in a query parameter: read a field of it, such as the
-    /// dates Google's link says it priced.
-    protobuf: Option<proto::Read>,
     /// JSON items: the value is a number written in small units, so divide it by this and round it
     /// to two decimals: a price of `7836000` in hundred-thousandths is `78.36` with `100000`.
     divide: Option<f64>,
@@ -1792,9 +1790,6 @@ impl Site {
                     if r.unwrap.iter().any(|u| u.param.is_empty()) {
                         bail!("`unwrap` names a query parameter, such as \"url\"");
                     }
-                    if let Some(p) = &r.protobuf {
-                        p.check()?;
-                    }
                     Ok(())
                 };
                 checked().with_context(|| format!("field `{name}`"))?;
@@ -2109,20 +2104,17 @@ impl Site {
         // title holds every word of the query is a match all the same.
         let related = self.kind == Some(Kind::Shop) && about.contains_key("related");
         // A query of no words, such as "???", matches no title.
-        let wanted = if related {
-            words(query, true)
-        } else {
-            Vec::new()
-        };
-        let matches = |title: &str| {
-            let have = words(title, true);
-            !wanted.is_empty() && wanted.iter().all(|w| have.contains(w))
-        };
+        let wordless = words(query, true).is_empty();
         for item in &mut items {
             if let Some(u) = item.get_mut("url") {
                 *u = link(u, &page.url, url_rules);
             }
-            if related && !item.get("title").is_some_and(|t| matches(t)) {
+            if related
+                && (wordless
+                    || !item
+                        .get("title")
+                        .is_some_and(|t| holds_every_word(t, query)))
+            {
                 item.insert("related".into(), "true".into());
             }
         }
@@ -2310,14 +2302,6 @@ impl Rule {
     }
 
     fn finish(&self, raw: &str, ctx: &Ctx) -> Option<String> {
-        let decoded;
-        let raw = match &self.protobuf {
-            Some(p) => {
-                decoded = p.read(raw)?;
-                decoded.as_str()
-            }
-            None => raw,
-        };
         let s = dom::squash(raw);
         let s = match &self.matches {
             Some(re) => {
@@ -2518,6 +2502,59 @@ fn words(text: &str, ascii: bool) -> Vec<String> {
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
     spaced.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Whether `title` holds every word of `query`, however either writes it: case and accents aside,
+/// two words written as one ("1 TB" holds "1tb", "AIRFRYER" holds "air fryer"), and a plural in
+/// "s" or "es". A number stays whole: "1,5" is neither "15" nor "5".
+pub(crate) fn holds_every_word(title: &str, query: &str) -> bool {
+    // Word `i` written as one with the next, unless that would run two numbers together.
+    let pairs = |w: &[String]| {
+        w.windows(2)
+            .map(|p| {
+                let numbers = p[0].ends_with(|c: char| c.is_ascii_digit())
+                    && p[1].starts_with(|c: char| c.is_ascii_digit());
+                (!numbers).then(|| p.concat())
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut have = words(&whole_numbers(title), true);
+    have.extend(pairs(&have).into_iter().flatten());
+    let want = words(&whole_numbers(query), true);
+    let joined = pairs(&want);
+    let joined = |i: usize| joined.get(i).and_then(Option::as_ref);
+    let held = |w: Option<&String>| {
+        w.is_some_and(|w| have.iter().any(|h| h == w || plural(h, w) || plural(w, h)))
+    };
+    (0..want.len())
+        .all(|i| held(want.get(i)) || held(joined(i)) || held(i.checked_sub(1).and_then(joined)))
+}
+
+/// Whether `many` is `one` with a plural's "s" or "es". Letters only: an "iPhone 6s" is not a 6.
+fn plural(many: &str, one: &str) -> bool {
+    one.chars().count() > 1
+        && one.chars().all(char::is_alphabetic)
+        && matches!(many.strip_prefix(one), Some("s" | "es"))
+}
+
+/// `text` with the marks inside its numbers read, so that [`words`] keeps each number as one
+/// word: a thousands mark goes ("10.000" is "10000"), and a decimal mark, either one, becomes a
+/// letter no title has.
+fn whole_numbers(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
+    chars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &c)| {
+            if !(matches!(c, '.' | ',') && i > 0 && digit(i - 1) && digit(i + 1)) {
+                return Some(c);
+            }
+            // Three digits and no more after the mark: thousands, as in "10.000 mAh".
+            let thousands = digit(i + 2) && digit(i + 3) && !digit(i + 4);
+            (!thousands).then_some('ǀ')
+        })
+        .collect()
 }
 
 /// `name` as a cashback site's list of stores spells it: lowercase letters and digits only, so
@@ -3393,12 +3430,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("field `price`"), "{e}");
-        let bad = r#"{"css": "a", "attr": "href", "protobuf": {"param": "ts", "path": "a"}}"#;
-        let e = site(&format!(r#", "page": {{"checkin": {bad}}}"#), "stay").unwrap_err();
-        assert!(
-            e.contains("field `checkin`") && e.contains("joined by dots"),
-            "{e}"
-        );
     }
 
     #[test]
@@ -3919,6 +3950,35 @@ mod tests {
         let f = e.downcast_ref::<crate::failure::Failure>().unwrap();
         assert_eq!(f.code, crate::failure::Code::InvalidInput);
         assert!(s.url("a", 100_000).is_ok());
+    }
+
+    #[test]
+    fn a_title_holds_every_word_however_it_is_written() {
+        let cases = [
+            // Words joined or split, accents and plurals, on either side.
+            ("Fritadeira Air Fryer 4L", "airfryer", true),
+            ("AIRFRYER 4L Preta", "air fryer", true),
+            ("SSD Kingston 1 TB NV2", "ssd 1tb", true),
+            ("Cafeteira Elétrica", "cafeteira eletrica", true),
+            ("Cafeteira Eletrica", "cafeteira elétrica", true),
+            ("Fone de Ouvido Bluetooth", "fones bluetooth", true),
+            ("Lâmpadas LED", "lampada led", true),
+            ("Vaso de Flores", "vaso flor", true),
+            // Numbers: a decimal mark either way, and a thousands mark or none.
+            ("Balde 1,5L", "balde 1.5l", true),
+            ("Panela 1.5 L", "panela 1,5l", true),
+            ("Power Bank 10.000mAh", "power bank 10000mah", true),
+            // Another size or model.
+            ("Balde 1,5L", "balde 15l", false),
+            ("Panela 15L", "panela 1.5l", false),
+            ("Panela 5L com 1 tampa", "panela 1,5l", false),
+            ("Balde kit 1 5L", "balde 15l", false),
+            ("Caixa JBL Flip 7 Bluetooth 6.0", "jbl flip 6", false),
+            ("iPhone 6s", "iphone 6", false),
+        ];
+        for (title, query, held) in cases {
+            assert_eq!(holds_every_word(title, query), held, "{title} / {query}");
+        }
     }
 
     #[test]
