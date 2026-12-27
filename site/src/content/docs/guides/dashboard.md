@@ -80,9 +80,9 @@ locale that is not UTF-8, or `SSOXY_TUI_ASCII` set, only ASCII is drawn: `+`, `-
 borders and `_.:-=+*#` for the bars of the chart.
 
 A key with `Ctrl` or `Alt` does nothing, except `Ctrl-C`, so a terminal's own shortcuts never change a
-setting. The cost is that characters typed with `AltGr` (on some keyboard layouts) cannot be typed
-into a prompt; hosts are ASCII, so this only matters for a filter. A paste goes into the prompt that
-is open (its first line only) and is ignored anywhere else.
+setting. In a prompt and in a paste, `Ctrl` with `Alt` is `AltGr`, which types `\ @ { |` and more on
+German and other keyboard layouts, so those characters go in. A paste goes into the prompt that is
+open (its first line only) and is ignored anywhere else.
 
 ## Services
 

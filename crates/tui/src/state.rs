@@ -555,9 +555,12 @@ impl App {
                 input.text.pop();
                 self.sync_filter();
             }
-            // What is typed shows in the footer: no control character, no bidi override.
+            // What is typed shows in the footer: no control character, no bidi override. Ctrl
+            // alone is a chord; with Alt it is AltGr, as the Windows console reports it.
             KeyCode::Char(c)
-                if !k.modifiers.contains(KeyModifiers::CONTROL) && crate::fmt::plain(c) =>
+                if (!k.modifiers.contains(KeyModifiers::CONTROL)
+                    || k.modifiers.contains(KeyModifiers::ALT))
+                    && crate::fmt::plain(c) =>
             {
                 input.text.push(c);
                 self.sync_filter();
