@@ -75,7 +75,7 @@ fn install_locations(browser: impl Into<Browser>) -> Vec<PathBuf> {
         .collect()
     } else {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
+        crate::shim::path_dirs(&path)
             .flat_map(|d| linux_launchers(browser).iter().map(move |n| d.join(n)))
             .collect()
     }

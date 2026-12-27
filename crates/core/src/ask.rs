@@ -457,14 +457,14 @@ fn desktop_can_show() -> bool {
     let display = ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
         .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    display && ["zenity", "kdialog"].iter().any(|p| on_path(p))
+    display && ["zenity", "kdialog"].iter().any(|p| on_path(p).is_some())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 #[cfg_attr(test, expect(dead_code))]
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
+fn on_path(program: &str) -> Option<std::path::PathBuf> {
+    // Never one in the current directory: it would answer for the user.
+    crate::shim::find_program(program, &std::env::var_os("PATH")?)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -480,7 +480,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
     );
     let title = crate::notify::program();
     let zenity = || {
-        let mut c = Command::new("zenity");
+        let mut c = Command::new(on_path("zenity")?);
         // No icon option: zenity 4 renamed zenity 3's `--icon-name`, and either one refuses the
         // other's.
         c.args(["--question", "--title", &title, "--text", &markup])
@@ -488,7 +488,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         if !q.yes_by_default {
             c.arg("--default-cancel");
         }
-        (c, false)
+        Some((c, false))
     };
     // kdialog has no option for the default button and always makes its yes button the default
     // (Enter answered yes in kdialog 23.08), so when no should be the default, the no label goes
@@ -496,7 +496,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
     let swap = !q.yes_by_default;
     let kdialog = || {
         let (first, second) = if swap { (q.no, q.yes) } else { (q.yes, q.no) };
-        let mut c = Command::new("kdialog");
+        let mut c = Command::new(on_path("kdialog")?);
         c.args(["--title", &title])
             .args(["--yes-label", first, "--no-label", second])
             .arg(if q.warning {
@@ -505,16 +505,18 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
                 "--yesno"
             })
             .arg(markup.replace('\n', "<br>"));
-        (c, swap)
+        Some((c, swap))
     };
     // Each desktop's own first, as the user knows it.
     let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
-    let order: [&dyn Fn() -> (Command, bool); 2] = match kde {
+    let order: [&dyn Fn() -> Option<(Command, bool)>; 2] = match kde {
         true => [&kdialog, &zenity],
         false => [&zenity, &kdialog],
     };
     for make in order {
-        let (mut command, swapped) = make();
+        let Some((mut command, swapped)) = make() else {
+            continue;
+        };
         // stderr says why a tool could not show the question; a few warnings fit the pipe.
         command
             .stdin(Stdio::null())
