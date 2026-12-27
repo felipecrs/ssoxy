@@ -514,14 +514,17 @@ async fn a_language_set_changes_the_value_and_not_the_order_of_the_headers() {
 }
 
 /// A request's header names, without the `cache-control: max-age=0` of a reload, and whether it
-/// had one. Now and then the first request the lab sees from Chrome is a reload of the page, as
-/// if the first load had failed before the lab saw it (#308: twice on Linux CI, each time that
-/// header and no other difference). Chromium adds it in `HttpNetworkTransaction::BuildRequestHeaders`
-/// (net/http/http_network_transaction.cc) for `LOAD_VALIDATE_CACHE`, which the browser sets for a
-/// reload and a POST, not for the first load of a page, and before the request's own headers, so
-/// it comes first after the pseudo-headers. The quiet client asks as a first load does, so that
-/// header, there and with that value, is left out of Chrome's order. Anything else still differs:
-/// another value (`no-cache`, with `pragma`, is a hard reload), or the header anywhere else.
+/// had one. Chrome reloads its own error page 1 s after a load that failed (`NetErrorAutoReloader`,
+/// on unless `--disable-auto-reload` or `--enable-automation`), so when its first load of the lab's
+/// page fails, the request the lab sees is a reload (#308). Seen with Chrome against a server that
+/// drops the first request. In the Linux CI run that reloaded, two connections closed before asking
+/// for anything and the test took 1 s longer; why that load failed is not known. Chromium adds the
+/// header in `HttpNetworkTransaction::BuildRequestHeaders` (net/http/http_network_transaction.cc)
+/// for `LOAD_VALIDATE_CACHE`, which the browser sets for a reload and a POST, not for the first load
+/// of a page, and before the request's own headers, so it comes first after the pseudo-headers. The
+/// quiet client asks as a first load does, so that header, there and with that value, is left out of
+/// Chrome's order. Anything else still differs: another value (`no-cache`, with `pragma`, is a hard
+/// reload), or the header anywhere else.
 fn without_reload(headers: &[String], cache_control: &str) -> (Vec<String>, bool) {
     let mut headers = headers.to_vec();
     let first = headers.iter().position(|h| !h.starts_with(':'));

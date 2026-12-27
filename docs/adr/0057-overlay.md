@@ -281,7 +281,8 @@ ease-out motion and the extension's `--ok` green for success. Words are plain:
 
 Cards enter with a slide and a fade (220 ms) and leave with a fade (180 ms). With reduced motion on there
 is no slide, spin, pulse, shake or ring: the spinner stands still, the check is there at once, and only
-the clock changes. At most 4 cards show; the rest are a pill. Esc dismisses the front card.
+the clock changes. At most 4 cards show, fewer when they would be taller than a screen (a long host
+makes a card that asks for it tall); the rest are a pill. Esc dismisses the front card.
 
 **Keyboard and focus.** A card never takes the focus by itself: it is shown without activation
 (`SW_SHOWNOACTIVATE`, an X11 input hint of false, a non-activating panel), so typing elsewhere goes

@@ -164,6 +164,13 @@ fn the_host_to_allow_is_never_cut() {
     );
     let card = Card::new("a", &host, "", Phase::NotInAllow);
     matches_golden("not_in_allow_long_dark", &drawn(vec![card], MS(1300), DARK));
+    // Cards as tall as they get (the longest name, of the widest letter) don't all fit a screen:
+    // the first shows whole and the others wait on the pill.
+    let wide = [63, 63, 63, 61].map(|n| "w".repeat(n)).join(".");
+    let three = ["a", "b", "c"].map(|id| Card::new(id, &wide, "", Phase::NotInAllow));
+    let stack = drawn(three.to_vec(), MS(1300), DARK);
+    assert!(stack.height() <= 672, "{}", stack.height());
+    matches_golden("not_in_allow_stack_dark", &stack);
 }
 
 #[test]

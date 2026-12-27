@@ -226,8 +226,8 @@ fails without a `## What you need to do` heading
 
 The release workflow's `tested` job waits for master's run of the tagged commit and fails the
 release if the run fails; re-run the run's failed jobs, then the `tested` job. It also fails when
-the run takes longer than the job's 40 minutes (about one master run in ten did in December 2026) or
-does not exist yet when the tag is pushed; re-run the `tested` job. The workflow
+the run takes longer than the job's 150 minutes (the longest passing one in December 2026 took 127)
+or does not exist yet when the tag is pushed; re-run the `tested` job. The workflow
 builds every target, signs a [packslip](https://packslip.dev) for mise, attaches build-provenance
 attestations and `SHA256SUMS`, and sends the extension to the Chrome Web Store and Edge Add-ons when
 the release changed it. [docs/web-store.md](docs/web-store.md) has the store listings and how

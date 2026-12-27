@@ -4,7 +4,7 @@
 use crate::{
     ButtonKind, Card, Phase,
     anim::{self, ENTER, EXIT, NOTICE_STAYS},
-    render::{Gui, MAX_CARDS},
+    render::Gui,
 };
 use std::time::Duration;
 
@@ -160,11 +160,6 @@ impl Scene {
     /// How long the wait has gone on, for a card's clock.
     pub(crate) fn waited(e: &Entry, now: Duration) -> Duration {
         e.waited_before + now.saturating_sub(e.appeared)
-    }
-
-    /// How many cards wait behind the ones drawn.
-    pub fn hidden(&self) -> usize {
-        self.entries.len().saturating_sub(MAX_CARDS)
     }
 
     /// When the next frame is needed, or `None` while nothing moves and nothing on the cards changes,
@@ -323,15 +318,6 @@ mod tests {
             "a dismissal is reported once, when it happens"
         );
         assert!(s.is_empty());
-    }
-
-    #[test]
-    fn only_four_cards_are_drawn_and_the_rest_counted() {
-        let mut s = Scene::new();
-        for i in 0..6 {
-            s.show(waiting(&i.to_string()), MS(0));
-        }
-        assert_eq!(s.hidden(), 2);
     }
 
     #[test]

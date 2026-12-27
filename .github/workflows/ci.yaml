@@ -21,8 +21,9 @@ jobs:
   ci:
     # Not for release tags, which the tested job checks instead.
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    # Windows takes 23 to 30 minutes (a cold cache is the slow case): 30 cancelled it on 2026-12-14.
-    timeout-minutes: 45
+    # Windows takes about 25 minutes, and up to 44 with a cold cache (75 jobs, 2026-12-27). A test that
+    # hangs late in such a run needs 24 more to fail by name (.config/nextest.toml).
+    timeout-minutes: 70
     # One target per OS. The other shipped targets (Linux and Windows ARM64, Intel macOS) only build
     # (the build job): no workspace code depends on the architecture.
     strategy:
@@ -737,7 +738,9 @@ jobs:
   tested:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # It waits for all of that run, queueing included: 219 passing master runs (December 2026) took 25
+    # minutes at the median and 127 at most. It only polls, and ends when the run does.
+    timeout-minutes: 150
     permissions:
       actions: read # list this workflow's runs
     steps:

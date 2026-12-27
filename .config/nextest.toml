@@ -1,6 +1,12 @@
 # cargo-nextest's settings (https://nexte.st/docs/configuration/). `mise run test` runs it, with the
 # default profile: a test that fails fails the run, as under `cargo test`, so a developer sees a
 # flaky test. CI runs `--profile ci` (docs/adr/0070-retry-failed-tests-in-ci.md).
+[profile.default]
+# A hung test is ended here, not by the CI job's time limit, and counts as failed. The slowest tests
+# that pass take 4 to 5 minutes, on hosted macOS runners (31 CI runs, 2026-12-27). Three tries (below)
+# of a test that hangs still end inside the ci job's 70 minutes (.github/workflows/ci.yaml).
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 [profile.ci]
 # A test that fails runs again, up to twice, before the run fails. One that then passes is reported
 # as FLAKY with the output of each failed try, and does not fail the job. One that fails every try
