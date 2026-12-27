@@ -122,6 +122,10 @@ pub struct Product {
     /// Not a match: the store found nothing for the query and shows other products.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub related: bool,
+    /// The title lacks a word of the query (`sites::holds_every_word`). Set by a search
+    /// across stores, for its sort by price.
+    #[serde(skip)]
+    pub loose: bool,
 }
 
 /// Why a product comes without a price: `out_of_stock` (the store says it can't be bought now),
@@ -534,6 +538,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         installments: i.remove("installments"),
         sponsored: i.contains_key("sponsored"),
         related: i.contains_key("related"),
+        loose: false,
     })
 }
 

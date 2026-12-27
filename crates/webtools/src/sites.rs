@@ -2520,6 +2520,23 @@ fn words(text: &str, ascii: bool) -> Vec<String> {
     spaced.split_whitespace().map(str::to_owned).collect()
 }
 
+/// Whether `title` holds every word of `query`, case and accents aside. Two words written as one
+/// count, in either: "1 TB" holds "1tb", and "AIRFRYER" holds "air fryer".
+pub(crate) fn holds_every_word(title: &str, query: &str) -> bool {
+    let pairs = |w: &[String]| w.windows(2).map(<[String]>::concat).collect::<Vec<_>>();
+    let mut have = words(title, true);
+    have.extend(pairs(&have));
+    let want = words(query, true);
+    // `joined[i]` is word `i` with the next one.
+    let joined = pairs(&want);
+    let held = |w: Option<&String>| w.is_some_and(|w| have.contains(w));
+    (0..want.len()).all(|i| {
+        held(want.get(i))
+            || held(joined.get(i))
+            || held(i.checked_sub(1).and_then(|before| joined.get(before)))
+    })
+}
+
 /// `name` as a cashback site's list of stores spells it: lowercase letters and digits only, so
 /// "Hoteis.com" and "Pão de Açúcar" are `hoteiscom` and `paodeacucar`.
 pub fn fold(name: &str) -> String {
