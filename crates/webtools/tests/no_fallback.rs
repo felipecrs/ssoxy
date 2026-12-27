@@ -6,7 +6,7 @@
 //! and the quiet module's) show it for a call; this reads the source, so that a new path to an
 //! HTTP client or to ssoxy's own browser has to come through the one place these tests look at,
 //! and fails when it doesn't. The one path that loads a page is `Browser::anonymous`, which loads
-//! through `Quiet::fetch_anonymous`; `Browser::hidden_hop` asks `Anonymous::landing` where an
+//! through `Quiet::fetch_anonymous`; `Browser::landing` asks `Anonymous::landing` where an
 //! address goes. Both send no cookie and can't reach a private address.
 //!
 //! The source is parsed as Rust (`syn`), without the items marked `#[cfg(test)]` wherever they

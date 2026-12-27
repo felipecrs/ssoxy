@@ -28,8 +28,9 @@ name, directly or through the proxy server your system is configured with.
   scripts, frames and other requests, as on any visit; and anything from a tab kept for you, which
   has no rule, so you can sign in wherever the site sends you. After a tab closes at an address the
   extension can't see, the program may ask where that address goes, with no cookie. If the address
-  answers with a page of its own, the program has the extension open it once more, so a redirect
-  that only your signed-in visit gets, or only the first visit (a one-time link), is loaded twice.
+  answers with a web page of its own, the program has the extension open it once more. So a redirect
+  is loaded twice when only your signed-in visit gets it, when only the first visit does (a one-time
+  link), or when the page makes it with a script or a `<meta>` tag.
   For a site you haven't allowed the extension answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the end
   of the tab strip, after your own tabs, led by a first tab that says what the group is for. That first tab, and so
   the group, stay after a read; close the tab to remove them, and the next read makes them again.

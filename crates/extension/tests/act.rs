@@ -1037,6 +1037,30 @@ async fn a_tab_that_shows_no_address_for_a_moment_is_not_a_hop() {
     assert_eq!(out, json!({ "escaped": false, "read": true }), "{out:#}");
 }
 
+/// #394: a tab that leaves for a host the user didn't allow while it is read is that hop, though the
+/// guard is still waiting for an address when the script in the page fails.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_tab_that_leaves_while_it_is_read_is_a_hop() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const exec = chrome.scripting.executeScript;
+  chrome.scripting.executeScript = async (spec) => {
+    if (spec.func.name !== "snapshot") return exec.call(chrome.scripting, spec);
+    await chrome.tabs.update(spec.target.tabId, { url: "OTHER/heavy?30000" });
+    throw new Error("Frame with ID 0 was removed.");
+  };
+  const r = await readPage("BASE/page", { scope: ["127.0.0.1", "localhost"] });
+  chrome.scripting.executeScript = exec;
+  return { escaped: r.page?.escaped ?? r.code };
+"##,
+        )
+        .await;
+    assert_eq!(out, json!({ "escaped": true }), "{out:#}");
+}
+
 /// ADR 0043: `open` takes the run's id from the host, so a `close` ends a run whose answer was
 /// lost (even one still opening), and `hold` frees a tab's rule for the user and keeps it for the
 /// kept-tab ops until the next load or click guards it again.

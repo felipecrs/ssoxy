@@ -388,6 +388,7 @@ impl Quiet {
         &self,
         url: &Url,
         scope: &Scope,
+        walled: &Scope,
         paced: &Mutex<HashMap<String, Instant>>,
     ) -> Result<Landing> {
         let follow = async {
@@ -403,11 +404,22 @@ impl Quiet {
                 }
                 let response = self.send(&self.anonymous, &at).await?;
                 let Some(to) = location(&response, &at)? else {
+                    let ok = response.status().is_success();
+                    let kind = (response.headers().get(wreq::header::CONTENT_TYPE))
+                        .and_then(|v| v.to_str().ok());
+                    let kind = media_type(kind.unwrap_or("text/html"));
                     return Ok(match response.status().as_u16() {
                         _ if at.host_str() != url.host_str() => Landing::At(at),
                         204 | 205 => Landing::NoPage,
-                        _ if is_attachment(&response) => Landing::NoPage,
-                        _ => Landing::Here,
+                        _ if is_attachment(&response) || ok && !shown(&kind) => Landing::NoPage,
+                        // A `Refresh` header moves the page on, as a redirect would.
+                        _ if ok && kind.contains("html") => {
+                            if response.headers().contains_key("refresh") {
+                                bail!("{} moves on by itself", short(&at));
+                            }
+                            Landing::Here
+                        }
+                        _ => bail!("{} gave the quiet client no web page", short(&at)),
                     });
                 };
                 if !scope.allows(to.host_str().unwrap_or_default()) {
@@ -424,6 +436,10 @@ impl Quiet {
                         }
                     }
                     return Ok(Landing::At(to));
+                }
+                // A site only the user's browser opens is never requested from here (ADR 0085).
+                if walled.allows(to.host_str().unwrap_or_default()) {
+                    bail!("{} is a page only the user's browser opens", short(&to));
                 }
                 at = to;
             }
@@ -453,6 +469,22 @@ fn location(response: &wreq::Response, at: &Url) -> Result<Option<Url>> {
 fn is_attachment(response: &wreq::Response) -> bool {
     (response.headers().get(CONTENT_DISPOSITION))
         .is_some_and(|v| v.as_bytes().to_ascii_lowercase().starts_with(b"attachment"))
+}
+
+/// The media type of a `Content-Type` header, without its parameters.
+fn media_type(header: &str) -> String {
+    let kind = header.split(';').next().unwrap_or_default();
+    kind.trim().to_ascii_lowercase()
+}
+
+/// Whether a browser shows a response of this media type in its tab, rather than saving it.
+fn shown(kind: &str) -> bool {
+    ["text/", "image/", "audio/", "video/"]
+        .iter()
+        .any(|p| kind.starts_with(p))
+        || ["html", "json", "xml", "javascript", "pdf"]
+            .iter()
+            .any(|s| kind.ends_with(s))
 }
 
 fn too_many(url: &Url) -> String {
@@ -486,9 +518,10 @@ impl Anonymous<'_> {
         &self,
         url: &Url,
         scope: &Scope,
+        walled: &Scope,
         paced: &Mutex<HashMap<String, Instant>>,
     ) -> Result<Landing> {
-        self.0.land_anonymous(url, scope, paced).await
+        self.0.land_anonymous(url, scope, walled, paced).await
     }
 
     /// [`Quiet::fetch_anonymous`].
@@ -610,12 +643,7 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("text/html")
         .to_owned();
-    let content_type = raw
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+    let content_type = media_type(&raw);
     let html = content_type.contains("html");
     let headers = signals(response.headers());
     if response

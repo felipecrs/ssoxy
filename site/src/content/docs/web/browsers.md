@@ -290,14 +290,17 @@ Your browser doesn't say where the tab went when that is a site you haven't allo
 the redirects, with no session, and reads no page. The target then loads as a page of its own, like a
 redirect your browser does show (so you are asked for that site, and a public page may load with no
 session). A page that may have your session, such as one of a host in `allow` or a catalog site's
-results, is not followed: the call fails as `site_not_allowed` and names the target. It names none
-when the redirect is one a script or a `<meta>` makes, when `web.quiet` is `false`, or when a proxy
-is set. If it finds a download or an empty answer instead, the call fails as `unsupported`. ssoxy
-asks none of this for an action's page or a site with `"browser": "user"`.
+results, goes on only to a target among the sites its tab may roam, such as `www` for the bare
+domain. For any other, the call fails as `site_not_allowed` and names the target. It names none
+when the redirect is one a script or a `<meta>` makes, when the address answers a visitor with no
+session with an error, when `web.quiet` is `false`, or when a proxy is set. If it finds a download or an empty answer instead, the call fails as `unsupported`. ssoxy
+asks none of this for an action's page or a site with `"browser": "user"`, and never follows a
+redirect into such a site.
 
-When the address shows a page of its own to a visitor with no session, your browser reads it once
-more, since on a busy machine the extension can take a loading tab for a redirect. A redirect that
-only your signed-in visit gets, or only the first visit (a one-time link), is then loaded twice.
+When the address answers a visitor with no session with a web page of its own, your browser reads
+it once more, since on a busy machine the extension can take a loading tab for a redirect. A
+redirect is then loaded twice when only your signed-in visit gets it, when only the first visit does
+(a one-time link), or when the page makes it with a script or a `<meta>`.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site

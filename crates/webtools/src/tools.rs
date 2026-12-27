@@ -895,9 +895,11 @@ impl<B: Browse> Web<B> {
             // (ADR 0040, "Accepted"): the catalog's hosts only say where a tab may roam.
             Via::User => Scope::new(sites.hosts().chain(allow.iter().cloned())),
         };
+        let mut marks = sites.marks().clone();
+        marks.user_only = Scope::new(sites.user_only_hosts());
         Web {
             browser,
-            marks: Arc::new(sites.marks().clone()),
+            marks: Arc::new(marks),
             sites,
             session: Mutex::new(session),
             save_allow: None,

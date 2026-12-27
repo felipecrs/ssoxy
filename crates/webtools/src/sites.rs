@@ -1317,6 +1317,12 @@ impl Sites {
         self.0.iter().flat_map(Site::session)
     }
 
+    /// The hosts of the sites that only the user's browser opens (ADR 0085).
+    pub(crate) fn user_only_hosts(&self) -> impl Iterator<Item = String> + '_ {
+        let user_only = self.0.iter().filter(|s| s.browser == Backend::User);
+        user_only.flat_map(Site::session)
+    }
+
     /// The hosts the sites' actions act on, with the user's session while one runs.
     pub fn action_hosts(&self) -> impl Iterator<Item = String> + '_ {
         let origins = self.0.iter().flat_map(|s| s.actions.values());

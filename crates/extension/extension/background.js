@@ -589,6 +589,8 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
     await watch.look(await chrome.tabs.get(tabId));
     return escaped() || page;
   } catch (e) {
+    // The tab may have just left the scope, with the guard still waiting for its address.
+    await chrome.tabs.get(tabId).then(watch.look, () => {});
     if (watch.escaped) return escaped();
     throw e;
   }

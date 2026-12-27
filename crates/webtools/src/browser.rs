@@ -872,7 +872,11 @@ impl Browser {
     /// (ADR 0066, amended).
     async fn landing(&self, url: &Url, load: &Load) -> Option<Landing> {
         let quiet = self.anonymous_quiet().filter(|_| load.lookup)?;
-        quiet.landing(url, &load.scope, &self.paced).await.ok()
+        let walled = &load.marks.user_only;
+        quiet
+            .landing(url, &load.scope, walled, &self.paced)
+            .await
+            .ok()
     }
 
     /// The page at `url` with no session, from the quiet client, for a site the extension refused:
@@ -906,7 +910,7 @@ impl Browser {
         };
         let v = match read_tab(read, self.landing(url, load)).await? {
             Ok(v) => v,
-            Err(landing) => return Err(hidden_hop(url, load.isolated, landing)),
+            Err(landing) => return Err(hidden_hop(url, load, landing)),
         };
         let mut page = page_from(&v, url);
         let kept = v["tab"].as_i64().map(|tab| Held {
@@ -1307,11 +1311,14 @@ async fn read_tab<F: Future<Output = Result<Value>>>(
 /// The failure of a tab the extension closed at an address it wouldn't give, so `url`'s own, from
 /// where the address goes with no session (`landing`): most often a redirect to a site the user
 /// hasn't allowed, and sometimes an address a tab shows no page of.
-fn hidden_hop(url: &Url, isolated: bool, landing: Option<Landing>) -> anyhow::Error {
+fn hidden_hop(url: &Url, load: &Load, landing: Option<Landing>) -> anyhow::Error {
+    let own = |to: &Url| load.scope.allows(to.host_str().unwrap_or_default());
     match landing {
         // A page the session is no part of goes on there as a page of its own, as after a
-        // redirect the browser does show: the extension then asks for that site.
-        Some(Landing::At(to)) if isolated => Escaped { to }.into(),
+        // redirect the browser does show: the extension then asks for that site. So does any page
+        // whose target is one of its tab's sites, such as `www` for the bare domain, which the
+        // user may well have allowed already.
+        Some(Landing::At(to)) if load.isolated || own(&to) => Escaped { to }.into(),
         Some(Landing::At(to)) => Hop(hop_not_allowed(url, Some(&to))).into(),
         Some(Landing::NoPage) => no_page(url).into(),
         Some(Landing::Here) | None => Hop(hop_not_allowed(url, None)).into(),
@@ -2669,6 +2676,12 @@ pub(crate) mod tests {
                         "Content-Disposition: Attachment; filename=a\r\n".to_owned(),
                     ),
                     "/empty" => ("204 No Content", String::new()),
+                    "/blocked" => ("403 Forbidden", "Content-Type: text/html\r\n".to_owned()),
+                    "/refresh" => (
+                        "200 OK",
+                        "Content-Type: text/html\r\nRefresh: 0; url=/page\r\n".to_owned(),
+                    ),
+                    "/zip" => ("200 OK", "Content-Type: application/zip\r\n".to_owned()),
                     _ => ("200 OK", "Content-Type: text/html\r\n".to_owned()),
                 };
                 let out = format!(
@@ -2686,15 +2699,17 @@ pub(crate) mod tests {
             b
         };
         let fresh = || with(&["127.0.0.1", "localhost"]);
+        let at = |path: &str| Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+        let asking = |url: &Url, isolated: bool| Load {
+            scope: Scope::site(url),
+            isolated,
+            lookup: true,
+            ..Load::default()
+        };
         let hop = async |b: &Browser, path: &str, isolated: bool| {
-            let url = Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
-            let load = Load {
-                scope: Scope::site(&url),
-                isolated,
-                lookup: true,
-                ..Load::default()
-            };
-            hidden_hop(&url, isolated, b.landing(&url, &load).await)
+            let url = at(path);
+            let load = asking(&url, isolated);
+            hidden_hop(&url, &load, b.landing(&url, &load).await)
         };
         // A page the session is no part of goes on to the target, which it never requested.
         for path in ["/short", "/inside"] {
@@ -2730,13 +2745,43 @@ pub(crate) mod tests {
         let f = Failure::of(&hop(&without, "/short", true).await);
         assert!(f.hop && f.message.contains("doesn't name"), "{f:?}");
         // Nor for a load that may not ask: a site of the user's browser only, an action's page.
-        let url = Url::parse(&format!("http://127.0.0.1:{port}/short")).unwrap();
+        let url = at("/short");
         let load = Load {
             scope: Scope::site(&url),
             ..Load::default()
         };
         assert_eq!(fresh().landing(&url, &load).await, None);
         assert_eq!(lock(&asked).len(), before);
+        // Only a web page at the address makes it worth reading again: no error, and nothing that
+        // moves on by itself. A file the tab would save is no page at all.
+        for (path, want) in [
+            ("/page", Some(Landing::Here)),
+            ("/blocked", None),
+            ("/refresh", None),
+            ("/zip", Some(Landing::NoPage)),
+        ] {
+            let url = at(path);
+            let got = fresh().landing(&url, &asking(&url, false)).await;
+            assert_eq!(got, want, "{path}");
+        }
+        // A page with the session goes on to a target among its tab's sites, unless that one is
+        // only the user's browser's to open, which isn't requested either.
+        let both = |walled: &[&str]| Load {
+            scope: Scope::new(["127.0.0.1".to_owned(), "localhost".to_owned()]),
+            lookup: true,
+            marks: Arc::new(Marks {
+                user_only: Scope::new(walled.iter().map(|h| (*h).to_owned())),
+                ..Marks::default()
+            }),
+            ..Load::default()
+        };
+        let load = both(&[]);
+        let e = hidden_hop(&url, &load, fresh().landing(&url, &load).await);
+        let to = &e.downcast_ref::<Escaped>().expect("the target").to;
+        assert_eq!(to.host_str(), Some("localhost"));
+        let before = lock(&asked).len();
+        assert_eq!(fresh().landing(&url, &both(&["localhost"])).await, None);
+        assert_eq!(lock(&asked)[before..], ["/short".to_owned()]);
     }
 
     #[tokio::test]
