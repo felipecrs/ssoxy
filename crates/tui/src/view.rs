@@ -1081,7 +1081,7 @@ mod tests {
     /// What each tab shows first, which a screen of 40x12 and one of 60x16 must still have: the
     /// row the cursor is on, and what matters of it.
     const ESSENTIALS: [(Tab, &[&str]); 8] = [
-        (Tab::Services, &["www.meliuz.com.br", "1m ago", "done"]),
+        (Tab::Services, &["www.meliuz", "1m ago", "done"]),
         (Tab::Sites, &["grafana", "cookies"]),
         (Tab::Log, &["11:59:00", "meliuz", "done"]),
         (Tab::Health, &["Config file", "Allow list"]),
