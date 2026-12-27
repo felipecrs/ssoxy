@@ -31,16 +31,18 @@ What a server can do to keep a host waiting, and why none of it works for every 
   is under the SDK's 60, and leaves room to read the page after the wait.
 - A tab with a check stays open for them when somebody was asked and the wait ran out, and the
   next call of that host takes it up. Another load of the host closes it only once a look shows
-  that it no longer needs them. The extension closes it after six minutes in any case.
+  that it no longer needs them. One tab stays per host: of two, the one held first. The
+  extension closes it after six minutes in any case.
 - A check that passes by itself still gets its 8 seconds of looks, so a call that meets one late
   can answer that much after the 45.
 - The question to the host is withdrawn half a second before. That is no "no": the next call asks
   again. (rmcp tells the host a request is over only when rmcp's own timeout ends it.)
 - The `ssoxy request` that an API tool starts waits no longer than what is left of the call
   (`SSOXY_WAIT_S`).
-- A call the host cancels while it waits is logged as what it waited for. An API tool's is
-  not: its wait is in the `ssoxy request` it starts, which the call cannot tell from a slow
-  request, so it is still logged as `failed (other)`.
+- A call the host cancels while it waits is logged as what it waited for. Two are not, and
+  still say `failed (other)`: an API tool's, whose wait is in the `ssoxy request` it starts,
+  which the call cannot tell from a slow request, and one waiting on another call's load of
+  the same page.
 - A task keeps the five minutes, and so do `ssoxy web`, `run` and `request` on the command line.
 - `run_action` keeps them too: it changes the person's account, and its confirmation and waits
   were left as they were. A host can still give such a call up first.

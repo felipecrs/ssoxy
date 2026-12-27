@@ -2144,12 +2144,17 @@ impl<B: Browse> Web<B> {
         // takes it up (ADR 0091). Only for a wait that ran out, not for a lost tab, nor with
         // nobody to ask.
         if deadline < full && got.as_ref().err() == Some(&late()) {
-            std::mem::forget(close);
             let host = url.host_str().unwrap_or_default().to_owned();
-            // shortcut: two waits of one host in one call keep only the later tab, the one
-            // brought to the front last; keep a list per host if a site needs each of them.
-            if let Some(old) = lock(&self.left_open).insert(host, tab) {
-                self.browser.release(old);
+            // One tab stays per host, unless it is gone or answered: of two, the one held first
+            // (ids only grow), which the user has had the longest. `close` lets go of this one
+            // when it is the other.
+            self.let_go(&host, &load.marks).await;
+            let mut left = lock(&self.left_open);
+            if left.get(&host).is_none_or(|&other| tab < other) {
+                std::mem::forget(close);
+                if let Some(later) = left.insert(host, tab) {
+                    self.browser.release(later);
+                }
             }
             return Err(Some(
                 "ssoxy stopped waiting so that this answer reaches you, and left the tab open: \
@@ -7439,6 +7444,29 @@ pub(crate) mod tests {
         let search = CALL.scope(a_call(), w.search("x", Some("google"), 1));
         assert!(search.await.is_err());
         assert_eq!(20 - *lock(&w.browser.bounces), READS as usize);
+    }
+
+    /// Two calls at once on a host with a left tab: whichever runs out of time last, the tab the
+    /// user has had the longest stays, and it alone.
+    #[tokio::test(start_paused = true)]
+    async fn of_two_waits_on_a_host_the_tab_held_first_stays() {
+        for (second, third) in [(45, 30), (30, 45)] {
+            let fake = Fake {
+                pages: [("www.google.com", sorry())].into(),
+                answers: [("www.google.com", vec![sorry()])].into(),
+                ..Fake::default()
+            };
+            let w = web_with(Via::User, fake).attended(true);
+            let search = |q: &'static str, secs| {
+                let call = Call::answering_within(Some(Duration::from_secs(secs)));
+                CALL.scope(call, w.search(q, Some("google"), 1))
+            };
+            assert!(search("x", 45).await.is_err());
+            let (a, b) = tokio::join!(search("y", second), search("z", third));
+            assert!(a.is_err() && b.is_err());
+            let open: Vec<u64> = lock(&w.browser.held).keys().copied().collect();
+            assert_eq!(open, [1], "{second}, {third}: {:?}", released(&w));
+        }
     }
 
     /// A question about `allow` that outlasts the call's time is no "no".
