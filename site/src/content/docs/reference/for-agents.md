@@ -115,3 +115,9 @@ One scheme, in every answer:
 The contract has a version, which `ssoxy schema` reports as `contract`. Within a version a field
 may be added, and none is removed, renamed or given another meaning. A change that would do that
 is a new version, and ssoxy says so in its release notes.
+
+## Reading these docs
+
+The whole site is one Markdown file at [llms-full.txt](https://ssoxy.felipecrs.com/llms-full.txt),
+and [llms.txt](https://ssoxy.felipecrs.com/llms.txt) lists what else there is. Point an agent at
+the first one before it sets ssoxy up.

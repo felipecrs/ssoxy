@@ -48,4 +48,4 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 # Linux, on Wayland: ssoxy-ui's portal keyboard and AT-SPI reader drive the browser and DevTools,
 # so this crate adds nothing of its own beyond a handle to the runtime and its timer.
 [target.'cfg(target_os = "linux")'.dependencies]
-tokio = { version = "1.54.1", features = ["rt", "time"] }
+tokio = { version = "1.54.2", features = ["rt", "time"] }

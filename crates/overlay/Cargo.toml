@@ -11,7 +11,7 @@ name = "ssoxy_overlay"
 path = "src/lib.rs"
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # The pipe and socket checks the overlay shares with the extension's native-messaging host.
 ssoxy-endpoint = { workspace = true }
