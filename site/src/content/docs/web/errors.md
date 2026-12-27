@@ -20,7 +20,7 @@ prints it inside the [envelope](/reference/for-agents/) every command shares:
 | `code` | What kind, to branch on: one of the codes below. |
 | `reason` | With `needs_user`, what the user has to do: one of the reasons below. |
 | `host` | The host that failed. |
-| `hop` | With `site_not_allowed`, `true` when `host` sent the browser on to a site you haven't allowed and the browser doesn't name it: allow that site, not `host`. Left out otherwise. |
+| `hop` | With `site_not_allowed`, `true` when `host` sent the browser on to a site you haven't allowed and the browser doesn't name it: allow that site, not `host`. `message` and `user` name it when [the quiet fetch could tell](/web/browsers/#sites-you-havent-allowed-in-the-extension). Left out otherwise. |
 | `message` | What happened. |
 | `status` | The HTTP status, with `http_status`. |
 | `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish or came back empty. |
@@ -50,7 +50,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
 | `invalid_input` | An argument is wrong, or the URL isn't http or https; `message` says which. | Fix it and call again. |
 | `not_found` | There is nothing at that address, or the site lists nothing for it. | Check the address or the name. |
-| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, a redirect through more than five other sites, or redirects in a loop. It can't run an action in your own browser through the extension yet either, and the extension in your browser may be too old for a step (`web probe`): `user` says to update it. `web screenshot` fails with it when no Chromium-based browser is installed to take the picture. | Use another source. |
+| `unsupported` | ssoxy can't read this page or this kind of site: a PDF, an image or other file with no text, an address a browser tab shows no page of (a download or an empty answer), a redirect through more than five other sites, or redirects in a loop. It can't run an action in your own browser through the extension yet either, and the extension in your browser may be too old for a step (`web probe`): `user` says to update it. `web screenshot` fails with it when no Chromium-based browser is installed to take the picture. | Use another source. |
 | `declined` | You said no to a confirmation, or nothing could ask you, so nothing was done. | Don't call again unasked: ask the user first. |
 | `other` | Any other failure; `message` has its text. The quiet fetch (`cookies` and `capture`) is one: when it can't reach a site (a timeout, a TLS inspection whose root the system doesn't trust or a proxy that only a browser gets through), `message` says why and names `"web": {"quiet": false}`. ssoxy doesn't start its own browser instead, since a connection the site reset on purpose looks the same. | Read `message`. |
 

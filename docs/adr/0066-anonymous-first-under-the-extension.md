@@ -132,3 +132,37 @@ warning, the `::/96` range, the proxy line) or written down above.
   its scripts).
 - **Strip the cookies from a tab of the user's browser** (ADR 0030's alternative): Chrome sets what
   the response sends even then, and ssoxy can't verify it live here.
+
+## Amendment: a hidden redirect is looked up with no session (2026-12-27, [#394](https://github.com/felipecrs/ssoxy/issues/394))
+
+A tab the extension closes because it went to a site the user hasn't allowed has no address the
+binary can read ([ADR 0049](0049-wait-for-the-allow.md)), so `fetch` of a short link failed with no
+site to ask the user about. The quiet client with no session can look: it sends no cookie, and
+`Anonymous::landing` follows only the redirects, stops at the first that leaves the page's scope
+without requesting it, and reads no page. A target on this machine or its network, by its address
+or by what its name resolves to, is not named: a page must not have the user asked to allow their
+router.
+
+- A page that is no part of the session (`isolated`) goes on to the target as a page of its own,
+  exactly as after a redirect the browser does show: the extension asks for the site, or the quiet
+  fetch reads it with no session.
+- A page that may have the session is not followed, since the target was found without it. The
+  error names the target.
+- An address that answers with a download or a 204 can leave a tab with no address too. The look
+  says so, and the call fails as `unsupported`, not as a redirect.
+- When the look can't tell (a script or `<meta>` redirect, `web.quiet: false`, a proxy), the error
+  is as it was.
+
+A tab can also show no address for a moment while it loads, on a busy machine between the blank page
+and its own. The extension up to 0.13 took that for a hop, so pages that redirect nowhere failed with
+`site_not_allowed` and `hop: true`. It now counts a hidden address only once it has lasted 1 s, and
+the binary reads a tab closed at no address once more, for the extensions already installed. A real
+hop to such a host closes its tab about a second later than before; the tab's rule still keeps it on
+the page's sites.
+
+In headless Chrome 159 with the machine at 100% CPU, the wrong moment lasted 80 ms at most in 12
+traced reads. Waiting for the tab to finish loading was tried first and dropped: under that load, a
+tab whose load the rule blocked still hadn't reached `complete` after 7 s.
+
+Evidence, 2026-12-27: two public `meli.la` links answer `301` with a `Location` on
+`www.mercadolivre.com.br` to a request with Chrome's user agent and no cookie (`curl -D -`).

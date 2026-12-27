@@ -23,8 +23,9 @@ name, directly or through the proxy server your system is configured with.
   that tab blocks its top-level loads (a redirect, a script or a meta refresh) to any host the
   program didn't ask for, and the extension closes the tab unread. Three things still go out with
   your cookies: a load to a host the program asked for but you haven't allowed in the extension
-  (the extension can't see that tab's address, so it closes the tab as soon as that load starts);
-  the page's own images, scripts, frames and other requests, as on any visit; and anything from a
+  (the extension can't see that tab's address, so it closes the tab about a second after that load
+  starts); the page's own images, scripts, frames and other requests, as on any visit; and
+  anything from a
   tab kept for you, which has no rule, so you can sign in wherever the site sends you. For a site you haven't allowed the extension
   answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the end
   of the tab strip, after your own tabs, led by a first tab that says what the group is for. That first tab, and so

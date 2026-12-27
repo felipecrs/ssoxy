@@ -5,9 +5,9 @@
 //! tests (`browser::tests::under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so`
 //! and the quiet module's) show it for a call; this reads the source, so that a new path to an
 //! HTTP client or to ssoxy's own browser has to come through the one place these tests look at,
-//! and fails when it doesn't. The one path is `Browser::anonymous`, which loads through
-//! `Quiet::fetch_anonymous`, the only method of the client that sends no cookie and can't reach a
-//! private address.
+//! and fails when it doesn't. The one path that loads a page is `Browser::anonymous`, which loads
+//! through `Quiet::fetch_anonymous`; `Browser::hidden_hop` asks `Anonymous::landing` where an
+//! address goes. Both send no cookie and can't reach a private address.
 //!
 //! The source is parsed as Rust (`syn`), without the items marked `#[cfg(test)]` wherever they
 //! sit in a file, so that nothing after a test module hides, and compared as tokens, which leave
@@ -298,7 +298,14 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
         "{anonymous}"
     );
     assert!(!anonymous.contains("self.quiet()"), "{anonymous}");
-    assert_eq!(browser.matches("self.anonymous_quiet()").count(), 1);
+    // The other use of it is `hidden_hop`, which only asks where an address goes, and loads no page.
+    let hop = &functions(&file, "hidden_hop")[0];
+    assert!(
+        hop.contains("self.anonymous_quiet()") && hop.contains("quiet.landing("),
+        "{hop}"
+    );
+    assert!(!hop.contains("self.quiet()"), "{hop}");
+    assert_eq!(browser.matches("self.anonymous_quiet()").count(), 2);
     // The session's method is for ssoxy's own browser: its one use is in that arm.
     assert!(own_arm.contains("quiet.fetch("), "{own_arm}");
     assert_eq!(browser.matches("quiet.fetch(").count(), 1);

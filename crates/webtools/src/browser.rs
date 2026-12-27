@@ -27,6 +27,7 @@
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::failure::{Code, Failure};
 use crate::page::{Marks, Page, Picture, Tier};
+use crate::quiet::Landing;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
@@ -291,8 +292,9 @@ impl std::error::Error for Gone {}
 
 /// A tab with the session was about to leave its hosts for `to`, by a redirect or a
 /// navigation: stopped before the request went out. `to` loads isolated. Under the extension
-/// [`Browse::open`] passes it on, for [`Web`](crate::tools::Web) to load `to` as a page of its own;
-/// `to` is the address asked when the browser hid where the tab went.
+/// [`Browse::open`] passes it on, for [`Web`](crate::tools::Web) to load `to` as a page of its own.
+/// Inside [`Browser`], `to` is the address asked when the browser hid where the tab went;
+/// [`Browser::hidden_hop`] then finds where.
 #[derive(Debug)]
 pub(crate) struct Escaped {
     pub(crate) to: Url,
@@ -863,6 +865,24 @@ impl Browser {
         page
     }
 
+    /// The failure of a tab the extension closed at an address it wouldn't give, so `url`'s own:
+    /// most often a redirect to a site the user hasn't allowed, whose target the quiet client
+    /// finds with no session (ADR 0066, amended), and sometimes an address a tab shows no page of.
+    async fn hidden_hop(&self, url: &Url, load: &Load) -> anyhow::Error {
+        let landing = match self.anonymous_quiet() {
+            Some(quiet) => (quiet.landing(url, &load.scope, &self.paced).await).ok(),
+            None => None,
+        };
+        match landing {
+            // A page the session is no part of goes on there as a page of its own, as after a
+            // redirect the browser does show: the extension then asks for that site.
+            Some(Landing::At(to)) if load.isolated => Escaped { to }.into(),
+            Some(Landing::At(to)) => Hop(hop_not_allowed(url, Some(&to))).into(),
+            Some(Landing::NoPage) => no_page(url).into(),
+            Some(Landing::Here) | None => Hop(hop_not_allowed(url, None)).into(),
+        }
+    }
+
     /// The page at `url` with no session, from the quiet client, for a site the extension refused:
     /// when `load` says it may and needs no scripts, and what came back is an answer ([`answers`]).
     /// `None` for anything else, which stays the user's to allow in the extension: a check, a
@@ -885,7 +905,14 @@ impl Browser {
             // click on it: the popup opens when the call has to wait (ADR 0066).
             extra["prompt"] = json!(false);
         }
-        let v = extension(url, read_args(load, extra)).await?;
+        let extra = &extra;
+        let v = read_tab(|again| async move {
+            if again {
+                self.pace(url.host_str().unwrap_or_default()).await;
+            }
+            extension(url, read_args(load, extra.clone())).await
+        })
+        .await?;
         let mut page = page_from(&v, url);
         let kept = v["tab"].as_i64().map(|tab| Held {
             tab,
@@ -947,8 +974,9 @@ fn answers(page: &Page, marks: &Marks) -> bool {
         && marks.check(page, false).is_ok()
 }
 
-/// [`hop_not_allowed`]'s failure, marked: there is no site to allow, so nothing waits for the user
-/// to allow one, and loading the page again would only repeat the redirect.
+/// [`hop_not_allowed`]'s failure, marked: the call doesn't wait for the user to allow a site, since
+/// ssoxy knows it only from a look with no session, if at all, and loading the page again would
+/// only repeat the redirect.
 #[derive(Debug)]
 pub(crate) struct Hop(pub(crate) Failure);
 
@@ -964,24 +992,56 @@ impl std::error::Error for Hop {}
 /// allowed it in the extension: the extension closed the tab unread and could not say which site.
 /// The browser gives an extension a tab's address only for a site it may read (`tabs` or a host
 /// permission: https://developer.chrome.com/docs/extensions/reference/api/tabs#type-Tab), so no
-/// extension of this one's permissions can name it (ADR 0049).
-fn hop_not_allowed(url: &Url) -> Failure {
+/// extension of this one's permissions can name it (ADR 0049). `to` is where the address goes
+/// with no session, when the quiet client could tell.
+fn hop_not_allowed(url: &Url, to: Option<&Url>) -> Failure {
     let host = url.host_str().unwrap_or_default();
+    let asked = crate::page::short(url.as_str());
+    let (went, user) = match to {
+        Some(to) => (
+            format!(
+                ". With no session, it redirects to {}",
+                to.host_str().unwrap_or_default()
+            ),
+            format!(
+                "open {} in your browser, click the ssoxy extension icon and click \"Allow\" for \
+                 it. If the call still fails, open {asked} and see which site it ends on",
+                to.origin().ascii_serialization()
+            ),
+        ),
+        None => (
+            ", which the browser doesn't name".to_owned(),
+            format!(
+                "open {asked} in your browser, see which site it ends on, open that site, click \
+                 the ssoxy extension icon and click \"Allow\" for it"
+            ),
+        ),
+    };
     Failure::new(
         Code::SiteNotAllowed,
         format!(
             "{host} sent the browser on to a site the user hasn't allowed in the ssoxy extension, \
-             which the browser doesn't name, so the tab closed unread"
+             so the tab closed unread{went}"
         ),
     )
     .host(host)
     .hop()
     .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
-    .user(format!(
-        "open {} in your browser, see which site it ends on, open that site, click the ssoxy \
-         extension icon and click \"Allow\" for it",
-        crate::page::short(url.as_str())
-    ))
+    .user(user)
+}
+
+/// A page whose tab showed no address because there was no page to show: a download, or a 204.
+fn no_page(url: &Url) -> Failure {
+    Failure::new(
+        Code::Unsupported,
+        format!(
+            "{} answers with a file to download or with nothing, which a browser tab shows no \
+             page of",
+            crate::page::short(url.as_str())
+        ),
+    )
+    .host(url.host_str().unwrap_or_default())
+    .agent("Use another source, or a tool that downloads files.")
 }
 
 /// What a look at the extension finds: whether a host listens, and what ssoxy sees of it.
@@ -1022,7 +1082,7 @@ impl Browse for Browser {
             // The extension may hide where a tab went, when the user didn't allow it there: `to`
             // is then the address asked. Else the target is the caller's to load, and the
             // extension asks for its own permission.
-            Via::User if &to == url => Err(Hop(hop_not_allowed(url)).into()),
+            Via::User if &to == url => Err(self.hidden_hop(url, &load).await),
             Via::User => Err(Escaped { to }.into()),
             // The rest of the way as a page of its own, in a context without the session.
             Via::Own => {
@@ -1225,6 +1285,21 @@ async fn extension(url: &Url, read: Value) -> Result<Value> {
 }
 
 /// The [`Page`] a tab read, as `{url, title, html, status, type, linked, data, data_error, probe}`.
+/// What the extension answers a page read, asked once more (`read(true)`) when it closed the tab
+/// without saying where it went: on a busy machine a tab shows no address for a moment while it
+/// loads, which the extension took for a hop to a host the user didn't allow.
+// TODO: remove once `MIN_EXTENSION` (crates/extension/src/protocol.rs) is a release whose extension
+// waits for the address, as https://github.com/felipecrs/ssoxy/issues/394 asks.
+async fn read_tab<F: Future<Output = Result<Value>>>(
+    mut read: impl FnMut(bool) -> F,
+) -> Result<Value> {
+    let v = read(false).await?;
+    match v["escaped"] == true && v["url"].is_null() {
+        true => read(true).await,
+        false => Ok(v),
+    }
+}
+
 fn page_from(v: &Value, asked: &Url) -> Page {
     Page {
         linked: v["linked"].as_str().map(str::to_owned),
@@ -2487,14 +2562,134 @@ pub(crate) mod tests {
         assert_eq!(site("http://[::1]:8080/").patterns(), ["[::1]"]);
     }
 
+    /// #394: an installed extension closes a tab on a busy machine as one at a hidden address, so
+    /// the page is read once more before that is taken for a redirect.
+    #[tokio::test]
+    async fn a_tab_closed_at_no_address_is_read_once_more() {
+        let hidden = json!({ "escaped": true });
+        let page = json!({ "html": "<main></main>" });
+        let elsewhere = json!({ "escaped": true, "url": "https://b.example/" });
+        for (answers, reads, want) in [
+            (vec![&hidden, &page], 2, &page),
+            (vec![&hidden, &hidden], 2, &hidden),
+            (vec![&elsewhere], 1, &elsewhere),
+            (vec![&page], 1, &page),
+        ] {
+            let mut answers = answers.into_iter();
+            let mut again = Vec::new();
+            let got = read_tab(|second| {
+                again.push(second);
+                let answer = answers.next().expect("one read too many").clone();
+                async move { Ok(answer) }
+            })
+            .await
+            .unwrap();
+            assert_eq!(&got, want);
+            assert_eq!(again, [false, true][..reads]);
+        }
+    }
+
     #[test]
     fn a_hop_the_browser_hides_asks_for_the_site_it_ends_on() {
-        let f = hop_not_allowed(&Url::parse("https://bugs.kde.org/x").unwrap());
+        let f = hop_not_allowed(&Url::parse("https://bugs.kde.org/x").unwrap(), None);
         assert_eq!(f.code, Code::SiteNotAllowed);
         assert_eq!(f.host.as_deref(), Some("bugs.kde.org"));
         assert!(f.hop);
         assert!(f.agent.is_some_and(|a| a.contains("`user`")));
         assert!(f.user.is_some_and(|u| u.contains("click \"Allow\"")));
+    }
+
+    /// #394: a tab closed at a hidden address says where it went, from a look with no session,
+    /// without requesting what it was sent to.
+    #[tokio::test]
+    async fn a_hidden_redirect_is_looked_up_with_no_session() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = tcp.read(&mut buf).await.unwrap_or(0);
+                let path = String::from_utf8_lossy(&buf[..n])
+                    .split(' ')
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                lock(&log).push(path.clone());
+                let (status, extra) = match path.as_str() {
+                    "/short" => (
+                        "301 Moved",
+                        format!("Location: http://localhost:{port}/landing\r\n"),
+                    ),
+                    "/inside" => ("301 Moved", "Location: /short\r\n".to_owned()),
+                    "/private" => ("302 Found", "Location: http://10.1.2.3/\r\n".to_owned()),
+                    "/file" => (
+                        "200 OK",
+                        "Content-Disposition: Attachment; filename=a\r\n".to_owned(),
+                    ),
+                    "/empty" => ("204 No Content", String::new()),
+                    _ => ("200 OK", "Content-Type: text/html\r\n".to_owned()),
+                };
+                let out = format!(
+                    "HTTP/1.1 {status}\r\n{extra}Connection: close\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = tcp.write_all(out.as_bytes()).await;
+            }
+        });
+        // A browser for each look, so none waits on the pace of the one before. `localhost` is a
+        // test's public name.
+        let with = |reachable: &[&str]| {
+            let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+            let quiet = crate::quiet::Quiet::with_reachable(BrowserKind::Chrome, reachable);
+            b.quiet.set(quiet.unwrap()).ok();
+            b
+        };
+        let fresh = || with(&["127.0.0.1", "localhost"]);
+        let hop = async |b: &Browser, path: &str, isolated: bool| {
+            let url = Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+            let load = Load {
+                scope: Scope::site(&url),
+                isolated,
+                ..Load::default()
+            };
+            b.hidden_hop(&url, &load).await
+        };
+        // A page the session is no part of goes on to the target, which it never requested.
+        for path in ["/short", "/inside"] {
+            let e = hop(&fresh(), path, true).await;
+            let to = &e.downcast_ref::<Escaped>().expect("the target").to;
+            assert_eq!(to.as_str(), format!("http://localhost:{port}/landing"));
+        }
+        assert!(!lock(&asked).contains(&"/landing".to_owned()));
+        // One that has the session only names it.
+        let f = Failure::of(&hop(&fresh(), "/short", false).await);
+        assert_eq!((f.code, f.hop), (Code::SiteNotAllowed, true));
+        assert!(f.message.contains("redirects to localhost"), "{f:?}");
+        let user = f.user.unwrap_or_default();
+        assert!(
+            user.contains(&format!("http://localhost:{port} ")),
+            "{user}"
+        );
+        // Nothing but a page shows no address: a download or an empty answer.
+        for path in ["/file", "/empty"] {
+            let f = Failure::of(&hop(&fresh(), path, true).await);
+            assert_eq!((f.code, f.hop), (Code::Unsupported, false), "{path}: {f:?}");
+        }
+        // Nothing found, an address or a name of this machine or its network, or no quiet client:
+        // as before.
+        for path in ["/page", "/private"] {
+            let f = Failure::of(&hop(&fresh(), path, true).await);
+            assert!(f.hop && f.message.contains("doesn't name"), "{path}: {f:?}");
+        }
+        let f = Failure::of(&hop(&with(&["127.0.0.1"]), "/short", true).await);
+        assert!(f.hop && f.message.contains("doesn't name"), "{f:?}");
+        let without = Browser::new(BrowserKind::Chrome, None, Via::User);
+        let before = lock(&asked).len();
+        let f = Failure::of(&hop(&without, "/short", true).await);
+        assert!(f.hop && f.message.contains("doesn't name"), "{f:?}");
+        assert_eq!(lock(&asked).len(), before);
     }
 
     #[tokio::test]

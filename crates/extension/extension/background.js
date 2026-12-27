@@ -367,18 +367,22 @@ function closeTab(id) {
     .catch(() => {});
 }
 
+// How long a tab has to show no address before that counts.
+const HIDDEN_MS = 1000;
 // Watches tab `tabId` against `scope`: its first address outside the scope, or one this
-// extension may not see (a site the user didn't allow: no URL at all), closes it at once and is
-// kept in `escaped` ({url} when known). Without a scope it watches nothing.
+// extension may not see (a site the user didn't allow: no URL at all), closes it and is kept in
+// `escaped` ({url} when known). Without a scope it watches nothing.
 function guard(tabId, scope) {
   const w = { escaped: null, stop() {}, look() {} };
   if (!scope) return w;
   const hidden = (tab) => tab.pendingUrl === undefined && tab.url === undefined;
   w.look = async (tab) => {
-    if (w.escaped) return;
-    // An event can carry an older snapshot (the blank tab's, from grouping it), so a hidden
-    // address counts only if the tab still hides it.
-    if (hidden(tab) && !hidden((tab = await chrome.tabs.get(tabId).catch(() => tab)))) return w.look(tab);
+    // A hidden address counts only if it lasts: an event can carry an older snapshot (the blank
+    // tab's, from grouping it), and a loading tab shows none for a moment on a busy machine (#394).
+    for (const end = Date.now() + HIDDEN_MS; hidden(tab) && !w.escaped; await sleep(50)) {
+      tab = await chrome.tabs.get(tabId).catch(() => tab);
+      if (Date.now() >= end) break;
+    }
     if (w.escaped) return;
     let out = hidden(tab) ? {} : null;
     for (const u of [tab.pendingUrl, tab.url]) if (u && !inScope(scope, u)) out = { url: u };
@@ -418,7 +422,7 @@ async function readPage(url, read) {
     // on a host the user didn't allow does: let the blank load end first.
     await loaded(tab.id, null, 2000, true);
     // Watched from the moment the page starts loading: a hop to a host the user didn't allow (its
-    // address hidden) closes the tab at once. Not before: a blank tab's address is hidden too.
+    // address hidden) closes the tab. Not before: a blank tab's address is hidden too.
     // The read then waits as `read` says, not for the load event.
     const at = await edit(() => chrome.tabs.update(tab.id, { url: u.href }));
     watch = guard(tab.id, read.scope);
