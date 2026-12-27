@@ -9,6 +9,9 @@ pub struct Observed<'a> {
     pub content_type: Option<&'a str>,
     /// Did the client send `Accept: application/json`?
     pub client_accepts_json: bool,
+    /// Is the command a stdio MCP server (`--mcp`), and did this request name no type? It reads
+    /// data all the same: mcp-grafana's Loki and Prometheus calls send no `Accept`.
+    pub untyped_mcp: bool,
     /// Did the command's own `Authorization` go to the site, beside ssoxy's token in
     /// `Proxy-Authorization`?
     pub own_authorization: bool,
@@ -55,11 +58,11 @@ pub enum Verdict {
 ///   layer in front of the site answers before the site handles it, and says so with a 401 or a
 ///   redirect to its login page, which stay expired.
 /// - A redirect to the site's own login page ([`is_login_path`]) is one too, for a client that asked
-///   for JSON: an app with a stale session behind a gateway that still lets requests through
-///   answers an API call that way, and the client follows it by itself to a `200` page it cannot
-///   read. A request to a login page that is sent on to another (`/login` to `/login/`) is not,
-///   and neither is a page load of a client that did not ask for JSON: that is the site's own
-///   business, and passes through.
+///   for JSON, and for an MCP server that asked for no type (`Observed::untyped_mcp`): an app with a
+///   stale session behind a gateway that still lets requests through answers an API call that way,
+///   and the client follows it by itself to a `200` page it cannot read. A request to a login page
+///   that is sent on to another (`/login` to `/login/`) is not, and neither is a page load of any
+///   other client that did not ask for JSON: that is the site's own business, and passes through.
 /// - A 401 to a request with the command's own `Authorization` is [`Verdict::Suspect`]: the site
 ///   may be refusing those credentials, not the session.
 /// - A 403 that is not JSON is [`Verdict::Suspect`]. A 403 with a JSON body is the API's own
@@ -89,7 +92,9 @@ pub fn judge(o: &Observed) -> Verdict {
             }
             // The client would follow it by itself and take the login page for the answer.
             Some(to)
-                if o.client_accepts_json && is_login_path(to.path()) && !is_login_path(o.path) =>
+                if (o.client_accepts_json || o.untyped_mcp)
+                    && is_login_path(to.path())
+                    && !is_login_path(o.path) =>
             {
                 Verdict::Expired
             }

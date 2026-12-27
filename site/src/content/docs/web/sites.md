@@ -201,6 +201,11 @@ product sets them. They mean a check only when the response is an error (401, 40
 a success that shows no text of its own, because a protected site sets the cookies on its
 ordinary pages too. A browser's page has none.
 
+With no mark at all, a page that is still at an OAuth authorization request (`response_type` and
+`client_id` in its address) or a SAML one (`SAMLRequest`) once loaded is a sign-in page: an
+identity provider redirects a visitor who is signed in straight back. That covers a first page that
+asks only for a user name.
+
 Each of `captcha`, `sign_in`, `consent` and `subscription` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
