@@ -450,7 +450,10 @@ async fn run_with<T: serde::Serialize>(
     // An MCP host gives a call up after a minute or two, so it answers first, unless it is a
     // task, which the host waits for as long as it takes (ADR 0091).
     let limit = ssoxy_core::allow::CALL_WITHIN;
-    let spent = Call::answering_within(task.is_none().then_some(limit));
+    let spent = match task.clone() {
+        None => Call::answering_within(Some(limit)),
+        Some(task) => Call::until_a_task(move || task.is_task()),
+    };
     let call = async {
         if task.is_some() {
             return call.await;
@@ -1775,7 +1778,7 @@ mod tests {
         }
 
         /// The first message that `is` what's awaited, within 10 s.
-        async fn hear(&mut self, is: impl Fn(&Value) -> bool) -> Value {
+        pub(super) async fn hear(&mut self, is: impl Fn(&Value) -> bool) -> Value {
             let wait = async {
                 loop {
                     let line = self

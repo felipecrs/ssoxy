@@ -70,10 +70,13 @@ cashback lookups, another call's load of the same page.
 
 - A tool call that is no task stops waiting for any page load **100 seconds** after it started, and
   that load is `timed_out`. A search of many sources keeps what did load.
+- A host that takes tasks gets the same until its call has become a task: a page that hangs with
+  nobody to wait for makes none.
 - `run_action` has no such limit: cut after a click, it would leave the outcome unknown, and the
-  agent might run it again.
+  agent might run it again. An API tool's request is no page load, and has none either.
 - A load that ssoxy stopped waiting for ends by itself in the browser, and its tab closes (a tab
-  kept at a check, after six minutes).
+  kept at a check, after six minutes). Until the extension answers, it keeps its place among the
+  four tabs.
 
 Why 100: mcpproxy ends a tool call after 120 seconds unless `call_tool_timeout` says more, and
 [#392](https://github.com/felipecrs/ssoxy/issues/392) reports calls ending there. 100 leaves 20

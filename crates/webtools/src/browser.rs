@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
 /// How long a CDP command other than a page load may take.
@@ -874,10 +874,12 @@ impl Browser {
     /// [`Browse::open`] once: an [`Escaped`] error when the page left the session's hosts.
     async fn open_once(&self, url: &Url, load: &Load) -> Result<Page> {
         self.pace(url.host_str().unwrap_or_default()).await;
-        let _tab = self.tabs.acquire().await?;
+        // Held by the extension's read too: it loads its tab to the end even when this load is no
+        // longer waited for, and the slot stays taken until then.
+        let tab = Arc::new(Arc::clone(&self.tabs).acquire_owned().await?);
         *lock(&self.last_use) = Instant::now();
         let page = match self.via {
-            Via::User => match self.through_extension(url, load).await {
+            Via::User => match self.through_extension(url, load, &tab).await {
                 // The user hasn't allowed the site in the extension: a page that needs no session
                 // may load without one (ADR 0066, 0094). The user's browser stays the one for the
                 // rest.
@@ -888,8 +890,8 @@ impl Browser {
                             // The first look was not listed in the popup: the site is one the user
                             // is asked about now, so one more look lists it.
                             if load.anonymous {
-                                let _ = extension(url, read_args(load, json!({ "prompt": false })))
-                                    .await;
+                                let args = read_args(load, json!({ "prompt": false }));
+                                let _ = extension(url, args, Arc::clone(&tab)).await;
                             }
                             Err(not_allowed(url, e, why))
                         }
@@ -1016,7 +1018,12 @@ impl Browser {
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
     /// it keeps only for a page at one of the marks' stop paths.
-    async fn through_extension(&self, url: &Url, load: &Load) -> Result<Page> {
+    async fn through_extension(
+        &self,
+        url: &Url,
+        load: &Load,
+        tab: &Arc<OwnedSemaphorePermit>,
+    ) -> Result<Page> {
         let mut extra = json!({ "keep": load.hold });
         if load.anonymous {
             // A page that may load with no session is tried first, and nobody waits for the
@@ -1030,7 +1037,7 @@ impl Browser {
             if again {
                 self.pace(url.host_str().unwrap_or_default()).await;
             }
-            extension(url, read_args(load, extra.clone())).await
+            extension(url, read_args(load, extra.clone()), Arc::clone(tab)).await
         };
         let v = match read_tab(read, self.landing(url, load)).await? {
             Ok(v) => v,
@@ -1343,7 +1350,7 @@ impl Browse for Browser {
 
     async fn front(&self, id: u64) -> Result<()> {
         let held = self.held(id).map_err(|_| Gone)?;
-        let got = extension(&held.url, json!({ "tab": held.tab, "op": "front" })).await;
+        let got = extension(&held.url, json!({ "tab": held.tab, "op": "front" }), ()).await;
         match got {
             Err(e) => Err(gone_or(e)),
             Ok(_) => Ok(()),
@@ -1361,7 +1368,7 @@ impl Browse for Browser {
             Peek::Snapshot => json!({ "op": "read" }),
         };
         args["tab"] = json!(held.tab);
-        let got = match extension(&held.url, args).await {
+        let got = match extension(&held.url, args, ()).await {
             Ok(v) if v["escaped"] == true => Err(anyhow!(
                 "the page went on to a host outside the user's session"
             )),
@@ -1431,7 +1438,7 @@ fn drop_held(held: Held) {
 }
 
 async fn close_held(held: Held) {
-    let _ = extension(&held.url, json!({ "tab": held.tab, "op": "close" })).await;
+    let _ = extension(&held.url, json!({ "tab": held.tab, "op": "close" }), ()).await;
 }
 
 /// The `read` the ssoxy extension gets for `load`, plus `extra`'s keys.
@@ -1454,10 +1461,24 @@ fn read_args(load: &Load, extra: Value) -> Value {
 }
 
 /// Asks the ssoxy extension in the user's browser about `url`'s page: to read it in a
-/// background tab, or something about a tab it keeps (`read.tab`, `read.op`).
-async fn extension(url: &Url, read: Value) -> Result<Value> {
+/// background tab, or something about a tab it keeps (`read.tab`, `read.op`). `hold` is kept
+/// until it answers, even when the caller has stopped waiting.
+async fn extension(url: &Url, read: Value, hold: impl Send + 'static) -> Result<Value> {
     let target = url.clone();
-    tokio::task::spawn_blocking(move || ssoxy_extension::read_page(&target, &read)).await?
+    holding(hold, move || ssoxy_extension::read_page(&target, &read)).await?
+}
+
+/// `work` on a blocking thread, which `hold` is dropped on once it ends: dropping this future
+/// stops neither.
+async fn holding<T: Send + 'static>(
+    hold: impl Send + 'static,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::result::Result<T, tokio::task::JoinError> {
+    let work = move || {
+        let _hold = hold;
+        work()
+    };
+    tokio::task::spawn_blocking(work).await
 }
 
 /// What the extension answers a page read (`read`). `Err` when it closed the tab without saying
@@ -2940,6 +2961,21 @@ pub(crate) mod tests {
             assert_eq!(again, [false, true][..reads]);
             assert_eq!(asked.get(), looked);
         }
+    }
+
+    /// #392: a load no longer waited for keeps its tab's slot while the tab still loads.
+    #[tokio::test]
+    async fn a_read_no_longer_waited_for_keeps_its_tab_slot() {
+        let tabs = Arc::new(Semaphore::new(1));
+        let tab = Arc::clone(&tabs).acquire_owned().await.unwrap();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let read = holding(tab, move || wait.recv());
+        let cut = tokio::time::timeout(Duration::from_millis(10), read).await;
+        assert!(cut.is_err());
+        assert_eq!(tabs.available_permits(), 0);
+        done.send(()).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), tabs.acquire()).await;
+        assert!(next.is_ok(), "the slot is free once the read ends");
     }
 
     #[test]

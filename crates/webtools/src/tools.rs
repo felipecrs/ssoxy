@@ -469,6 +469,10 @@ pub struct Call {
     /// When the call stops waiting for the user and answers. None when the host runs it as a
     /// task, and so waits as long as the user takes.
     answer_by: Option<tokio::time::Instant>,
+    /// When a page still loading is given up, unless the call is a task by then.
+    loads_by: Option<tokio::time::Instant>,
+    /// Whether the call is a task by now: its host then waits for it as long as it takes.
+    is_task: Box<dyn Fn() -> bool + Send + Sync>,
     /// What the user is waited on for now, the latest last.
     waiting: Mutex<Vec<Code>>,
 }
@@ -476,8 +480,25 @@ pub struct Call {
 impl Call {
     /// A call that answers within `limit` from now, whatever the user has done.
     pub fn answering_within(limit: Option<Duration>) -> Arc<Self> {
+        use ssoxy_core::allow::{CALL_WITHIN, READ_WITHIN};
+        let answer_by = limit.map(|d| tokio::time::Instant::now() + d);
         Arc::new(Self {
-            answer_by: limit.map(|d| tokio::time::Instant::now() + d),
+            answer_by,
+            // A page that is loading gets longer than a wait for the user does.
+            loads_by: answer_by.map(|at| at + (READ_WITHIN - CALL_WITHIN)),
+            is_task: Box::new(|| false),
+            waiting: Mutex::default(),
+        })
+    }
+
+    /// A call that its first wait for the user turns into a task, as `is_task` then says: it
+    /// waits for them as long as that takes. Until then its host gives it up as any other, so its
+    /// page loads end in time.
+    pub fn until_a_task(is_task: impl Fn() -> bool + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            answer_by: None,
+            loads_by: Some(tokio::time::Instant::now() + ssoxy_core::allow::READ_WITHIN),
+            is_task: Box::new(is_task),
             waiting: Mutex::default(),
         })
     }
@@ -3832,21 +3853,27 @@ fn goes_on(once: &str, left: Duration) -> String {
 /// `load`, of the page at `url`, given up when the running call has to answer (ADR 0091):
 /// `timed_out` then, so a search of many keeps what did load. A task and a command have no limit.
 async fn in_time<T>(url: &str, load: impl Future<Output = Result<T>>) -> Result<T> {
-    use ssoxy_core::allow::{CALL_WITHIN, READ_WITHIN};
-    // `answer_by` ends the waits for the user; a page that is loading gets the rest.
-    let Some(by) = answer_by().map(|at| at + (READ_WITHIN - CALL_WITHIN)) else {
+    let Ok(call) = CALL.try_with(Arc::clone) else {
         return load.await;
     };
-    tokio::time::timeout_at(by, load).await.unwrap_or_else(|_| {
-        let url = Url::parse(url).ok();
-        let host = url.as_ref().and_then(Url::host_str).unwrap_or_default();
-        let f = Failure::timed_out(format!(
-            "{host} hadn't loaded {} seconds into the call, so ssoxy stopped waiting to answer \
-             before your MCP host gives up: its tab was slow or stuck, or behind other loads",
-            READ_WITHIN.as_secs()
-        ));
-        Err(f.host(host).into())
-    })
+    let Some(by) = call.loads_by else {
+        return load.await;
+    };
+    let mut load = std::pin::pin!(load);
+    if let Ok(got) = tokio::time::timeout_at(by, load.as_mut()).await {
+        return got;
+    }
+    if (call.is_task)() {
+        return load.await;
+    }
+    let url = Url::parse(url).ok();
+    let host = url.as_ref().and_then(Url::host_str).unwrap_or_default();
+    let f = Failure::timed_out(format!(
+        "{host} hadn't loaded {} seconds into the call, so ssoxy stopped waiting to answer \
+         before your MCP host gives up: its tab was slow or stuck, or behind other loads",
+        ssoxy_core::allow::READ_WITHIN.as_secs()
+    ));
+    Err(f.host(host).into())
 }
 
 /// A future built and boxed in a frame of its own. A debug build gives a future built where it is
