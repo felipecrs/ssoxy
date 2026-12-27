@@ -114,7 +114,10 @@ impl<B: Acts + 'static> Server<B> {
                        hands the page to the user at a captcha, a sign-in or a payment it \
                        recognizes; where the user can answer that page in their browser, ssoxy \
                        may wait for them there. Returns each item's outcome: \
-                       `done`, `needs_user` (with the page) or `failed`.",
+                       `done`, `needs_user` (with the page), `failed` (nothing was clicked) or \
+                       `unknown` (something was clicked, or may have been, and it didn't end \
+                       done or needs_user: read the page, such as with `list_actions` or \
+                       `fetch`, before running it again).",
         output_schema = schema_for_output::<Ran>(),
         annotations(
             title = "Run an action",
