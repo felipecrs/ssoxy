@@ -147,7 +147,9 @@ fn absolutize(doc: &Document, base: &Url) {
             continue;
         }
         match base.join(&href) {
-            Ok(u) if matches!(u.scheme(), "http" | "https") => a.set_attr("href", u.as_str()),
+            Ok(u) if matches!(u.scheme(), "http" | "https" | "mailto" | "tel") => {
+                a.set_attr("href", u.as_str())
+            }
             _ => a.remove_attr("href"),
         }
     }
@@ -488,6 +490,21 @@ mod tests {
             md,
             "[Red shoe](https://blog.test/p/1)\n\n[GitHub](https://blog.test/gh)\n\n\
              [Cart](https://blog.test/cart)"
+        );
+    }
+
+    #[test]
+    fn keeps_mail_and_phone_links() {
+        let md = convert(
+            "<body><a href='mailto:ana@blog.test'>Write</a> <a href='tel:+551140000000'>Call</a></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "[Write](mailto:ana@blog.test) [Call](tel:+551140000000)"
         );
     }
 
