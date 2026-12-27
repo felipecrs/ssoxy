@@ -8,7 +8,7 @@
 use crate::allow;
 use crate::settings::{Config, Paths};
 use anyhow::{Result, bail};
-use hyper::header::HeaderMap;
+use hyper::header::{CONTENT_TYPE, HeaderMap};
 use percent_encoding::percent_decode;
 use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -99,27 +99,36 @@ fn hides_dots(path: &str) -> bool {
 
 /// Whether the request names another method in `_method`, as Rails and Laravel read it from a form
 /// or a body.
-fn renames_method(url: &Url, body: &[u8]) -> bool {
+fn renames_method(url: &Url, headers: &HeaderMap, body: &[u8]) -> bool {
     let form =
         |bytes| url::form_urlencoded::parse(bytes).any(|(name, _)| names_method(name.as_bytes()));
     let json = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body)
         .is_ok_and(|object| object.contains_key("_method"));
-    let multipart = (body.windows(5).enumerate())
-        .filter(|(_, w)| w.eq_ignore_ascii_case(b"name="))
-        .any(|(i, _)| names_method(part_name(&body[i + 5..])));
-    url.query().is_some_and(|q| form(q.as_bytes())) || form(body) || json || multipart
+    // Written plainly, it counts whatever the body is said to be.
+    let plain = [&b"name=\"_method\""[..], b"name=_method"]
+        .iter()
+        .any(|name| body.windows(name.len()).any(|w| w == *name));
+    url.query().is_some_and(|q| form(q.as_bytes()))
+        || form(body)
+        || json
+        || plain
+        || multipart_mentions_method(headers, body)
 }
 
-/// The value after a multipart part's `name=`, unquoted as PHP does it.
-fn part_name(mut value: &[u8]) -> &[u8] {
-    while let Some(rest) = value.strip_prefix(b"=") {
-        value = rest;
+/// Whether a multipart body spells `_method` anywhere. Servers unquote, unescape and unfold a part's
+/// name each their own way, and Rack also takes it from `Content-ID`: instead of following them,
+/// any spelling counts, without the backslashes and white space that can split it.
+fn multipart_mentions_method(headers: &HeaderMap, body: &[u8]) -> bool {
+    let multipart = headers.get_all(CONTENT_TYPE).iter().any(|v| {
+        let start = v.as_bytes().get(..10);
+        start.is_some_and(|s| s.eq_ignore_ascii_case(b"multipart/"))
+    });
+    multipart && {
+        let text: Vec<u8> = (body.iter().copied())
+            .filter(|b| !(b.is_ascii_whitespace() || matches!(b, b'\\' | 0x0b)))
+            .collect();
+        text.windows(7).any(|w| w == b"_method" || w == b".method")
     }
-    match value.trim_ascii_start() {
-        [quote @ (b'"' | b'\''), rest @ ..] => rest.split(|b| b == quote).next(),
-        value => (value.split(|b| *b == b';' || b.is_ascii_whitespace())).next(),
-    }
-    .unwrap_or_default()
 }
 
 /// Whether a server reads a field `name` as `_method`. PHP ends a name at a NUL, drops its leading
@@ -294,7 +303,7 @@ impl Limits {
             let why = format!("the header {name} asks the server for another method or path");
             return Err(self.refusal(host, why));
         }
-        if limit.read_only && method == "POST" && renames_method(url, body) {
+        if limit.read_only && method == "POST" && renames_method(url, headers, body) {
             let why = "`_method` asks the server for another method than POST".to_owned();
             return Err(self.refusal(host, why));
         }
@@ -411,26 +420,45 @@ mod tests {
         };
         let none = HeaderMap::new();
         assert!(post("?.method=delete", "", &none).is_err());
-        let part = |disposition: &str| {
-            format!("--b\r\nContent-Disposition: form-data; {disposition}\r\n\r\nDELETE")
-        };
         for body in [
-            ".method=delete".to_owned(),
-            "+.method=delete".to_owned(),
-            "_method%00x=delete".to_owned(),
-            "%5B_method%5D=delete".to_owned(),
-            part("name='_method'"),
-            part("NAME=\"_method\""),
-            part("Name== \".method\""),
+            ".method=delete",
+            "+.method=delete",
+            "_method%00x=delete",
+            "%5B_method%5D=delete",
         ] {
-            assert!(post("", &body, &none).is_err(), "{body}");
+            assert!(post("", body, &none).is_err(), "{body}");
         }
-        for body in [
-            "method=delete".to_owned(),
-            "a_method=1".to_owned(),
-            part("name=\"x_method\""),
+        let mut multipart = HeaderMap::new();
+        let form_data = "Multipart/Form-Data; boundary=b".parse().unwrap();
+        multipart.insert("content-type", form_data);
+        let part = |head: &str| format!("--b\r\n{head}\r\n\r\nDELETE\r\n--b--\r\n");
+        for head in [
+            "Content-Disposition: form-data; name='_method'",
+            "Content-Disposition: form-data; NAME=\"_method\"",
+            "Content-Disposition: form-data; Name== \".method\"",
+            // Rack ends a bare name at any of these, unescapes a quoted one, and takes one from
+            // `Content-ID` too. PHP joins a folded line to the one before.
+            "Content-Disposition: form-data; name=_method,",
+            "Content-Disposition: form-data; name=.method:",
+            "Content-Disposition: form-data; name=\"\\_method\"",
+            "Content-ID: _method",
+            "Content-Disposition: form-data; name=\"_me\r\n thod\"",
         ] {
-            assert!(post("", &body, &none).is_ok(), "{body}");
+            assert!(post("", &part(head), &multipart).is_err(), "{head}");
+        }
+        // Written plainly it is refused whatever the body is said to be.
+        assert!(post("", "name=_method,", &none).is_err());
+        for (body, headers) in [
+            ("method=delete", &none),
+            ("a_method=1", &none),
+            // No multipart: a mention in a query's text is only that.
+            (r#"{"query": "SELECT payment_method -- x"}"#, &none),
+            (
+                "--b\r\nContent-Disposition: form-data; name=q\r\n\r\n1",
+                &multipart,
+            ),
+        ] {
+            assert!(post("", body, headers).is_ok(), "{body}");
         }
         let mut headers = HeaderMap::new();
         headers.insert("X_HTTP_Method_Override", "DELETE".parse().unwrap());

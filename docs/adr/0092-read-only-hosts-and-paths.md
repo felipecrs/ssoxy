@@ -52,6 +52,7 @@ A top-level `limits` key in the config file, by host:
   `paths` or `post` decide.
 - A narrowed host refuses the headers that rename a method or a path (`X-HTTP-Method-Override` and
   its kin, `X-Original-URL`, `X-Rewrite-URL`), and a read-only one a `POST` that carries `_method`.
+  A multipart body that so much as spells it is refused: servers disagree on how a part is named.
 - The binary enforces it, not the extension. The proxy checks each request that carries the
   session. `ssoxy web` checks a page load as a `GET`, before it and again where the tab ended,
   and runs no action on a narrowed host, since it can't check what a click sends.
