@@ -5,7 +5,7 @@ disguise of ssoxy's own browser), [ADR 0030](0030-extension-loads-every-page.md)
 `extension`, every page loads in the user's browser) and [ADR 0048](0048-replay-the-pages-own-request.md).
 The owner's decision on [#191](https://github.com/felipecrs/ssoxy/issues/191): keep the stealth
 approach for the methods that need it and make it good, and under the extension never fall back to
-it.
+it. The request for Epic's public JSON list of free games, mentioned below, is gone: [#413](https://github.com/felipecrs/ssoxy/pull/413) removed free-game claiming.
 
 ## Context
 
