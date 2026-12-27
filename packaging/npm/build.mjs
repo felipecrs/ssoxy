@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds the npm packages of a ssoxy release from the release's own archives: one `ssoxy` package
 // with a small launcher, and one `@ssoxy/<os>-<cpu>` package per platform that carries the program
-// (ADR 0088). It publishes nothing; packaging/npm/README.md has the steps.
+// (ADR 0088). It publishes nothing; packaging/README.md has the steps.
 //
 //   node packaging/npm/build.mjs --version 0.16.0 --assets <dir> --out <dir>
 //

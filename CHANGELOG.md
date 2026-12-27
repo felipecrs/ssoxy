@@ -1,11 +1,9 @@
 # Changelog
 
-The release notes of every version are on [GitHub Releases](https://github.com/felipecrs/ssoxy/releases).
-They are written from the "Release notes" section of each merged pull request
-([`.github/pull_request_template.md`](.github/pull_request_template.md)), so this file does not
-repeat them. A release lists the changes a user will notice under **Breaking changes**, **Security**,
-**New**, **Changed** and **Fixed**, folds the internal ones into one list, and says when it updates
-the browser extension.
+The release notes of every version are on [GitHub Releases](https://github.com/felipecrs/ssoxy/releases),
+so this file does not repeat them. They start with **What you need to do** after upgrading, then say
+what is new, changed and fixed. They are the message of the release's tag, written with the
+[`release` skill](.claude/skills/release/SKILL.md).
 
 Before 1.0, a release with a new feature or a breaking change is a minor bump (`0.N.0`), and a patch
 release (`0.N.P`) is only for fixes ([CONTRIBUTING.md](CONTRIBUTING.md#version-numbers)).
@@ -13,7 +11,7 @@ release (`0.N.P`) is only for fixes ([CONTRIBUTING.md](CONTRIBUTING.md#version-n
 ## What is stable
 
 ssoxy is before 1.0: a change may break the CLI, the config file or a recipe when that makes the
-design better, and nothing is owed a migration. A break is listed under **Breaking changes** in
+design better, and nothing is owed a migration. A break is listed under **What you need to do** in
 that release's notes. What holds in the meantime:
 
 | Part | Holds across releases | May change in a minor release |

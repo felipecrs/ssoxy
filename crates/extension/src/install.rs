@@ -1308,7 +1308,7 @@ mod tests {
         }
     }
 
-    /// The release build stamps the version over this exact line (`ci.yaml`, build job).
+    /// The release stamps the version over this exact line (`.github/stamp-version.sh`).
     #[test]
     fn manifest_has_the_line_releases_stamp() {
         assert!(MANIFEST.contains("\n  \"version\": \"0.0.1\",\n"));
