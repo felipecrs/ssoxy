@@ -174,7 +174,7 @@ pub fn entry(args: &ConfigArgs, config: &Config, exe: &str) -> Result<Rendered> 
 /// Hermes' entry: YAML for `config.yaml`, written with JSON's scalars (a double-quoted string is
 /// YAML too, so nothing needs escaping by hand) and no YAML library. A server Hermes starts gets
 /// the `env` block of [`HERMES_ENV`]. No `timeout`: what these entries start answers at once (the
-/// `mcp` bridge waits 15 s for a sign-in at most), unlike `ssoxy web mcp`, which waits for the user
+/// `mcp` bridge waits 15 s for a sign-in at most), unlike ssoxy's own tools (`ssoxy mcp` with no site), which waits for the user
 /// (ADR 0062).
 fn hermes(name: &str, entry: &Entry, note: String) -> Rendered {
     let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
@@ -485,7 +485,7 @@ mod tests {
       "XAUTHORITY": "${XAUTHORITY}"
       "DBUS_SESSION_BUS_ADDRESS": "${DBUS_SESSION_BUS_ADDRESS}""#
         );
-        // No timeout: `ssoxy run` and `ssoxy mcp` answer at once; `ssoxy web mcp` is not printed here.
+        // No timeout: `ssoxy run` and `ssoxy mcp` answer at once; `ssoxy mcp` with no site is not printed here.
         assert!(!r.text.contains("timeout") && r.config.to_string().find("timeout").is_none());
         assert!(
             r.note.contains("config.yaml") && r.note.contains("mcp_servers"),

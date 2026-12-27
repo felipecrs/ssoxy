@@ -2,7 +2,7 @@
 
 Run CLIs, MCP servers and scrapers with the session you're already signed in to in your browser, so they need no API token and you never copy a cookie. `ssoxy` starts your command behind a proxy on `127.0.0.1` and sends each request to the real site with your browser's session attached.
 
-`ssoxy web mcp` is an MCP server of its own: web search, pages as Markdown, and product, hotel, flight and cashback search, loaded by your own browser.
+`ssoxy mcp` is an MCP server of its own: web search, pages as Markdown, and product, hotel, flight and cashback search, loaded by your own browser.
 
 ## Install
 

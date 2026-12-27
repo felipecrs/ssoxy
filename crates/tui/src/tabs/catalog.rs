@@ -55,7 +55,7 @@ pub struct EntryRow {
     pub replaces_built_in: bool,
     pub sign_in: bool,
     pub actions: Vec<ActionRow>,
-    /// It has API tools, which `ssoxy web mcp` serves once their host is allowed (ADR 0076).
+    /// It has API tools, which `ssoxy mcp` serves once their host is allowed (ADR 0076).
     pub tools: bool,
 }
 

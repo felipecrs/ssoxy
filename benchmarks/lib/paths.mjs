@@ -70,10 +70,10 @@ export function assertNoRealCookies(dir) {
 const mise = (tool, bin, args) => ['x', tool, '--', bin, ...args];
 const start = (cmd, args, opts) => McpClient.start(cmd, args, { cwd: BENCH_DIR, ...opts });
 
-/** `ssoxy web mcp`: web tools that load pages in ssoxy's own headless browser. */
+/** `ssoxy mcp`: web tools that load pages in ssoxy's own headless browser. */
 export function startSsoxyWeb(dir) {
   assertNoRealCookies(dir);
-  return start('ssoxy', ['web', 'mcp'], { env: ssoxyEnv(dir, { sandbox: true }) });
+  return start('ssoxy', ['mcp'], { env: ssoxyEnv(dir, { sandbox: true }) });
 }
 
 export const startPlaywright = (dir) =>

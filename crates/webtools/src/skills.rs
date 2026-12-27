@@ -1,4 +1,4 @@
-//! The skill `ssoxy web mcp` serves (SEP-2640, `io.modelcontextprotocol/skills`): `ssoxy-connect`,
+//! The skill `ssoxy mcp` serves (SEP-2640, `io.modelcontextprotocol/skills`): `ssoxy-connect`,
 //! which walks an agent through putting ssoxy in front of an MCP server or a CLI.
 //! docs/adr/0045-skills-over-mcp.md says why one skill, and why the manifests are built here.
 //!

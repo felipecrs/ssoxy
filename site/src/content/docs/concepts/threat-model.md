@@ -15,17 +15,18 @@ It depends on what else the agent has.
 
 | The agent has | It can, as you | It can't |
 |---|---|---|
-| Only the [`ssoxy web mcp`](/web/) tools | Read any page of a site you allowed, at any address on it that [`limits`](/reference/configuration/#limits) doesn't rule out. A page that changes something when opened, such as a one-click link, changes it. Call the [API tools](/web/api-tools/) you turned on with no question from ssoxy; for a file you added, "read only" is its author's word. Start an [action](/web/actions/), which needs your yes each run, on a host `limits` doesn't narrow. | Add a site to your allow list or the extension. Confirm an action itself. Get your cookie values from ssoxy. |
-| A tool started by [`ssoxy run` or `ssoxy mcp`](/concepts/how-it-works/) | Send that one site whatever the tool lets the agent send, reads and writes, unless `limits` narrows it. ssoxy adds the CSRF token a write needs and asks nothing per request. | Use another site's session through that tool. |
+| Only the [`ssoxy mcp`](/web/) tools | Read any page of a site you allowed, at any address on it that [`limits`](/reference/configuration/#limits) doesn't rule out. A page that changes something when opened, such as a one-click link, changes it. Call the [API tools](/web/api-tools/) you turned on with no question from ssoxy; for a file you added, "read only" is its author's word. Start an [action](/web/actions/), which needs your yes each run, on a host `limits` doesn't narrow. Ask you to allow more sites, and read your allow list and [ssoxy's log](/reference/log/). | Add a site to your allow list or the extension without your yes or your click. Confirm an action itself. Get your cookie values from ssoxy. |
+| A tool started by [`ssoxy run` or `ssoxy mcp <url>`](/concepts/how-it-works/) | Send that one site whatever the tool lets the agent send, reads and writes, unless `limits` narrows it. ssoxy adds the CSRF token a write needs and asks nothing per request. | Use another site's session through that tool. |
 | A shell or file write under your account | All of the above for more sites: run `ssoxy allow add`, edit the config file, or ask the extension's host for the cookies of any site you allowed in it. | ssoxy doesn't protect you here. |
 
 ## What stops it
 
-- **The allow list.** `ssoxy run`, `mcp`, `request` and `cookies` use a site's session only when its
-  host is in [`allow`](/reference/configuration/#allowed-sites). So does ssoxy's own browser, where
-  your **Allow once**, or your yes to an action run, also lets a session in, for that call or run.
-  Only you add to `allow`: `ssoxy allow add`, or **Always allow** when `ssoxy web` asks in your MCP
-  host. No tool argument can.
+- **The allow list.** `ssoxy run`, `mcp <url>`, `request` and `cookies` use
+  a site's session only when its host is in [`allow`](/reference/configuration/#allowed-sites). So
+  does ssoxy's own browser, where your **Allow once**, or your yes to an action run, also lets a
+  session in, for that call or run. Only you add to `allow`: `ssoxy allow add`, **Always allow** when
+  a web tool asks in your MCP host, or your yes when an agent calls `request_access`, whose question
+  names every host. No tool argument can.
 - **Limits.** [`limits`](/reference/configuration/#limits) narrows an allowed host to `GET` and
   `HEAD`, to paths you name, or both, and `ssoxy web` runs no action on a narrowed host. The
   ssoxy program enforces it, and only you write it.
@@ -63,10 +64,13 @@ No dialog asks before each use of a site you already allowed.
   address of your machine or network still gets through.
 - **Broad entries.** `*.example.com` covers every host under it, and `*` in `allow` covers every site.
 - **A host that answers for you.** The form for an action run comes with every item ticked, so an
-  MCP host that accepts forms on its own, with their defaults, confirms the run. **Allow once** and
-  **Always allow** have no default: the host would have to choose one.
-- **Commands already running.** `ssoxy run` and `ssoxy mcp` keep their session after
-  `ssoxy allow remove`, until you restart them.
+  MCP host that accepts forms on its own, with their defaults, confirms the run. **Allow once**,
+  **Always allow** and the choice `request_access` asks for have no default: the host would have to
+  choose one.
+- **Commands already running.** `ssoxy run` and `ssoxy mcp --port` keep their session after
+  `ssoxy allow remove`, until you restart them. A stdio `ssoxy mcp`
+  [reloads](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) within
+  seconds.
 
 ## To narrow it
 

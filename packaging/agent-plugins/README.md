@@ -2,7 +2,7 @@
 
 Plugins for coding agents, installed straight from Git. Today there is one:
 
-- [**ssoxy**](plugins/ssoxy): web search and pages as Markdown loaded by your own browser, with your signed-in session, for Claude Code, GitHub Copilot (CLI and VS Code), opencode and Hermes Agent. It adds the `ssoxy web mcp` server and its skills, and a hook that sends the host's own page fetch to ssoxy for the sites you allowed (for Hermes the hook goes in its `config.yaml`, not in the plugin).
+- [**ssoxy**](plugins/ssoxy): web search and pages as Markdown loaded by your own browser, with your signed-in session, for Claude Code, GitHub Copilot (CLI and VS Code), opencode and Hermes Agent. It adds the `ssoxy mcp` server and its skills, and a hook that sends the host's own page fetch to ssoxy for the sites you allowed (for Hermes the hook goes in its `config.yaml`, not in the plugin).
 
 It needs [ssoxy](https://ssoxy.felipecrs.com/getting-started/install/) on your `PATH`. The plugin never installs it. Everything here is generated from [`packaging/agent-plugins`](https://github.com/felipecrs/ssoxy/tree/master/packaging/agent-plugins) in `felipecrs/ssoxy` on each release: send changes there, not here.
 

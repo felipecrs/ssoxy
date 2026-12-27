@@ -272,7 +272,7 @@ archive, but nothing ran them).
 
 ## MCP Registry
 
-`mcp-registry/server.json` is the entry for `ssoxy web mcp`. It lists the npm package, which the
+`mcp-registry/server.json` is the entry for `ssoxy mcp`. It lists the npm package, which the
 registry accepts once `mcpName` in the package (`io.github.felipecrs/ssoxy`) matches the entry's
 `name`. The crate's README carries the same name as visible text, which the registry's `cargo`
 type checks, so a `cargo` package entry can be added later without a change to the crate. The file

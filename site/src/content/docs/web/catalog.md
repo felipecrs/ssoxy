@@ -86,7 +86,7 @@ Sites with [actions](/web/actions/) and nothing to search, so `ssoxy web catalog
 
 ## API tools
 
-Services with no MCP server an agent can use, whose web app has an API of its own. Each is [unofficial](/web/api-tools/): it can stop working whenever the service changes, and `ssoxy web catalog check` does not run it. `ssoxy web mcp` serves the tools of a service once you have allowed its hosts.
+Services with no MCP server an agent can use, whose web app has an API of its own. Each is [unofficial](/web/api-tools/): it can stop working whenever the service changes, and `ssoxy web catalog check` does not run it. `ssoxy mcp` serves the tools of a service once you have allowed its hosts.
 
 | Service | Tools | You set | Official route |
 |---------|-------|---------|----------------|

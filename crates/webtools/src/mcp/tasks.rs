@@ -246,6 +246,47 @@ mod tests {
         }
     }
 
+    /// A question left open or closed is no "no"; a "no" is one, and isn't asked about again.
+    #[tokio::test(start_paused = true)]
+    async fn request_access_in_a_task_takes_only_an_answer_as_one() {
+        let server = Server::new(
+            crate::tools::tests::web(Vec::new()),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        )
+        .with_control(crate::mcp::control::tests::unused());
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+        let urls = json!({ "urls": ["https://new.test/"] });
+        let call = json!({ "name": "request_access", "arguments": urls });
+        for (answer, code) in [
+            (None, "site_not_allowed"),
+            (Some(json!({ "action": "cancel" })), "site_not_allowed"),
+            (Some(json!({ "action": "decline" })), "declined"),
+        ] {
+            let task = host.ask("tools/call", call.clone()).await;
+            let id = task["taskId"].as_str().unwrap().to_owned();
+            let asking = until(&mut host, &id, &["input_required"]).await;
+            match answer {
+                Some(answer) => {
+                    let requests = asking["inputRequests"].as_object().unwrap();
+                    let key = requests.keys().next().unwrap();
+                    let update = json!({ "taskId": id, "inputResponses": { key: answer } });
+                    host.ask("tasks/update", update).await;
+                }
+                // Past the five minutes the question stays open.
+                None => tokio::time::sleep(Duration::from_secs(301)).await,
+            }
+            let done = until(&mut host, &id, &["completed", "failed"]).await;
+            let error = &done["result"]["structuredContent"]["error"];
+            assert_eq!(error["code"], code, "{done}");
+        }
+        let again = host.ask("tools/call", call).await;
+        assert_ne!(again["resultType"], "task", "{again}");
+        let error = &again["structuredContent"]["error"];
+        assert_eq!(error["code"], "declined", "{again}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_call_answers_as_before_when_it_doesnt_wait_or_the_host_takes_no_tasks() {
         // A call that doesn't wait, for a host with tasks.

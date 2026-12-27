@@ -48,7 +48,7 @@ Add the server to your MCP host once:
   "mcpServers": {
     "web": {
       "command": "ssoxy",
-      "args": ["web", "mcp"]
+      "args": ["mcp"]
     }
   }
 }

@@ -84,9 +84,9 @@ impl Host {
         }
     }
 
-    /// `ssoxy web mcp`, which starts no browser until a page is asked for.
+    /// `ssoxy mcp`, which starts no browser until a page is asked for.
     fn web_mcp(exe: &Path, dir: &Path) -> Host {
-        let args = ["web", "mcp", "--browser", "chrome"];
+        let args = ["mcp", "--browser", "chrome"];
         Host::start(exe, &args, dir, r#"{ "method": "cookies" }"#)
     }
 
@@ -268,7 +268,7 @@ fn children(pid: u32) -> usize {
 /// changes nothing in the running server.
 #[test]
 fn reload_can_be_turned_off() {
-    let args = ["web", "mcp", "--browser", "chrome"];
+    let args = ["mcp", "--browser", "chrome"];
     let on = r#"{ "method": "cookies" }"#;
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::start(Path::new(BIN), &args, dir.path(), on);
@@ -303,7 +303,7 @@ fn running_lines(log: &Path) -> Vec<(u64, String)> {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok());
     lines
-        .filter(|v| v["outcome"] == "running" && v["command"] == "web mcp")
+        .filter(|v| v["outcome"] == "running" && v["command"] == "mcp")
         .map(|v| {
             (
                 v["pid"].as_u64().unwrap(),
@@ -343,7 +343,7 @@ fn a_server_that_swapped_is_one_process_in_the_log() {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok());
     let ends: Vec<_> = ends
-        .filter(|v| v["command"] == "web mcp" && v["outcome"] == "done")
+        .filter(|v| v["command"] == "mcp" && v["outcome"] == "done")
         .map(|v| v["at"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(ends, [lines[0].1.clone()], "{text}");
@@ -354,7 +354,7 @@ fn a_server_that_swapped_is_one_process_in_the_log() {
 #[test]
 fn a_worker_writes_no_running_or_end_line() {
     let dir = tempfile::tempdir().unwrap();
-    let args = ["web", "mcp", "--browser", "chrome"];
+    let args = ["mcp", "--browser", "chrome"];
     let config = r#"{ "method": "cookies" }"#;
     let env = [
         ("SSOXY_WORKER", "1"),
@@ -367,7 +367,7 @@ fn a_worker_writes_no_running_or_end_line() {
     assert!(host.close().success());
     let log = dir.path().join("home").join("log.jsonl");
     let text = std::fs::read_to_string(&log).unwrap_or_default();
-    assert!(!text.contains(r#""web mcp""#), "{text}");
+    assert!(!text.contains(r#""mcp""#), "{text}");
 }
 
 /// The bridge too: the same session goes on with a new bridge, which starts a new session with the
@@ -437,7 +437,7 @@ fn handover(host: &mut Host, id: u64) -> Value {
 #[test]
 fn a_web_worker_says_whether_it_can_be_replaced() {
     let dir = tempfile::tempdir().unwrap();
-    let args = ["web", "mcp", "--browser", "chrome"];
+    let args = ["mcp", "--browser", "chrome"];
     let config = r#"{ "method": "cookies" }"#;
     let mut host = Host::start_with(
         Path::new(BIN),

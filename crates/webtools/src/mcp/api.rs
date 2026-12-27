@@ -184,7 +184,8 @@ impl<B: Acts + 'static> Server<B> {
             };
             if let Some(blocked) = hosts.iter().find(|h| !(api.allowed)(h)) {
                 says(format!(
-                    "until you allow `{blocked}`: `ssoxy allow add {blocked}`"
+                    "until you allow `{blocked}`: `{}`",
+                    ssoxy_core::allow::add_command(blocked)
                 ));
                 continue;
             }
@@ -204,10 +205,10 @@ impl<B: Acts + 'static> Server<B> {
             if !named && !needs.iter().all(set) {
                 says(format!(
                     "until you set `web.settings.{}` ({}) or allow the host by its name \
-                     (`ssoxy allow add {}`): `allow` covers it with a wildcard only",
+                     (`{}`): `allow` covers it with a wildcard only",
                     site.id,
                     needs.join(", "),
-                    hosts.first().map_or("", String::as_str)
+                    ssoxy_core::allow::add_command(hosts.first().map_or("", String::as_str))
                 ));
                 continue;
             }
