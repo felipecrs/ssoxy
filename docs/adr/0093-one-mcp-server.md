@@ -21,7 +21,7 @@ What the protocol and the hosts offer today:
   (`can_auto_accept_elicitation`) accepts such a form by itself, with no person, when its approval
   policy is `never` and it may write the whole disk or runs in an external sandbox.
 - [Claude Code](https://code.claude.com/docs/en/mcp) shows both forms and URLs, and cuts server
-  instructions and tool descriptions at 4,096 characters.
+  instructions and tool descriptions at 4,096 characters (2,048 before 2.1.296).
   [Claude's connectors](https://claude.com/docs/connectors/building/elicitation) note that a
   non-interactive run has nobody to answer.
 - [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk/blob/main/crates/rmcp/CHANGELOG.md)
@@ -47,9 +47,13 @@ Three tools join the web and API ones. They are separate tools because their ann
 - The agent never grants. It names addresses; ssoxy asks the person: the host's form, else ssoxy's
   own dialog, else it answers `site_not_allowed` with the command to run. `--ask never` and `CI`
   turn the dialog off, as everywhere.
-- The form has one required choice, "Always allow" or "No", and only an accepted "Always allow"
-  counts. Not an approval with no fields: Codex accepts that one by itself (above), and the hosts
-  would land in `allow` with nobody asked.
+- The form has one required choice, "No" (listed first) or "Always allow", and only an accepted
+  "Always allow" counts. Not an approval with no fields: Codex accepts that one by itself (above),
+  and the hosts would land in `allow` with nobody asked.
+- Only an accept or a decline is an answer. A question closed, left unanswered or failed by the
+  host is not a "no", and the next call asks again. A "no" holds until the server restarts, for
+  `request_access` and the web tools' question alike: otherwise text a model read could keep
+  asking until one mis-click.
 - On 2026-07-28 the question goes back as `InputRequiredResult`. `requestState` is a random,
   single-use id that ssoxy maps to the hosts the question listed, so a client can't turn a yes for
   some hosts into a yes for others, or replay it.
@@ -70,7 +74,8 @@ Three tools join the web and API ones. They are separate tools because their ann
   the popup ([ADR 0061](0061-open-the-popup-for-the-allow.md)) and waits, with progress, then says what to click.
 - Every wait, for the form, the dialog or the click, ends when the call's time does
   ([ADR 0091](0091-a-call-answers-before-its-host-gives-up.md)): 45 seconds, or 5 minutes in a task.
-  No answer in that time is no "no": the answer says so, and the next call asks again.
+  No answer in that time is no "no": the answer says so, and the next call asks again. An
+  exchange with the extension, which may take a minute by itself, is given up on then too.
 
 What this trusts is the MCP host to show the question to a person. A host that fills in a required
 choice by itself grants by itself, which was already true of the web tools' question. An agent with a shell

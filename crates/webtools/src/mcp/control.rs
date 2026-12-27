@@ -345,7 +345,7 @@ impl<B: Acts + 'static> Server<B> {
                 let v = responses?.remove(ALLOW)?;
                 serde_json::from_value::<ElicitResult>(v).ok()
             })
-            .map(|r| super::allowed(&r) == crate::tools::Allow::Always);
+            .map(|r| super::allowed(&r).map(|a| a == crate::tools::Allow::Always));
         // On 2026-07-28 a server asks by answering the call. In a task, the question goes
         // through the task, as any tool's does.
         let stateless = cx
@@ -353,6 +353,7 @@ impl<B: Acts + 'static> Server<B> {
             .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
         if answered.is_none()
             && !missing.is_empty()
+            && !missing.iter().any(|host| self.web.declined(host))
             && stateless
             && super::actions::can_ask(cx.client_capabilities().as_ref())
             && tasks::TASK.try_with(|_| ()).is_err()
@@ -498,32 +499,34 @@ impl<B: Acts + 'static> Server<B> {
             (self.web.sites().owner(url)).is_some_and(|s| s.browser == Backend::User)
         });
         let log = self.acting.log.path().to_owned();
-        tokio::task::spawn_blocking(move || report(&control, &log, url, user_only))
-            .await
-            .context("reading ssoxy's status")?
+        in_time(move || report(&control, &log, url, user_only)).await
     }
 
-    async fn access(&self, urls: &[String], answered: Option<bool>) -> Result<Access> {
+    /// `answered` is what came back for a question asked before this call: `None` when there was
+    /// none, and `Some(None)` when it was closed with no answer.
+    async fn access(&self, urls: &[String], answered: Option<Option<bool>>) -> Result<Access> {
         let control = self.control()?.clone();
         let sites = addresses(urls)?;
         let added = not_allowed(&control.allow()?, &sites);
         if !added.is_empty() {
+            // A no holds for this run: asking until one mis-click would undo it.
+            let refused: Vec<String> = (added.iter())
+                .filter(|host| self.web.declined(host))
+                .cloned()
+                .collect();
+            if !refused.is_empty() {
+                return Err(said_no(&refused));
+            }
             let said = match answered {
-                Some(yes) => Some(yes),
+                Some(said) => said,
                 None => self.ask_access(&control, &added).await?,
             };
             let Some(yes) = said else {
                 return Err(unanswered(&added));
             };
             if !yes {
-                let message = format!(
-                    "the user didn't say yes to {}, so nothing changed",
-                    added.join(", ")
-                );
-                return Err(Failure::new(Code::Declined, message)
-                    .host(&added[0])
-                    .agent("Don't ask for these again: use other sources, or go on without them.")
-                    .into());
+                self.web.decline(&added);
+                return Err(said_no(&added));
             }
             for host in &added {
                 self.web.allow_for_good(host).await?;
@@ -545,11 +548,12 @@ impl<B: Acts + 'static> Server<B> {
         let _pending = Pending::new(Code::SiteNotAllowed);
         if let Ok(ask) = ASK.try_with(Arc::clone) {
             let question = format!("{heading} {text}");
-            let said = ask.allow_always(&question);
-            return Ok(match answer_by() {
-                Some(at) => tokio::time::timeout_at(at, said).await.ok(),
-                None => Some(said.await),
-            });
+            let said = ask.allow(&question, false);
+            let said = match answer_by() {
+                Some(at) => tokio::time::timeout_at(at, said).await.ok().flatten(),
+                None => said.await,
+            };
+            return Ok(said.map(|a| a == crate::tools::Allow::Always));
         }
         let machine = control.machine.clone();
         let wait = answer_by().map_or(ANSWER_WITHIN, |at| {
@@ -649,6 +653,16 @@ impl<B: Acts + 'static> Server<B> {
     }
 }
 
+/// The user said no to `hosts`, now or earlier in this run.
+fn said_no(hosts: &[String]) -> anyhow::Error {
+    let list = hosts.join(", ");
+    let message = format!("the user didn't say yes to {list}, so nothing changed");
+    Failure::new(Code::Declined, message)
+        .host(&hosts[0])
+        .agent("Don't ask for these again: use other sources, or go on without them.")
+        .into()
+}
+
 /// Nobody answered in the call's time. The question is gone, and the next call asks again.
 fn unanswered(hosts: &[String]) -> anyhow::Error {
     let list = hosts.join(", ");
@@ -667,9 +681,33 @@ fn unanswered(hosts: &[String]) -> anyhow::Error {
 /// [`Machine::may_read`] off the async runtime.
 async fn may_read(control: &Arc<Control>, url: &Url, prompt: bool) -> Result<Option<usize>> {
     let (machine, url) = (control.machine.clone(), url.clone());
-    tokio::task::spawn_blocking(move || machine.may_read(&url, prompt))
-        .await
-        .context("asking the extension")?
+    in_time(move || machine.may_read(&url, prompt)).await
+}
+
+/// How long an exchange with the extension that starts as the call's time ends may still take.
+const LAST_LOOK: Duration = Duration::from_secs(5);
+
+/// `work` with the extension, off the async runtime. An exchange waits up to a minute by itself,
+/// so it is given up on when the call's time ends (ADR 0091).
+async fn in_time<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let work = tokio::task::spawn_blocking(work);
+    let done = match answer_by() {
+        Some(at) => {
+            let left = at.saturating_duration_since(tokio::time::Instant::now());
+            tokio::time::timeout(left.max(LAST_LOOK), work)
+                .await
+                .map_err(|_| {
+                    let message = "the ssoxy extension didn't answer in time";
+                    Failure::new(Code::ExtensionNotConnected, message).user(
+                        "click the ssoxy extension's icon in your browser, which reconnects it",
+                    )
+                })?
+        }
+        None => work.await,
+    };
+    done.context("asking the extension")?
 }
 
 /// The refusals in the log at `path` since `REFUSED_SINCE`: the latest of each call, host and
@@ -943,6 +981,12 @@ pub(super) mod tests {
             got["structuredContent"]["error"]["code"], "declined",
             "{got}"
         );
+        // The no holds: the next call asks nobody.
+        let again = s.host.ask("tools/call", access(&urls)).await;
+        assert_eq!(
+            again["structuredContent"]["error"]["code"], "declined",
+            "{again}"
+        );
         assert!(s.saved.lock().unwrap().is_empty());
     }
 
@@ -1031,6 +1075,19 @@ pub(super) mod tests {
         assert!(waited < Duration::from_secs(60), "{waited:?}");
         let e = format!("{:#}", got.expect_err("refused"));
         assert!(e.contains("isn't allowed there yet"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn an_extension_that_doesnt_answer_is_not_waited_past_the_call() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let call = Call::answering_within(Some(Duration::ZERO));
+        let started = std::time::Instant::now();
+        let work = move || held.recv().context("held");
+        let got = CALL.scope(call, in_time(work)).await;
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let e = format!("{:#}", got.expect_err("given up on"));
+        assert!(e.contains("didn't answer in time"), "{e}");
+        drop(release);
     }
 
     #[tokio::test]

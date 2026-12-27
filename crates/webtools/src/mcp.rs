@@ -375,25 +375,12 @@ impl Ask for Host {
         })
     }
 
-    fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
-        Box::pin(async move {
-            let Some(form) = allow_form(true) else {
-                return Allow::No;
-            };
-            (self.elicit(text, form).await).map_or(Allow::No, |r| allowed(&r))
-        })
-    }
-
-    fn allow_always<'a>(
+    fn allow<'a>(
         &'a self,
         text: &'a str,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        Box::pin(async move {
-            let Some(form) = allow_form(false) else {
-                return false;
-            };
-            matches!(self.elicit(text, form).await, Some(r) if allowed(&r) == Allow::Always)
-        })
+        once: bool,
+    ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
+        Box::pin(async move { allowed(&self.elicit(text, allow_form(once)?).await?) })
     }
 }
 
@@ -401,9 +388,10 @@ impl Ask for Host {
 /// a form with nothing to fill in (Codex does, ADR 0093) allows nothing. `once` offers "Allow
 /// once".
 fn allow_form(once: bool) -> Option<ElicitationSchema> {
-    let mut choices = vec![("always", "Always allow"), ("no", "No")];
+    // "No" first: a host or a person that takes the first choice allows nothing.
+    let mut choices = vec![("no", "No"), ("always", "Always allow")];
     if once {
-        choices.insert(0, ("once", "Allow once"));
+        choices.insert(1, ("once", "Allow once"));
     }
     let (values, titles): (Vec<String>, Vec<String>) = (choices.into_iter())
         .map(|(value, title)| (value.to_owned(), title.to_owned()))
@@ -417,12 +405,19 @@ fn allow_form(once: bool) -> Option<ElicitationSchema> {
         .ok()
 }
 
-/// What the user chose in [`allow_form`]. Anything but an accepted "once" or "always" is a no.
-fn allowed(r: &ElicitResult) -> Allow {
-    match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
-        Some("once") if r.action == ElicitationAction::Accept => Allow::Once,
-        Some("always") if r.action == ElicitationAction::Accept => Allow::Always,
-        _ => Allow::No,
+/// What the user chose in [`allow_form`]. An accept or a decline is an answer, and anything but
+/// an accepted "once" or "always" is a no; `None` for a question closed with neither.
+fn allowed(r: &ElicitResult) -> Option<Allow> {
+    match r.action {
+        ElicitationAction::Accept => Some(
+            match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
+                Some("once") => Allow::Once,
+                Some("always") => Allow::Always,
+                _ => Allow::No,
+            },
+        ),
+        ElicitationAction::Decline => Some(Allow::No),
+        _ => None,
     }
 }
 

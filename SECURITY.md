@@ -753,7 +753,8 @@ What stops an agent from widening it, and what doesn't:
   one `request_access` asks there or, when the host can't ask, in ssoxy's own dialog
   ([ADR 0093](docs/adr/0093-one-mcp-server.md)). `request_access` takes exact hosts only, up to 20,
   and its question names each one. Its answer is a required choice, so an MCP host that accepts
-  by itself a form with nothing to fill in grants nothing.
+  by itself a form with nothing to fill in grants nothing. A "no" holds until the server
+  restarts, so the agent can't keep asking.
 - No wildcard covers public suffixes (`*.com.br`, `*.github.io`, `*.kawasaki.jp`): `allow` refuses it
   and says the site's own domain to write (it can't see a suffix an explicit rule names under a
   domain, such as `s3.amazonaws.com`), and the extension never asks the browser for one and ignores

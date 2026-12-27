@@ -167,7 +167,7 @@ On Windows, with Hermes 1.0.3 and no model:
 | What | Result |
 |---|---|
 | `hermes plugins install` of the plugin, `validate`, `enable` | The server and `ssoxy:ssoxy-connect` load, and the tools register |
-| The tools Hermes registers for `ssoxy mcp` | `mcp__ssoxy__fetch`, `search`, `probe`, `list_actions`, `run_action`, `search_*`, plus Hermes' own `list_resources` and three more |
+| The tools Hermes registers for `ssoxy web mcp`, now `ssoxy mcp` | `mcp__ssoxy__fetch`, `search`, `probe`, `list_actions`, `run_action`, `search_*`, plus Hermes' own `list_resources` and three more |
 | The YAML of `ssoxy mcp config --host hermes` | Hermes reads it; `SSOXY_HOME` and the other set variables reach the server, an unset one is left out |
 | A `config.yaml` server of the same name as the plugin's | Hermes keeps the config entry as written: nothing of the plugin's is merged into it (read in the source and run with the plugin enabled) |
 | `hermes mcp list` with the plugin enabled | Lists only the servers of `config.yaml`; the plugin's `ssoxy` is not there |

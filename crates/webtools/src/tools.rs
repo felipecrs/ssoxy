@@ -417,20 +417,17 @@ pub trait Ask: Send + Sync {
     /// Shows the user `text` about a page that needs them, in a tab ssoxy brought to the front;
     /// whether they agreed to answer it.
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
-    /// Asks the user whether `host`'s pages may load with their session (`allow`), as
-    /// `text` explains. Only the user answers this: never an argument the agent passed.
-    fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
-        let _ = text;
-        Box::pin(async { Allow::No })
-    }
-    /// Asks the user whether to let something in for good, as `text` explains: `true` only when
-    /// they chose "Always allow". For `request_access` (ADR 0093).
-    fn allow_always<'a>(
+    /// Asks the user whether `host`'s pages may load with their session (`allow`), as `text`
+    /// explains; `once` offers "Allow once". Only the user answers this: never an argument the
+    /// agent passed. `None` when no answer came (the question was closed or ran out of time, or
+    /// the MCP host failed), which is no "no".
+    fn allow<'a>(
         &'a self,
         text: &'a str,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        let _ = text;
-        Box::pin(async { false })
+        once: bool,
+    ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
+        let _ = (text, once);
+        Box::pin(async { Some(Allow::No) })
     }
 }
 
@@ -1248,6 +1245,16 @@ impl<B: Browse> Web<B> {
         tokio::task::spawn_blocking(move || save(&owned)).await??;
         self.grant(host);
         Ok(())
+    }
+
+    /// Whether the user said no to `host` in this run: nothing asks them about it again.
+    pub(crate) fn declined(&self, host: &str) -> bool {
+        lock(&self.not_allowed).contains(host)
+    }
+
+    /// The user said no to `hosts`, for the rest of this run.
+    pub(crate) fn decline(&self, hosts: &[String]) {
+        lock(&self.not_allowed).extend(hosts.iter().cloned());
     }
 
     /// Adds `host` to the hosts that load with the user's session, for the rest of this run.
@@ -2076,8 +2083,10 @@ impl<B: Browse> Web<B> {
         let _pending = Pending::new(Code::SiteNotAllowed);
         let said = match answer_by() {
             // No answer in the call's time is no "no": the next call asks again.
-            Some(at) => tokio::time::timeout_at(at, ask.allow(&text)).await.ok()?,
-            None => ask.allow(&text).await,
+            Some(at) => tokio::time::timeout_at(at, ask.allow(&text, true))
+                .await
+                .ok()??,
+            None => ask.allow(&text, true).await?,
         };
         Some(match said {
             Allow::No => {
@@ -5359,7 +5368,7 @@ pub(crate) mod tests {
             }
             let w = Arc::new(w);
             let user = Arc::new(Allower {
-                answer,
+                answer: Some(answer),
                 asked: Mutex::default(),
             }) as Arc<dyn Ask>;
             let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
@@ -5426,7 +5435,7 @@ pub(crate) mod tests {
         };
         let w = Arc::new(web_with(Via::Own, fake).with_cookies(Arc::new(Session)));
         let once = Arc::new(Allower {
-            answer: Allow::Once,
+            answer: Some(Allow::Once),
             asked: Mutex::default(),
         }) as Arc<dyn Ask>;
         let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
@@ -5449,7 +5458,7 @@ pub(crate) mod tests {
         };
         let w = web_with(Via::Own, fake);
         let user = Arc::new(Allower {
-            answer: Allow::Always,
+            answer: Some(Allow::Always),
             asked: Mutex::default(),
         });
         let url = Url::parse("https://intranet.example/").unwrap();
@@ -5993,7 +6002,7 @@ pub(crate) mod tests {
 
     /// An MCP host's user who answers whether a host may load with their session.
     struct Allower {
-        answer: Allow,
+        answer: Option<Allow>,
         asked: Mutex<Vec<String>>,
     }
 
@@ -6001,7 +6010,11 @@ pub(crate) mod tests {
         fn ask<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
             Box::pin(async { false })
         }
-        fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+        fn allow<'a>(
+            &'a self,
+            text: &'a str,
+            _: bool,
+        ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
             lock(&self.asked).push(text.to_owned());
             Box::pin(async move { self.answer })
         }
@@ -6053,7 +6066,7 @@ pub(crate) mod tests {
         };
         // Once: this call loads with the session; the next asks again.
         let w = web(&save);
-        let once = user(Allow::Once);
+        let once = user(Some(Allow::Once));
         assert!(
             fetch(&w, &once)
                 .await
@@ -6082,13 +6095,13 @@ pub(crate) mod tests {
         fetch(&w, &once).await.unwrap();
         assert_eq!(lock(&once.asked).len(), 2);
         // Always: written into the config, and no question again in this run.
-        let always = user(Allow::Always);
+        let always = user(Some(Allow::Always));
         let w = web(&save);
         fetch(&w, &always).await.unwrap();
         assert_eq!(*lock(&saved), ["intranet.example"]);
         assert!(w.session.lock().unwrap().allows("intranet.example"));
         // No: the hint says so, nothing is saved, and the user isn't asked again.
-        let no = user(Allow::No);
+        let no = user(Some(Allow::No));
         let w = web(&save);
         let e = format!("{:#}", fetch(&w, &no).await.err().unwrap());
         assert!(
@@ -6103,6 +6116,12 @@ pub(crate) mod tests {
         // They were asked, and said so: no notification that a sign-in needs them, before their
         // yes loads the page again or after their no.
         assert!(TOLD.with(|t| t.borrow().is_empty()));
+        // A question closed with no answer is no "no": the next load asks again.
+        let closed = user(None);
+        let w = web(&save);
+        fetch(&w, &closed).await.err().unwrap();
+        fetch(&w, &closed).await.err().unwrap();
+        assert_eq!(lock(&closed.asked).len(), 2);
     }
 
     #[tokio::test]
@@ -7378,7 +7397,11 @@ pub(crate) mod tests {
         fn ask<'a>(&'a self, _text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
             Box::pin(std::future::pending())
         }
-        fn allow<'a>(&'a self, _text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
+        fn allow<'a>(
+            &'a self,
+            _text: &'a str,
+            _: bool,
+        ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
             Box::pin(std::future::pending())
         }
     }
