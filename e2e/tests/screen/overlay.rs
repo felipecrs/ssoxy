@@ -589,8 +589,16 @@ mod platform {
     }
 
     pub fn click(at: (i32, i32)) -> Result<(), String> {
-        let (c, n) = x11rb::connect(None).map_err(|e| e.to_string())?;
-        let root = c.setup().roots[n].root;
+        // One connection for every click. An XWayland that hands XTEST to the compositor (KDE's)
+        // stops emulating when the client disconnects, and a release sent just before that arrived
+        // a second late, which is no click.
+        static X: std::sync::OnceLock<Option<(x11rb::rust_connection::RustConnection, usize)>> =
+            std::sync::OnceLock::new();
+        let (c, n) = X
+            .get_or_init(|| x11rb::connect(None).ok())
+            .as_ref()
+            .ok_or("could not connect to the X server")?;
+        let root = c.setup().roots[*n].root;
         let fake = |kind: u8, detail: u8| {
             c.xtest_fake_input(kind, detail, 0, root, at.0 as i16, at.1 as i16, 0)
                 .map_err(|e| e.to_string())
