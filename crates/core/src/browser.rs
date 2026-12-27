@@ -385,7 +385,10 @@ pub fn process_started(pid: u32) -> Option<jiff::Timestamp> {
     }
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("ps")
+        // Not from the current directory, as a relative `PATH` entry would have it. No fixed
+        // path: NixOS has no /bin/ps.
+        let ps = crate::shim::find_program("ps", &std::env::var_os("PATH")?)?;
+        let out = std::process::Command::new(ps)
             .args(["-o", "etime=", "-p", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

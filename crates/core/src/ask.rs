@@ -381,7 +381,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
          after (item 6 of argv as integer)\nend run"
     );
     let secs = q.wait.as_secs().max(1).to_string();
-    let mut child = Command::new("osascript")
+    let mut child = Command::new("/usr/bin/osascript")
         .args([
             "-e", &script, q.heading, q.text, q.yes, q.no, default, &secs,
         ])
