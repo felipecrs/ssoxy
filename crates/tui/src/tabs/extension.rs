@@ -6,7 +6,7 @@
 //! What the extension itself has been allowed per site lives in the extension; nothing hands it to
 //! the binary, so this tab shows ssoxy's own `allow` list and the hosts it turned away.
 use crate::data::Env;
-use crate::fmt::{clean, clip};
+use crate::fmt::clean;
 use crate::state::{App, Confirm, Msg, Nav};
 use crate::tabs::services::Ext;
 use crate::theme::Theme;
@@ -210,7 +210,7 @@ pub fn parse(stdout: &str) -> Result<String, String> {
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        return Ok(messages.join(" "));
+        return Ok(messages.join("\n"));
     }
     Err(v["error"]["message"]
         .as_str()
@@ -229,18 +229,17 @@ pub fn stop(app: &mut App) {
 pub fn done(app: &mut App, what: &str, result: Result<String, String>) {
     app.ext.running = None;
     app.ext.job = None;
-    match result {
-        Ok(messages) => {
-            let text = match messages.is_empty() {
-                true => format!("ssoxy {what}: done"),
-                false => format!("ssoxy {what}: done. {}", clip(&clean(&messages), 300)),
-            };
-            app.say(text, false);
-        }
-        Err(e) => app.say(
-            format!("ssoxy {what} failed: {}", clip(&clean(&e), 300)),
-            true,
-        ),
+    let (outcome, error, answer) = match result {
+        Ok(messages) => ("done", false, messages),
+        Err(e) => ("failed", true, e),
+    };
+    let said = format!("ssoxy {what}: {outcome}");
+    app.say(said.clone(), error);
+    // The next steps and the warnings are long and come last: they stay until a key closes them.
+    if !answer.is_empty() {
+        app.notice = Some((said, answer));
+        app.help = true;
+        app.help_scroll = 0;
     }
     app.reload();
     // `setup` looks at the files this changed.
@@ -510,7 +509,7 @@ mod tests {
     #[test]
     fn the_answer_of_setup_is_read_from_its_envelope() {
         let ok = r#"{"ok":true,"data":{"browser":"brave","messages":["Reload the extension.","Done."]},"warnings":[]}"#;
-        assert_eq!(parse(ok).unwrap(), "Reload the extension. Done.");
+        assert_eq!(parse(ok).unwrap(), "Reload the extension.\nDone.");
         let bad =
             r#"{"ok":false,"error":{"code":"usage","message":"no such browser"},"warnings":[]}"#;
         assert_eq!(parse(bad).unwrap_err(), "no such browser");
@@ -525,12 +524,31 @@ mod tests {
         assert!(a.ext.running.is_none());
         let t = a.toast().unwrap();
         assert!(
-            !t.error && t.text.contains("setup chrome: done. Reload it."),
+            !t.error && t.text == "ssoxy setup chrome: done",
             "{}",
             t.text
         );
+        assert_eq!(a.notice.as_ref().unwrap().1, "Reload it.");
         done(&mut a, "setup chrome", Err("no".into()));
         assert!(a.toast().unwrap().error);
+    }
+
+    /// `setup` says what is left to do at the end of a long answer, which the footer cut and then
+    /// dropped after a few seconds.
+    #[test]
+    fn what_setup_says_stays_on_screen_whole_until_a_key_closes_it() {
+        let (_d, mut a) = open();
+        let first = "Registered the ssoxy native messaging host. ".repeat(10);
+        let answer =
+            format!(r#"{{"ok":true,"data":{{"messages":["{first}","\nThen allow the site."]}}}}"#);
+        done(&mut a, "setup chrome", parse(&answer));
+        a.toast = None; // what its few seconds do
+        let theme = crate::theme::Theme::new(true, false);
+        let screen = crate::view::screen(&a, 80, 30, &theme);
+        assert!(screen.contains("Then allow the site."), "{screen}");
+        a.key(press(KeyCode::Esc));
+        let screen = crate::view::screen(&a, 80, 30, &theme);
+        assert!(!screen.contains("Then allow the site."), "{screen}");
     }
 
     /// `setup` is what the Health tab's report is about: after a registration it runs again, if it

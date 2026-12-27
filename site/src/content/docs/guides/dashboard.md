@@ -331,6 +331,8 @@ and the tab says so.
 manifest outside ssoxy's folders, and a registry key on Windows) and which other browsers read the
 same file, then the Health report runs again. They run `ssoxy setup --browser` and
 `ssoxy uninstall --browser` in a hidden child: the same code as the commands, with a 30 second limit.
+What the command answers, such as the next steps and what an organization policy blocks, opens in a
+box that stays until a key closes it (`↑` `↓` scroll it).
 Which sites the extension itself allows is kept inside the extension and nothing hands it to ssoxy,
 so the tab shows what ssoxy can see: the `allow` list and the hosts turned away lately.
 
