@@ -139,14 +139,22 @@ fn answer(mut conn: TcpStream) {
              .observe(end)</script>"
             .to_owned(),
         // A document with a box of a window's height, a box that a script paints red once it is
-        // seen, and a lazy image far below both.
-        "/lazy" => "<title>lazy</title><style>body{margin:0;height:5500px}\
+        // seen, and a lazy image far below both. At `/locked` it can't be scrolled by hand, under
+        // a dialog that scrolls.
+        "/lazy" | "/locked" => "<title>lazy</title><style>body{margin:0;height:5500px}\
              div,img{position:absolute;left:0;width:100px;height:100px}</style>\
              <main>Lazy.</main><div style='top:100px;height:100vh;background:#0f0'></div>\
              <div id=seen style='top:2500px'></div><img loading=lazy src=/red.svg style='top:5000px'>\
              <script>new IntersectionObserver((e) => { if (e[0].isIntersecting) \
              seen.style.background = '#f00' }).observe(seen)</script>"
-            .to_owned(),
+            .to_owned()
+            + if path == "/locked" {
+                "<style>body{overflow:hidden}</style>\
+                 <section style='position:fixed;top:0;left:0;right:0;height:600px;overflow:auto'>\
+                 <p style='height:2000px'>A dialog.</section>"
+            } else {
+                ""
+            },
         // A document that adds 1000 pixels whenever it is scrolled near its end, without end.
         "/endless" => "<title>endless</title><style>body{margin:0}div{height:1000px}</style>\
              <div>Endless.</div><script>addEventListener('scroll', () => { \
@@ -356,13 +364,18 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     assert_eq!((got.height, got.cut), (SHOT_SIDE, true));
 
     // A document that scrolls is scrolled once, so what loads when seen is there, and its window
-    // stays as asked for: the box of a window's height is still 800.
-    let page = take("/lazy", whole(None)).await;
-    let got = shot(&page);
-    assert_eq!((got.width, got.height), (1280, 5500));
-    let px = pixels(&got.data);
-    assert_eq!((at(&px, 50, 2550), at(&px, 50, 5050)), (red, red));
-    assert_eq!((at(&px, 50, 850), at(&px, 50, 950)), (green, [255; 3]));
+    // stays as asked for: the box of a window's height is still 800. The same when a dialog locks
+    // it, however much of the window the dialog's own box takes.
+    for path in ["/lazy", "/locked"] {
+        let page = take(path, whole(None)).await;
+        let got = shot(&page);
+        assert_eq!((got.width, got.height), (1280, 5500), "{path}");
+        let px = pixels(&got.data);
+        let loaded = (at(&px, 50, 2550), at(&px, 50, 5050));
+        assert_eq!(loaded, (red, red), "{path}");
+        let banner = (at(&px, 50, 850), at(&px, 50, 950));
+        assert_eq!(banner, (green, [255; 3]), "{path}");
+    }
 
     // JPEG is the other format.
     let page = take(

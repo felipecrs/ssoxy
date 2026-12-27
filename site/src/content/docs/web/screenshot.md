@@ -20,7 +20,7 @@ as an image, with the page's address, title and size in the answer's JSON.
 | Option | What it does |
 |---|---|
 | `--selector` (`selector`) | Takes the first element a CSS selector matches (a chart, a panel, a form), at its own size. ssoxy waits for it to show, as it waits for a site's results. Without it, the picture is of the page. |
-| `--full-page` (`full_page`) | The whole page from its top, up to 6,000 pixels, in place of the part a window shows. With `--selector`, the element with all it scrolls. See [Full pages](#full-pages). |
+| `--full-page` (`full_page`) | The whole page from its top, up to 6,000 pixels, in place of the part a window shows. With `--selector`, the element, in a window grown by what it hides. See [Full pages](#full-pages). |
 | `--width`, `--height` | The window the page lays out in, in pixels, 200 to 3,840: 1280×800 by default, 375 wide for a phone. |
 | `--theme` (`theme`) | `light` or `dark`: the colour scheme the page is asked for, before it loads, so the page's own `prefers-color-scheme` style, and a script that reads it, answer as for someone whose system is set that way. A page with no style for it looks as it always does: `dark` asks the page for its dark style, it doesn't darken a page that has none. Without it, the browser's own scheme, which usually follows your system's setting. |
 | `--output` | The file to save, which ends in `.png` or `.jpg`: the ending says the format. The MCP tool takes `format` (`png` or `jpeg`, about half the size) instead and saves nothing. |
@@ -35,23 +35,29 @@ says so in `warnings`. A selector that matches nothing, or only an element with 
 
 ## Full pages
 
-A page that scrolls as a whole is scrolled through once before the picture, one window at a time and
-6,000 pixels at most, so that images and sections that load only when seen are in it. A list that
-never ends stops there.
+A page that is taller than the window is scrolled through once before the picture, one window at a
+time and 6,000 pixels at most, so that images and sections that load only when seen are in it. A
+list that never ends stops there. A page whose scrolling is locked with `overflow: hidden`, as under
+a dialog, is scrolled through too.
 
-Many apps, such as dashboards and mail, don't scroll as a whole: an element inside them does. When
-one such element takes up more than half of the window, and no other takes a quarter or more, the
-window grows until the element shows everything, so the picture has the app around it and all of its
-content. Otherwise, as with a list and a reader side by side, the picture is of what the window
-shows, and `warnings` says so: name one of them with `--selector` and add `--full-page`.
+Many apps, such as dashboards and mail, are only as tall as the window, and an element inside them
+scrolls instead. When one such element takes up more than half of the window, and no other takes a
+quarter or more, the window grows by what that element hides. The picture then has the app around it
+and more of its content: all of it, when the element's height follows the window's. When there is no
+such element, as with a list and a reader side by side, the picture is of what the window shows, and
+`warnings` says so if an element takes a quarter or more. Name one with `--selector` and add
+`--full-page`:
 
 ```sh
 ssoxy web screenshot "https://mail.example/inbox" --selector "#messages" --full-page --output list.png
 ```
 
-The window grows once. An element that still scrolls after that (a list that loads more as it is
-seen, one of a fixed height, or more than 6,000 pixels) is in the picture as far as it got, and
-`warnings` says so too. Lengths a page sets from the window's height grow with it.
+The window grows once. `warnings` says when the chosen element still scrolls after that: a list that
+loads more as it is seen, a box of a fixed height (`max-height: 400px`) or of a share of the
+window's (`70vh`), or more than 6,000 pixels. Only that element is looked at again. An element that
+scrolls inside it can be cut with no warning, and so can one that takes less than a quarter of the
+window. If the element you name only wraps the one that scrolls, name the one that scrolls. Lengths a
+page sets from the window's height grow with it.
 
 ## Where the page loads
 

@@ -57,9 +57,9 @@ const SHOT_SETTLE: Duration = Duration::from_secs(12);
 /// The quality of a JPEG picture: a page's text stays readable, at about half the PNG's size.
 const JPEG_QUALITY: u32 = 80;
 /// Readies a `full_page` picture, called as `(selector, SHOT_SIDE)` (ADR 0069). Its pane is the
-/// selector's match, or else the one scroll container that holds a page whose document doesn't
-/// scroll (a dashboard, a mail app): the only one over a quarter of the window, and over half of
-/// it. With no pane, the document is scrolled through once, at most `side` far, for what loads
+/// selector's match, or else the one scroll container that holds a page whose document is no
+/// taller than the window (a dashboard, a mail app): the only one over a quarter of the window,
+/// and over half of it. With no pane, the document is scrolled through once, at most `side` far, for what loads
 /// when seen. Gives the height the pane hides, whether to wait again, and whether the page has
 /// panes of which none was picked.
 const UNROLL_JS: &str = "async (selector, side) => { \
@@ -68,13 +68,11 @@ const UNROLL_JS: &str = "async (selector, side) => { \
     const scrolls = (e) => e !== root && e.scrollHeight - e.clientHeight > 1 \
         && /auto|scroll/.test(getComputedStyle(e).overflowY) \
         && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); \
-    const locked = [document.documentElement, document.body] \
-        .some((e) => e && /hidden|clip/.test(getComputedStyle(e).overflowY)); \
     let pane, unpicked = false; \
     if (selector) { \
         const e = document.querySelector(selector); \
         if (e && scrolls(e)) pane = e; \
-    } else if (locked || root.scrollHeight - innerHeight <= 1) { \
+    } else if (root.scrollHeight - innerHeight <= 1) { \
         const share = (e) => { const r = e.getBoundingClientRect(); \
             return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) \
                 * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) \
@@ -244,7 +242,7 @@ pub struct Shoot {
     /// [`Load::ready`] does. Without one it is of the window, or of the whole page.
     pub selector: Option<String>,
     /// The whole page from its top, as far as [`SHOT_SIDE`] allows, not the window's part of it.
-    /// With a selector, its match with all it scrolls ([`UNROLL_JS`]).
+    /// With a selector, its match, in a window grown by what it hides ([`UNROLL_JS`]).
     pub full_page: bool,
     pub jpeg: bool,
     pub width: u32,
@@ -2032,8 +2030,8 @@ impl Tab {
         }
         if got[2] == true {
             return Ok(Some(
-                "part of the page scrolls on its own and the picture doesn't hold all of it: \
-                 `selector` for that element, with `full_page`, takes it whole.",
+                "part of the page scrolls on its own, so the picture may not hold all of it: name \
+                 the element that scrolls in `selector`, with `full_page`, to picture more of it.",
             ));
         }
         let more = "!!globalThis.ssoxyPane && \

@@ -242,22 +242,27 @@ need (its unset case compares what the page read with what it drew).
 For [#334](https://github.com/felipecrs/ssoxy/issues/334): `full_page` took the document's height,
 so an app that scrolls a box of its own gave the window, and what loads only when seen was missing.
 
-- **One pane holds the page** when the document doesn't scroll and exactly one visible scroll
-  container takes a quarter of the window or more, and takes over half of it. A narrow menu doesn't
+- **One pane holds the page** when the document is no taller than the window and exactly one visible
+  scroll container takes a quarter of the window or more, and takes over half of it. A narrow menu doesn't
   count; two panes side by side do, and neither is picked. A container inside another counts as the
   outer one.
-- **The window grows by what the pane hides**, and the picture is the page's, as before. An app
-  lays itself out against its window, so its boxes grow with it, what loads when seen loads, and
-  no style of the page is touched. Lengths set from the window's height (`vh`) grow too.
-- **No pane to pick** keeps the old picture and adds a warning. `selector` with `full_page`, which
-  ignored `full_page` before, takes the matched element with all it scrolls.
-- **A document that scrolls is not grown** (a `100vh` banner would fill the picture). It is scrolled
-  through once, a window at a time, at most 6,000 pixels, and back to the top. This reverses the
+- **The window grows by what the pane hides**, and the picture is the page's, as before. A box whose
+  height follows the window's grows to show all it holds, what loads when seen loads, and no style
+  of the page is touched. A box of a fixed height, or of a share of the window's (`70vh`), stays cut.
+  Lengths set from the window's height (`vh`) grow too.
+- **No pane to pick** keeps the old picture, with a warning when a container takes a quarter or more.
+  `selector` with `full_page`, which ignored `full_page` before, grows the window by what the matched
+  element hides, whatever the document's height.
+- **Without a `selector`, a document taller than the window is not grown** (a `100vh` banner would
+  fill the picture), locked with `overflow: hidden` or not. It is scrolled through once, a window at a time, at most 6,000 pixels, and back to the top. This reverses the
   alternative above: `loading=lazy` images could be asked for without scrolling (they are set to
   `eager`, so that the picture waits for them), but a box a script paints once an
   `IntersectionObserver` sees it stayed empty in the test without the scroll.
 - **Bounded.** The window grows once and the scroll stops at 6,000 pixels, so a list without end
-  stops. A pane that still scrolls afterwards is said in `warnings`.
+  stops. `warnings` says when the pane still scrolls afterwards. Only the pane is looked at again: a
+  container inside it, one under a quarter of the window, or a child of the element `selector` names
+  can be cut with no warning. Looking at every container again is more code for cases no issue has
+  shown.
 
 `crates/webtools/tests/screenshot.rs` covers each case in Chrome 159 on Windows 11: pictures with
 `full_page` of its local pages took 3.0 to 5.5 seconds, where the window's took 2.6 to 3.7. Not
