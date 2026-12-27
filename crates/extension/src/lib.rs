@@ -555,22 +555,22 @@ fn exchange(request: &serde_json::Value) -> Result<(Said, Option<HostBrowser>)> 
                 NO_ANSWER_ASK,
             )
         })?;
-    Ok((answer_of(read_answer(conn))?, browser))
+    Ok((answer_of(read_answer(conn)), browser))
 }
 
-/// What the host's reply said, or `no_answer` when none was read ([`lost`]).
-fn answer_of(read: Result<Vec<u8>>) -> Result<Said> {
-    let body = match read {
-        Ok(body) => body,
-        Err(e) => return Ok(lost(&e)),
-    };
-    let reply: serde_json::Value =
-        serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")?;
-    Ok(said(reply))
+/// What the host's reply said, or `no_answer` when none was read, or none that can be ([`lost`]).
+fn answer_of(read: Result<Vec<u8>>) -> Said {
+    let reply = read.and_then(|body| {
+        serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")
+    });
+    match reply {
+        Ok(reply) => said(reply),
+        Err(e) => lost(&e),
+    }
 }
 
 /// The answer of a request that went out and got none (a host that died, a connection that
-/// closed, no word in time): `no_answer`, as the host's own timeout is. The extension may have
+/// closed, no word in time, words that aren't an answer): `no_answer`, as the host's own timeout is. The extension may have
 /// done what was asked, so whoever asked must end it (ADR 0043).
 fn lost(e: &anyhow::Error) -> Said {
     Said::Error {
@@ -1853,11 +1853,16 @@ mod tests {
     fn an_answer_that_never_came_is_no_answer_for_whoever_asked() {
         let e = anyhow::anyhow!("the ssoxy native host closed the connection without answering");
         // The way `exchange` reads what the connection gave: nothing is `no_answer`.
-        let got = settled(answer_of(Err(e)).unwrap(), "act", None).unwrap_err();
+        let got = settled(answer_of(Err(e)), "act", None).unwrap_err();
         let failed = got.downcast_ref::<ExtensionFailed>().expect("typed");
         assert_eq!(failed.code, code::NO_ANSWER);
         assert_eq!(failed.what, "act");
         assert!(failed.message.contains("closed the connection"), "{failed}");
+        // Nor does one that can't be read say what the extension did.
+        let got = settled(answer_of(Ok(b"{".to_vec())), "act", None).unwrap_err();
+        let failed = got.downcast_ref::<ExtensionFailed>().expect("typed");
+        assert_eq!(failed.code, code::NO_ANSWER);
+        assert!(failed.message.contains("malformed"), "{failed}");
     }
 
     #[test]

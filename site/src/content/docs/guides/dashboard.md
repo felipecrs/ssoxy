@@ -207,7 +207,7 @@ moved by hand: its oldest part is left out, and the title says how much.
 | Key | What it does |
 |-----|--------------|
 | `Enter` | Show or hide the line. |
-| `e` | Only lines that ended in something that wants a look: `failed`, `needs_user`, `declined`, `exited`. |
+| `e` | Only lines that ended in something that wants a look: `failed`, `needs_user`, `unknown`, `declined`, `exited`. |
 | `t` | Only one kind of line (`run`, `mcp`, `web`, `tool`, `action`, `allow`, `tui`, …); press again for the next. |
 | `/` | Words that must all be in the line's kind, name, host, client, result or error. |
 | `f`, `Space` | Follow the newest line, or pause where the cursor is: the lines that arrive collect above it and the title counts them. Moving the cursor off the newest line pauses; going back to it, or pressing `f` again, follows. |
