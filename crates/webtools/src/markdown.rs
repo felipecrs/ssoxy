@@ -29,9 +29,11 @@ pub struct Doc {
 
 /// Elements that never carry content for a reader, dropped before anything else. Hidden ones
 /// too: a stale-session banner or a closed menu, which the reader never sees.
-const NOISE: &str = "script, style, noscript, template, svg, canvas, iframe, link, meta, img, \
-                     picture, video, audio, source, object, embed, [hidden], \
-                     [style*='display:none'], [style*='display: none']";
+const NOISE: &str = "script, style, noscript, template, canvas, iframe, link, meta, video, audio, \
+                     source, object, embed, [hidden], [style*='display:none'], \
+                     [style*='display: none']";
+/// Pictures, dropped once [`name_links`] has read what they say.
+const PICTURES: &str = "img, picture, svg";
 /// Page furniture, dropped from the whole-page fallback, with the page's own `header` and
 /// `footer`. Of a form only its controls go: some pages are one form (ASP.NET).
 const FURNITURE: &str = "nav, aside, input, select, textarea, datalist, button, dialog, \
@@ -65,6 +67,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     doc.select("[aria-hidden=true]:has(main, [role=main], h1)")
         .remove_attr("aria-hidden");
     absolutize(&doc, &base);
+    name_links(&doc);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
         .then(|| article(&doc, url))
@@ -148,6 +151,28 @@ fn absolutize(doc: &Document, base: &Url) {
             _ => a.remove_attr("href"),
         }
     }
+}
+
+/// A link that is only a picture (a product photo, an icon) is named by its `aria-label` or the
+/// picture's `alt`. One with neither says nothing to a reader, and stops being a link. Pictures go.
+fn name_links(doc: &Document) {
+    for a in doc.select("a[href]").nodes() {
+        let link = Selection::from(*a);
+        let name = std::iter::once(*a)
+            .chain(link.select("[aria-label], [alt]").nodes().iter().copied())
+            .filter_map(|n| n.attr("aria-label").or_else(|| n.attr("alt")))
+            .map(|name| crate::dom::squash(&name))
+            .find(|name| !name.is_empty());
+        link.select(PICTURES).remove();
+        if !crate::dom::words(a).is_empty() {
+            continue;
+        }
+        match name {
+            Some(name) => a.set_text(name),
+            None => a.remove_attr("href"),
+        }
+    }
+    doc.select(PICTURES).remove();
 }
 
 /// A link around blocks (a news card: kicker, headline, summary) becomes a link around its text:
@@ -445,6 +470,25 @@ mod tests {
         )
         .markdown;
         assert_eq!(md, "[B](https://blog.test/docs/b)");
+    }
+
+    #[test]
+    fn a_picture_link_is_named_by_its_alt_or_label() {
+        let md = convert(
+            "<body><p><a href='/p/1'><img alt='Red shoe' src='s.png'></a></p>\
+             <p><a href='/gh' aria-label='GitHub'><svg><title>Logo</title></svg></a></p>\
+             <p><a href='/cart'><img alt='icon'>Cart</a></p>\
+             <p><a href='/x'><img src='y.png'></a></p><img alt='Banner'></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "[Red shoe](https://blog.test/p/1)\n\n[GitHub](https://blog.test/gh)\n\n\
+             [Cart](https://blog.test/cart)"
+        );
     }
 
     #[test]
