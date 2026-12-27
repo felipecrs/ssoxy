@@ -176,8 +176,8 @@ read-only, give it certain paths only, or both.
 | Key | What it does |
 |---|---|
 | `read-only` | `true`: `GET` and `HEAD` only. |
-| `paths` | The only paths that get your session. `/api/projects` is that path alone, `/api/projects/*` also everything below it. Default: every path. |
-| `post` | Paths a `read-only` host also takes a `POST` on, written as `paths` are. |
+| `paths` | The only paths that get your session, apart from a `POST` to a `post` path. `/api/projects` is that path alone, `/api/projects/*` also everything below it. Default: every path. |
+| `post` | Paths a `read-only` host also takes a `POST` on, written as `paths` are. That `POST` gets your session even if `paths` doesn't list the path. |
 
 - A key is a host as `allow` writes it, or `*`. One entry counts for a host: its own, else the
   closest `*.domain`, else `*`. It replaces the wider one, it doesn't add to it: under a read-only
@@ -189,6 +189,9 @@ read-only, give it certain paths only, or both.
   the pages it opens, and runs no [action](/web/actions/) on a narrowed host. On a host with
   `paths` it also asks a page for nothing more: no `web probe --request`, and a search reads the
   page's HTML instead of replaying its request.
+- Loading a login page sends your session there, so ssoxy opens one by itself only where the limit
+  lets a `GET` through. Elsewhere it gives you the address to open. To have it opened, list its
+  path in `paths`. The button on ssoxy's sign-in page or card still opens it: that click is yours.
 - An MCP server takes every message as a `POST`, so `ssoxy mcp` on a read-only host needs the
   server's endpoint in `post`: `{"read-only": true, "post": ["/mcp"]}`. That lets every tool of
   the server through. Without it every call is refused. The `DELETE` that ends an MCP session is

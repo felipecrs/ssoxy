@@ -34,9 +34,9 @@ A top-level `limits` key in the config file, by host:
 }
 ```
 
-- `read-only` lets `GET` and `HEAD` through. `paths` names the only paths that get the session.
-  `post` names paths a read-only host also takes a `POST` on, because many reads are one: an MCP
-  server's [streamable HTTP endpoint](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http)
+- `read-only` lets `GET` and `HEAD` through. `paths` names the only paths that get the session,
+  apart from a `POST` to a `post` path. `post` names paths a read-only host also takes a `POST` on,
+  because many reads are one: an MCP server's [streamable HTTP endpoint](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http)
   takes every message as a `POST`, and so does
   [Grafana's data source query API](https://grafana.com/docs/grafana/latest/developer-resources/api-reference/http-api/api-legacy/data_source/#query-a-data-source).
 - One entry counts for a host: its own, else the closest `*.domain`, else `*`. It only narrows:
@@ -52,9 +52,13 @@ A top-level `limits` key in the config file, by host:
   `paths` or `post` decide.
 - A narrowed host refuses the headers that rename a method or a path (`X-HTTP-Method-Override` and
   its kin, `X-Original-URL`, `X-Rewrite-URL`), and a read-only one a `POST` that carries `_method`.
+  A multipart body that so much as spells it is refused: servers disagree on how a part is named.
 - The binary enforces it, not the extension. The proxy checks each request that carries the
   session. `ssoxy web` checks a page load as a `GET`, before it and again where the tab ended,
   and runs no action on a narrowed host, since it can't check what a click sends.
+- ssoxy opens a login page by itself, or has a site renew its session by loading it, only where the
+  limit lets a `GET` through: the browser sends the session with that load. A click on **Open** on
+  the sign-in page or card is the user's own, and opens it either way.
 - A refusal is HTTP 403 with `not_permitted` (ADR 0038), exit 1.
 
 ## Alternatives

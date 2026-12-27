@@ -27,8 +27,12 @@
           "unwrap": ["url", "q"],
           "strip_params": ["srsltid"]
         },
-        // Where the link leads, as Google shows it: "https://crates.io › crates".
-        "site": { "closest": "a[href]", "css": "cite" },
+        // Where the link leads, as Google shows it: "https://crates.io › crates". A video's has its
+        // views and age instead, so then the link's own host, which a /goto link doesn't have.
+        "site": [
+          { "closest": "a[href]", "css": "cite", "matches": "^(?:https?://|[^\\s/]+\\.[a-z]{2,}(?:[\\s/:]|$))" },
+          { "closest": "a[href]", "attr": "href", "matches": "^https?://([^/?#]+)" }
+        ],
         "snippet": { "closest": "[data-rpos], .tF2Cxc, .MjjYud", "css": "[data-sncf], .VwiC3b" }
       },
       // Its first response is a page of scripts with no results, and the quiet fetch reads no text

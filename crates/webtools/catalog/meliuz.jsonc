@@ -2,7 +2,7 @@
 {
   "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
   "entries": [
-    // An action that isn't a claim: it takes the store as a param and ends at the store.
+    // An action that takes the store as a param and ends at the store.
     {
       "id": "meliuz",
       "name": "Méliuz",

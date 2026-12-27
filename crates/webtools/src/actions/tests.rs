@@ -1220,6 +1220,23 @@ async fn a_signed_out_page_never_reports_a_coupon_done() {
     assert!(tab.clicks.is_empty());
 }
 
+/// Signed out, the coupon's card may not be on the page at all: once the wait for it runs out,
+/// the missing `signed_in` mark says to sign in, not that the coupon never showed.
+#[tokio::test(start_paused = true)]
+async fn a_signed_out_page_without_the_coupon_asks_to_sign_in() {
+    let item = ml_item("10% OFF Itens de construção · Em produtos selecionados");
+    let page = ml_page()
+        .replace("nav-header-user-myml", "nav-header-guest")
+        .replace("10% OFF Itens de construção", "12% OFF Outra coisa");
+    let mut tab = FakeTab::new(&[(ML_CUPONS, page)], |p| p.to_owned());
+    let out = run_ml(&mut tab, &item).await;
+    assert!(
+        matches!(&out, Outcome::NeedsUser { why, .. } if why.contains("sign in")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+}
+
 /// A coupon no longer on the page: nothing else is clicked in its place.
 #[tokio::test(start_paused = true)]
 async fn a_coupon_gone_from_the_page_is_not_clicked() {

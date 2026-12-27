@@ -346,10 +346,15 @@ fn without(path: &OsStr, dir: &Path) -> OsString {
     std::env::join_paths(kept).unwrap_or_else(|_| path.to_owned())
 }
 
-/// Every `program` on `path`, in order. A program given with a directory is taken as it is. Empty
-/// and relative entries are skipped, as Go's `exec.LookPath` does: they name the current directory,
-/// whatever that holds. On Windows, a name without an extension is tried with `PATHEXT`'s
-/// extensions that a process can start: `.com`, `.exe`, and `.bat` and `.cmd` through `cmd.exe`,
+/// The directories of `path` a program is looked for in. Empty and relative entries are skipped, as
+/// Go's `exec.LookPath` does: they name the current directory, whatever that holds.
+pub(crate) fn path_dirs(path: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute())
+}
+
+/// Every `program` on [`path_dirs`], in order. A program given with a directory is taken as it is.
+/// On Windows, a name without an extension is tried with `PATHEXT`'s extensions that a process can
+/// start: `.com`, `.exe`, and `.bat` and `.cmd` through `cmd.exe`,
 /// which Rust's `Command` quotes safely or refuses.
 fn programs<'a>(program: &str, path: &'a OsStr) -> Box<dyn Iterator<Item = PathBuf> + 'a> {
     let p = Path::new(program);
@@ -357,8 +362,8 @@ fn programs<'a>(program: &str, path: &'a OsStr) -> Box<dyn Iterator<Item = PathB
         return Box::new(std::iter::once(p.to_owned()));
     }
     let names = candidate_names(program);
-    let dirs = std::env::split_paths(path).filter(|dir| dir.is_absolute());
-    let found = dirs.flat_map(move |dir| names.clone().into_iter().map(move |n| dir.join(n)));
+    let found =
+        path_dirs(path).flat_map(move |dir| names.clone().into_iter().map(move |n| dir.join(n)));
     Box::new(found.filter(|c| is_program(c)))
 }
 
@@ -673,7 +678,7 @@ pub fn selected_exe(exe: &Path) -> PathBuf {
     let path = std::env::var_os("PATH");
     name.zip(path)
         .and_then(|(name, path)| {
-            let found = std::env::split_paths(&path).map(|dir| dir.join(name));
+            let found = path_dirs(&path).map(|dir| dir.join(name));
             found.into_iter().find(|file| file.is_file())
         })
         .unwrap_or_else(|| exe.to_owned())
@@ -1433,6 +1438,15 @@ mod tests {
         let path = std::env::join_paths([&bin]).unwrap();
         let found = temp_env_path(&path, || selected_exe(&gone));
         assert_eq!(found, bin.join("tool"));
+    }
+
+    #[test]
+    fn an_exe_that_is_gone_is_not_looked_up_in_a_relative_path_entry() {
+        let here = tempfile::tempdir_in(".").unwrap();
+        std::fs::write(here.path().join("tool"), "").unwrap();
+        let path = std::env::join_paths([here.path().file_name().unwrap()]).unwrap();
+        let gone = here.path().join("gone").join("tool");
+        assert_eq!(temp_env_path(&path, || selected_exe(&gone)), gone);
     }
 
     /// Runs `f` with `PATH` set to `path`, under the lock the tests that read it hold.

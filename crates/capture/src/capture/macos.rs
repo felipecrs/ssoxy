@@ -674,7 +674,7 @@ fn in_front(pid: i32) -> bool {
 /// app goes stale in a process with no run loop.
 fn front_app() -> Option<(String, i32)> {
     let run = |args: &[&str]| {
-        std::process::Command::new("lsappinfo")
+        std::process::Command::new("/usr/bin/lsappinfo")
             .args(args)
             .output()
             .ok()

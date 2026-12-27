@@ -1477,7 +1477,8 @@ async fn handle<U: Upstream>(
             })
         };
         expired.push_str(&meanwhile);
-        let msg = notice(opened);
+        // `opened` is also true where `no_open` (`limits`, `--no-open`) kept the page shut.
+        let msg = notice(opened && !state.args.no_open);
         // Only the wrapper that won the login dedupe notifies, so one expiry is one
         // notification however many requests and wrappers hit it.
         if !told {

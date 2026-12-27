@@ -3,7 +3,8 @@
 //! rookie reads both, the database through a copy with its write-ahead log, so there is no key to
 //! ask for and no lock to wait on.
 use anyhow::{Context, Result, bail};
-use rookie_cookies::{ReadRequest, enums::CookieContext};
+use rookie_cookies::report::SourceStatusCode;
+use rookie_cookies::{ReadRequest, ReportRequest, enums::CookieContext};
 use ssoxy_core::cookie::{Cookie, Found, NoCookies, select_cookies};
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -81,15 +82,16 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
     let (mut failed, mut blocked) = (false, false);
     for p in &chosen {
         let label = crate::label(&p.profile);
-        let request = || ReadRequest::browser("firefox").profile(p.profile.profile_id.as_str());
-        // A read succeeds when any of its sources does and says nothing of the others, so the
-        // database is read on its own too: without it, the session store alone looks like a whole
-        // profile with no login.
-        // TODO: drop the read of `store` once rookie-cookies says which source it could not read
-        // (the upstream issue is drafted, to be filed by the owner).
-        let store = p.sources.iter().any(|s| s.role.as_str() == "persistent");
-        let store = store.then(|| rookie_cookies::read(request())).transpose();
-        let snapshot = match store.and_then(|_| rookie_cookies::read(request().include_session())) {
+        let id = p.profile.profile_id.as_str();
+        let request = ReadRequest::browser("firefox")
+            .profile(id)
+            .include_session();
+        let read = match unread(id) {
+            Ok(None) => rookie_cookies::read(request).map_err(|e| e.to_string()),
+            Ok(Some(why)) => Err(why),
+            Err(e) => Err(e.to_string()),
+        };
+        let snapshot = match read {
             Ok(snapshot) => snapshot,
             Err(e) => {
                 let files = std::iter::once(crate::path(&p.profile))
@@ -152,6 +154,32 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
          again.\nChecked:\n{checked}{available}"
     ))
     .into())
+}
+
+/// Why a store of the profile `id` could not be read: `cookies.sqlite`, or the session store, of
+/// which Firefox keeps several copies, so one that reads is enough. A read succeeds when any source
+/// does and says nothing of the others, so without this a profile whose login is in the store it
+/// lost looks signed out.
+// TODO: drop once rookie-cookies' `read` says which source it could not read (the upstream issue
+// is drafted, to be filed by the owner).
+fn unread(id: &str) -> rookie_cookies::Result<Option<String>> {
+    let request = ReportRequest::browser("firefox").profile(id);
+    let report = rookie_cookies::extract_report(request)?;
+    let sources = || report.profiles.iter().flat_map(|p| &p.sources);
+    let stores = [
+        ("persistent", "cookies.sqlite"),
+        ("session", "session store"),
+    ];
+    Ok(stores.into_iter().find_map(|(role, store)| {
+        let mut of_role = sources().filter(|s| s.source.role.as_str() == role);
+        let first = of_role.next()?;
+        let read = |status: &SourceStatusCode| *status == SourceStatusCode::succeeded();
+        if read(&first.status) || of_role.any(|s| read(&s.status)) {
+            return None;
+        }
+        let why = first.issues.first().map_or("unknown error", |i| &i.message);
+        Some(format!("its {store} could not be read: {why}"))
+    }))
 }
 
 /// Where rookie-cookies 0.6 looks for Firefox's profiles on this OS, from its
