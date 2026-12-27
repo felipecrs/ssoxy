@@ -35,14 +35,15 @@ The pin is this repository's fingerprint. Check that the `ok:` line names
 `github.com/felipecrs/ssoxy` and the version you meant.
 [mise](https://mise.jdx.dev)'s packslip backend does this check on every install.
 
-## The release itself
+## With the release attestation
 
 From v0.17.1, releases are
 [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases):
-their tag and files can't change after publication.
+their tag and files can't change after publication, and GitHub signs a list of them. This checks
+your download against that list:
 
 ```sh
-gh release verify v0.17.1 -R felipecrs/ssoxy
+gh release verify-asset v0.17.1 ssoxy-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/ssoxy
 ```
 
 ## What these don't cover

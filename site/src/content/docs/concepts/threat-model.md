@@ -15,16 +15,17 @@ It depends on what else the agent has.
 
 | The agent has | It can, as you | It can't |
 |---|---|---|
-| Only the [`ssoxy web mcp`](/web/) tools | Read any page of a site you allowed, at any address on it. A page that changes something when opened, such as a one-click link, changes it. Start an [action](/web/actions/), which needs your yes each run. | Add a site to your allow list or the extension. Confirm an action itself. Get your cookie values from ssoxy. |
+| Only the [`ssoxy web mcp`](/web/) tools | Read any page of a site you allowed, at any address on it. A page that changes something when opened, such as a one-click link, changes it. Call the [API tools](/web/api-tools/) you turned on with no question from ssoxy; for a file you added, "read only" is its author's word. Start an [action](/web/actions/), which needs your yes each run. | Add a site to your allow list or the extension. Confirm an action itself. Get your cookie values from ssoxy. |
 | A tool started by [`ssoxy run` or `ssoxy mcp`](/concepts/how-it-works/) | Send that one site whatever the tool lets the agent send, reads and writes. ssoxy adds the CSRF token a write needs and asks nothing per request. | Use another site's session through that tool. |
 | A shell or file write under your account | All of the above for more sites: run `ssoxy allow add`, edit the config file, or ask the extension's host for the cookies of any site you allowed in it. | ssoxy doesn't protect you here. |
 
 ## What stops it
 
-- **The allow list.** `ssoxy run`, `mcp`, `request`, `cookies` and ssoxy's own browser use a site's
-  session only when its host is in [`allow`](/reference/configuration/#allowed-sites). Only you add
-  to it: `ssoxy allow add`, or **Always allow** when `ssoxy web` asks in your MCP host. No tool
-  argument can.
+- **The allow list.** `ssoxy run`, `mcp`, `request` and `cookies` use a site's session only when its
+  host is in [`allow`](/reference/configuration/#allowed-sites). So does ssoxy's own browser, where
+  your **Allow once**, or your yes to an action run, also lets a session in, for that call or run.
+  Only you add to `allow`: `ssoxy allow add`, or **Always allow** when `ssoxy web` asks in your MCP
+  host. No tool argument can.
 - **The extension's permission per site.** Only your click grants it. With the default `extension`
   method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them.
   [Screenshots](/web/screenshot/), [`web.render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)
@@ -44,16 +45,21 @@ No dialog asks before each use of a site you already allowed.
 - **Your local network.** With `cookies`, `capture`, `web.render` or `screenshot`, ssoxy's own
   browser may also load addresses of your machine or network. Only the
   [load with no session under `extension`](/web/browsers/#sites-you-havent-allowed-in-the-extension)
-  refuses those.
+  refuses private address ranges. It goes
+  [by range](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#ssoxy-web), so a global IPv6
+  address of your machine or network still gets through.
 - **Broad entries.** `*.example.com` covers every host under it, and `*` in `allow` covers every site.
-- **A host that answers for you.** An MCP host that accepts questions on its own answers
-  **Always allow** and action confirmations.
+- **A host that answers for you.** The form for an action run comes with every item ticked, so an
+  MCP host that accepts forms on its own, with their defaults, confirms the run. **Allow once** and
+  **Always allow** have no default: the host would have to choose one.
 - **Commands already running.** `ssoxy run` and `ssoxy mcp` keep their session after
   `ssoxy allow remove`, until you restart them.
 
 ## To narrow it
 
-- Allow exact hosts, not wildcards. `ssoxy allow list` shows them.
+- Allow exact hosts, not wildcards. In the extension's popup, use **Allow** under "This site": the
+  button under "Requested by ssoxy" may offer the whole `*.domain`. The extension's options page
+  lists what you allowed there, and `ssoxy allow list` shows `allow`.
 - Give an agent that reads untrusted content no shell or file write, or run it under another user.
 - Have your MCP host ask before each tool call.
 - Where a [narrow API token](/why/alternatives/#api-tokens-and-service-accounts) is available, use

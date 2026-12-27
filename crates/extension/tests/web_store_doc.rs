@@ -88,3 +88,29 @@ fn the_test_instructions_fit_the_chrome_tab() {
         text.chars().count()
     );
 }
+
+/// The docs page a security reviewer reads has a row for every permission the manifest asks for,
+/// and says there are none of the keys below.
+#[test]
+fn the_permissions_page_matches_the_manifest() {
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../extension/manifest.json")).unwrap();
+    let page = include_str!("../../../site/src/content/docs/concepts/extension-permissions.md");
+    let asked = ["permissions", "optional_host_permissions"]
+        .iter()
+        .flat_map(|key| manifest[*key].as_array().unwrap());
+    for permission in asked {
+        let row = format!("\n| `{}`", permission.as_str().unwrap());
+        assert!(page.contains(&row), "no row for {permission}");
+    }
+    for key in [
+        "host_permissions",
+        "content_scripts",
+        "externally_connectable",
+    ] {
+        assert!(
+            manifest.get(key).is_none(),
+            "the page says there is no {key}"
+        );
+    }
+}
