@@ -224,7 +224,8 @@ fn outcome(v: &Value) -> String {
     match (text("outcome"), text("error")) {
         (Some(o), Some(e)) => format!("{o} ({e})"),
         (Some(o), None) => o.to_owned(),
-        _ => String::new(),
+        // An `unread` line says why instead.
+        _ => text("why").unwrap_or_default().to_owned(),
     }
 }
 
@@ -410,14 +411,14 @@ mod tests {
         let old = log(
             dir.path(),
             &[
-                json!({"event": "action", "action": "claim", "site": "gog"}),
+                json!({"event": "action", "action": "claim", "site": "shop"}),
                 json!({"event": "run", "at": "2026-12-02T00:00:00Z"}),
             ],
         );
         let got = read(&old, &all());
-        assert_eq!(got.entries[0]["site"], "gog");
+        assert_eq!(got.entries[0]["site"], "shop");
         assert_eq!(got.unreadable, 0);
-        assert!(table(&got.entries).contains("claim on gog"));
+        assert!(table(&got.entries).contains("claim on shop"));
     }
 
     #[test]
@@ -453,7 +454,7 @@ mod tests {
             &[
                 json!({"event": "run", "at": "2026-12-01T00:00:00Z", "command": "run", "host": "app.example.org"}),
                 json!({"event": "tool", "at": "2026-12-02T00:00:00Z", "tool": "fetch", "host": "www.example.com", "client": "claude-code"}),
-                json!({"event": "action", "at": "2026-12-03T00:00:00Z", "site": "gog", "url": "https://www.gog.com/x", "host": "claude-code", "outcome": "done"}),
+                json!({"event": "action", "at": "2026-12-03T00:00:00Z", "site": "shop", "url": "https://shop.test/x", "host": "claude-code", "outcome": "done"}),
                 json!({"event": "allow", "at": "2026-12-04T00:00:00Z", "command": "allow add", "hosts": ["a.example.net"]}),
             ],
         );
@@ -467,7 +468,7 @@ mod tests {
         );
         assert_eq!(
             n(Filter {
-                host: Some("WWW.GOG.COM".into()),
+                host: Some("SHOP.TEST".into()),
                 ..all()
             }),
             1
@@ -533,12 +534,12 @@ mod tests {
     fn the_table_escapes_what_a_line_holds_and_names_the_outcome() {
         let rows = [
             json!({
-                "event": "action", "at": "2026-12-01T01:02:03Z", "site": "gog",
-                "action": "claim\u{1b}[2J", "url": "https://www.gog.com/a?x=1", "outcome": "needs_user",
+                "event": "action", "at": "2026-12-01T01:02:03Z", "site": "shop",
+                "action": "claim\u{1b}[2J", "url": "https://shop.test/a?x=1", "outcome": "needs_user",
             }),
             json!({
                 "event": "web", "at": "2026-12-01T01:02:04Z", "command": "web fetch",
-                "host": "www.gog.com", "outcome": "failed", "error": "http_status", "duration_ms": 1530,
+                "host": "shop.test", "outcome": "failed", "error": "http_status", "duration_ms": 1530,
             }),
         ];
         let t = table(&rows);
@@ -547,7 +548,7 @@ mod tests {
         assert!(lines[0].starts_with("AT (UTC)"), "{t}");
         assert!(lines[1].starts_with("2026-12-01 01:02:03  action"), "{t}");
         assert!(
-            lines[1].contains("www.gog.com") && lines[1].contains("needs_user"),
+            lines[1].contains("shop.test") && lines[1].contains("needs_user"),
             "{t}"
         );
         assert!(

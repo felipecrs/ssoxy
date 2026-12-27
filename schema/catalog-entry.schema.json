@@ -54,7 +54,7 @@
           "type": "array"
         },
         "origins": {
-          "description": "The only origins its pages, frames and clicks may be on, such as `https://www.gog.com`.",
+          "description": "The only origins its pages, frames and clicks may be on, such as `https://www.meliuz.com.br`.",
           "items": {
             "type": "string"
           },
@@ -105,7 +105,7 @@
           "type": "array"
         },
         "title": {
-          "description": "What the action does, as a heading: \"Claim the free game on GOG\".",
+          "description": "What the action does, as a heading: \"Activate the coupons on Mercado Livre\".",
           "type": "string"
         },
         "zero": {
@@ -194,30 +194,6 @@
       ],
       "type": "object"
     },
-    "Cond": {
-      "description": "A condition on a JSON item.",
-      "properties": {
-        "equals": {
-          "default": null,
-          "description": "The value equals this."
-        },
-        "past": {
-          "default": null,
-          "description": "The value is a date already past (true) or still ahead (false).",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "pointer": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "pointer"
-      ],
-      "type": "object"
-    },
     "Expect": {
       "oneOf": [
         {
@@ -267,9 +243,6 @@
               "type": "string"
             },
             "join": {
-              "type": "string"
-            },
-            "strip": {
               "type": "string"
             }
           },
@@ -387,58 +360,6 @@
       ],
       "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, or `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON)."
     },
-    "JsonList": {
-      "properties": {
-        "each": {
-          "description": "JSON pointer to the array of items.",
-          "type": "string"
-        },
-        "fields": {
-          "additionalProperties": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "description": "Each field: JSON pointers into an item, the first one that has a value wins.",
-          "type": "object"
-        },
-        "states": {
-          "additionalProperties": {
-            "items": {
-              "$ref": "#/definitions/Cond"
-            },
-            "type": "array"
-          },
-          "description": "States other than `open`, by name: the first whose conditions all hold wins.",
-          "type": "object"
-        },
-        "templates": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {},
-          "description": "Fields made from other fields: `\"url\": \"https://store.example/p/{slug}\"`.",
-          "type": "object"
-        },
-        "url": {
-          "type": "string"
-        },
-        "when": {
-          "description": "All must hold for an item to be listed.",
-          "items": {
-            "$ref": "#/definitions/Cond"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "url",
-        "each",
-        "fields"
-      ],
-      "type": "object"
-    },
     "Kind": {
       "description": "Which tool a site serves.",
       "oneOf": [
@@ -534,19 +455,6 @@
           },
           "required": [
             "page"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A public JSON endpoint, one item per array element.",
-          "properties": {
-            "json": {
-              "$ref": "#/definitions/JsonList"
-            }
-          },
-          "required": [
-            "json"
           ],
           "type": "object"
         }
@@ -748,7 +656,7 @@
       "properties": {
         "distinct": {
           "default": false,
-          "description": "Rows whose `id` reads the same are different things, such as two coupons worded alike: each after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a number whose id another row already has; on the title it goes after the title's cut. Without it they are one thing shown twice (Luna's \"top\" and \"all\" rows), listed once.",
+          "description": "Rows whose `id` reads the same are different things, such as two coupons worded alike: each after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a number whose id another row already has; on the title it goes after the title's cut. Without it they are one thing shown twice (a \"top\" row and an \"all\" row), listed once.",
           "type": "boolean"
         },
         "each": {

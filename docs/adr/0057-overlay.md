@@ -156,6 +156,8 @@ place for the reduced-motion and theme lookups). **One per user.**
   argument), detached and without a console
   (`DETACHED_PROCESS | CREATE_NO_WINDOW`, a process group of its own elsewhere,
   `NSApplicationActivationPolicyAccessory`, so no Dock icon), and connects again for up to a second.
+  On Windows it inherits no handle: with null stdio alone it still held a piped caller's end of the
+  pipe, through the standard handles or a copy `cmd` keeps of a redirected stdout.
 - The endpoint is built as the extension's native-host endpoint is (ADR 0036): a named pipe whose ACL
   names only the current user, `reject_remote_clients`, `first_pipe_instance` (so two overlays cannot
   both run) and the client's `check_owner` of the pipe on Windows; a socket in a `0700` directory,

@@ -1,4 +1,5 @@
 //! A page as the browser rendered it, and the ways a site turns an agent away.
+use crate::browser::Scope;
 use url::Url;
 
 /// The characters (spaces aside) of `main` or `article` text, forms left out, that make a page its
@@ -73,6 +74,8 @@ pub struct Page {
     /// ssoxy's own browser took it. `None` when it was not asked, or the element it asked for was
     /// not there.
     pub shot: Option<Box<Picture>>,
+    /// Read with no session because the extension refused its site (ADR 0066, 0094).
+    pub anonymous: bool,
 }
 
 /// A picture of a page, as ssoxy's own browser took it: the bytes of a PNG or a JPEG.
@@ -119,6 +122,7 @@ impl Page {
             tier: Tier::Browser,
             headers: String::new(),
             shot: None,
+            anonymous: false,
         }
     }
 
@@ -274,6 +278,10 @@ pub struct Marks {
     /// A page the site shows only to its subscribers, in place of the content.
     #[serde(default)]
     pub subscription: Mark,
+    /// The hosts of the sites only the user's browser opens (ADR 0085), which ssoxy's quiet client
+    /// never follows a redirect into. From the sites themselves, not from `challenges`.
+    #[serde(skip)]
+    pub user_only: Scope,
 }
 
 /// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its
@@ -342,6 +350,15 @@ fn own_characters(doc: &dom_query::Document) -> usize {
          [role=navigation], a, button, select, textarea, [role=banner], [role=contentinfo]",
     )
     .remove();
+    remove_page_header_footer(doc);
+    (doc.select("body").text().split_whitespace())
+        .map(|w| w.chars().count())
+        .sum()
+}
+
+/// Removes the page's own `header` and `footer`: those outside its parts. A section's header is
+/// the section's, as ARIA has it.
+pub(crate) fn remove_page_header_footer(doc: &dom_query::Document) {
     let parts = dom_query::Matcher::new(
         "main, article, section, aside, [role=main], [role=region], [role=article], \
          [role=complementary]",
@@ -352,9 +369,6 @@ fn own_characters(doc: &dom_query::Document) -> usize {
             n.remove_from_parent();
         }
     }
-    (doc.select("body").text().split_whitespace())
-        .map(|w| w.chars().count())
-        .sum()
 }
 
 /// [`characters`] of `html`: how much main or article text the captcha test sees.
@@ -603,8 +617,8 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
 /// ok, or only [`Refusal::Unfinished`]), it holds none of what was asked for, and it shows a
 /// reason in its markup: a `<noscript>` that asks for JavaScript, or an empty app root
 /// (`#root`, `#app`, `#__next`, `#__nuxt`) with scripts to fill it, on a page that shows next to
-/// no text of its own. A response that is no web page at all (a PDF) is read by the browser its
-/// own way. Any other short answer, a blank page, an empty `202` or a script-only stub that says
+/// no text of its own. Any other response that is no web page (JSON) is read by the browser its
+/// own way, except a PDF: a browser with no window downloads it. Any other short answer, a blank page, an empty `202` or a script-only stub that says
 /// nothing, may be a check no mark knows: it stays the answer, and the caller says it was short
 /// (ADR 0058).
 pub fn needs_scripts(
@@ -617,7 +631,9 @@ pub fn needs_scripts(
     }
     // A check, a sign-in, a consent page or a block vetoes it first, whatever the content type: a
     // JSON answer that carries a bot-management cookie is a check as much as a page is.
-    if !matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. })) {
+    if page.content_type.starts_with("application/pdf")
+        || !matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. }))
+    {
         return false;
     }
     if !page.content_type.contains("html") {
@@ -634,9 +650,12 @@ pub fn asks_for_password(page: &Page) -> bool {
 
 /// Whether a response of the quiet tier is an HTML page that shows no text of its own.
 pub fn shows_nothing(page: &Page) -> bool {
-    page.tier == Tier::Quiet
-        && page.content_type.contains("html")
-        && own_characters(&scripted(&page.html)) == 0
+    page.tier == Tier::Quiet && blank(page)
+}
+
+/// Whether `page` is HTML that shows no text of its own. Of any tier.
+pub(crate) fn blank(page: &Page) -> bool {
+    page.content_type.contains("html") && own_characters(&scripted(&page.html)) == 0
 }
 
 /// Whether `html` shows the signs of a page its scripts fill in, and next to no text without them.
@@ -797,8 +816,10 @@ mod tests {
         // An error status is the site's answer; the browser would get the same.
         assert!(!needs(&quiet(404, "text/html", SPA)));
         assert!(!needs(&quiet(500, "text/html", SPA)));
-        // A response that is no web page is read by the browser, which shows it its own way.
-        assert!(needs_scripts(
+        // A response that is no web page is read by the browser, which shows it its own way; a
+        // PDF it would only download.
+        assert!(needs(&quiet(200, "application/json", "")));
+        assert!(!needs_scripts(
             &quiet(200, "application/pdf", ""),
             &Ok(true),
             &Ok(())

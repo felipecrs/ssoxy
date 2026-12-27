@@ -1,13 +1,16 @@
 //! Under the method `extension`, the user's own browser loads every page it may, and nothing else
-//! does but one thing: a page the extension refused (the user hasn't allowed its site) may load in
-//! the quiet client with no session at all (ADR 0066, which narrows ADR 0030 and ADR 0058). Never
-//! ssoxy's own browser (but for `screenshot`'s, below), never a plain request, never the quiet client with a session. Two runtime
+//! does but one thing: a page the extension refused (the user hasn't allowed its site) may load
+//! with no session at all, in the quiet client (ADR 0066, which narrows ADR 0030 and ADR 0058) or,
+//! when it needs its scripts, in ssoxy's own browser behind the guard that keeps it off private
+//! addresses (ADR 0094; `screenshot`'s browser, below, is older). Never a plain request, never the
+//! quiet client with a session. Two runtime
 //! tests (`browser::tests::under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so`
 //! and the quiet module's) show it for a call; this reads the source, so that a new path to an
 //! HTTP client or to ssoxy's own browser has to come through the one place these tests look at,
-//! and fails when it doesn't. The one path is `Browser::anonymous`, which loads through
-//! `Quiet::fetch_anonymous`, the only method of the client that sends no cookie and can't reach a
-//! private address.
+//! and fails when it doesn't. The one path that loads a page is `Browser::anonymous`, which loads
+//! through `Quiet::fetch_anonymous` and through `Browser::sessionless`, whose pages get a context of
+//! their own; `Browser::landing` asks `Anonymous::landing` where an address goes. None sends a
+//! cookie or reaches a private address.
 //!
 //! The source is parsed as Rust (`syn`), without the items marked `#[cfg(test)]` wherever they
 //! sit in a file, so that nothing after a test module hides, and compared as tokens, which leave
@@ -231,15 +234,9 @@ fn nothing_in_webtools_makes_a_plain_request() {
             .any(|l| l.split(['=', ' ']).next() == Some(client));
         assert!(!named, "webtools depends on `{client}`, an HTTP client");
     }
-    // The plain requests there are, and neither loads a page: the list of an action whose recipe
-    // says it is a public JSON endpoint (ADR 0019, ADR 0030's last line), which reads data with no
-    // session under every method, and `web catalog add`'s download of a site file the user named.
-    // TODO: the owner decides whether the first goes through the user's browser under `extension`
-    // (ADR 0058).
-    let allowed = [
-        ("webtools/src/tools/actions.rs", "ssoxy_core::upstream"),
-        ("webtools/src/cli.rs", "ssoxy_core::upstream"),
-    ];
+    // The one plain request there is, and it loads no page: `web catalog add`'s download of a
+    // site file the user named.
+    let allowed = [("webtools/src/cli.rs", "ssoxy_core::upstream")];
     for (file, text) in sources() {
         if !file.starts_with("webtools/src/") {
             continue;
@@ -298,7 +295,27 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
         "{anonymous}"
     );
     assert!(!anonymous.contains("self.quiet()"), "{anonymous}");
-    assert_eq!(browser.matches("self.anonymous_quiet()").count(), 1);
+    // Its own browser is the guarded one, made in one place, and its pages get no session.
+    let guarded = &functions(&file, "sessionless")[0];
+    assert!(
+        guarded.contains("Via::Own") && guarded.contains("public_only.set("),
+        "{guarded}"
+    );
+    assert_eq!(browser.matches("self.sessionless()").count(), 1);
+    assert!(anonymous.contains("isolated:true"), "{anonymous}");
+    // It gets no cookie: only `seed` sets any, and nothing seeds it.
+    assert!(!anonymous.contains("seed("), "{anonymous}");
+    // The other use of it is `landing`, which only asks where an address goes, when the load says it
+    // may, and loads no page.
+    let landing = &functions(&file, "landing")[0];
+    assert!(
+        landing.contains("load.lookup")
+            && landing.contains("self.anonymous_quiet()")
+            && landing.contains("quiet.landing("),
+        "{landing}"
+    );
+    assert!(!landing.contains("self.quiet()"), "{landing}");
+    assert_eq!(browser.matches("self.anonymous_quiet()").count(), 2);
     // The session's method is for ssoxy's own browser: its one use is in that arm.
     assert!(own_arm.contains("quiet.fetch("), "{own_arm}");
     assert_eq!(browser.matches("quiet.fetch(").count(), 1);
@@ -318,6 +335,7 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
             "quiet::Quiet",
             "quiet::Anonymous",
             "fetch_anonymous",
+            "sessionless",
         ] {
             assert!(
                 !text.contains(call),

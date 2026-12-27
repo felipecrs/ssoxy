@@ -105,7 +105,7 @@ a sample config file and log.
 ╭ Used in the last hour ─────────────────────────────────────────────────────────────────────────────────────╮
 │  60m ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▅▁▁▁▁▁▁▁▁▁▅▁▁▁▁▅▁▁▅█▁ most 2/min                               │
 │SITE                            USES PROBLEMS LAST     WHAT               RESULT                            │
->www.gog.com                        1        0 1m ago   gog claim_free_gam… done                             │
+>www.meliuz.com.br                  1        0 1m ago   meliuz activate_ca… done                             │
 │www.example.com                    2        1 1m ago   web fetch          failed                            │
 │nope.example                       1        1 5m ago   run                needs_user                        │
 │grafana.example.com                1        0 10m ago  run                done                              │
@@ -353,32 +353,32 @@ whether it needs you signed in.
 
 ```text
 ◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
- 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
-╭ Catalog: 21 entries ─────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
-│google           www.google.com           not allowed never used  ││Google (google)                         │
-│bing             www.bing.com             not allowed never used  ││A search engine                         │
-│duckduckgo       html.duckduckgo.com      not allowed never used  ││Built in                                │
-│mercadolivre     lista.mercadolivre.co…   not allowed never used  ││www.google.com: not in `allow`, so its  │
-│amazon           www.amazon.com.br        not allowed never used  ││pages load without your session (`a`    │
-│aliexpress       www.aliexpress.com       not allowed never used  ││allows it)                              │
-│kabum            www.kabum.com.br         not allowed never used  ││                                        │
-│magalu           www.magazineluiza.com…   not allowed never used  ││Not used yet, as far as the log says.   │
-│casasbahia       www.casasbahia.com.br    not allowed never used  ││                                        │
-│shopee           shopee.com.br            not allowed never used  ││                                        │
-│google_shopping  www.google.com           not allowed never used  ││                                        │
-│comparemania     www.comparemania.com.…   not allowed never used  ││                                        │
-│comparemania_pro… www.comparemania.com.…   not allowed never used ││                                        │
-│booking          www.booking.com          not allowed never used  ││                                        │
-│google_flights   www.google.com           not allowed never used  ││                                        │
-│google_hotels    www.google.com           not allowed never used  ││                                        │
-│epic             store.epicgames.com      not allowed never used  ││                                        │
-│gog              www.gog.com              not allowed done 1m     ││                                        │
-│indiegala        www.indiegala.com        not allowed never used  ││                                        │
-│luna             luna.amazon.com          not allowed never used  ││                                        │
-│meliuz           www.meliuz.com.br        not allowed never used  ││                                        │
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension  [7 Catalog]  8 Actions
+╭ Catalog: 20 entries ─────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
+>google          www.google.com not allowed  never used            ││Google (google)                         │
+│bing            www.bing.com   not allowed  never used            ││A search engine                         │
+│duckduckgo      html.duckduckg… not allowed  never used           ││Built in                                │
+│mercadolivre    lista.mercadol… not allowed  never used           ││www.google.com: not in `allow`, so its  │
+│amazon          www.amazon.com… not allowed  never used           ││pages load without your session (`a`    │
+│aliexpress      www.aliexpress… not allowed  never used           ││allows it)                              │
+│kabum           www.kabum.com.… not allowed  never used           ││                                        │
+│magalu          www.magazinelu… not allowed  never used           ││Not used yet, as far as the log says.   │
+│casasbahia      www.casasbahia… not allowed  never used           ││                                        │
+│shopee          shopee.com.br  not allowed  never used            ││                                        │
+│olx             www.olx.com.br not allowed  never used            ││                                        │
+│facebook_market… www.facebook.c… not allowed  never used          ││                                        │
+│google_shopping www.google.com not allowed  never used            ││                                        │
+│comparemania    www.compareman… not allowed  never used           ││                                        │
+│comparemania_pr… www.compareman… not allowed  never used          ││                                        │
+│booking         www.booking.co… not allowed  never used           ││                                        │
+│google_flights  www.google.com not allowed  never used            ││                                        │
+│google_hotels   www.google.com not allowed  never used            ││                                        │
+│meliuz          www.meliuz.com… not allowed  done 1m              ││                                        │
+│google-home     googlehomefoye… not allowed  never used           ││                                        │
 │                                                                  ││                                        │
 │                                                                  ││                                        │
-╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
+│                                                                  ││                                        │
+╰──────────────────────────────────────────────────────────── 1/20 ╯╰────────────────────────────────────────╯
  a allow host  / filter  r reload  Tab next  ? help  q quit
 ```
 
@@ -399,14 +399,14 @@ account, its params, the origins it may act on, its daily limit, and its last ru
 
 ```text
 ◆ ssoxy 0.0.0-development  ~/.config/ssoxy/config.jsonc                                2026-12-10 12:00:00 UTC
- 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog   8 Actions
-╭ Actions: 6 ──────────────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
-│mercadolivre activate_coupons         never run                   ││Activate the coupons on Mercado Livre   │
-│epic         claim_free_games         never run                   ││On Mercado Livre (mercadolivre)         │
-│gog          claim_free_games         done 1m ago                 ││                                        │
-│indiegala    spin_wheel               never run                   ││What it changes                         │
-│luna         claim_free_games         never run                   ││Activates each coupon on your Mercado   │
-│meliuz       activate_cashback        never run                   ││Livre account. Mercado Livre then       │
+ 1 Services   2 Sites   3 Log   4 Health   5 Settings   6 Extension   7 Catalog  [8 Actions]
+╭ Actions: 2 ──────────────────────────────────────────────────────╮╭ Detail ────────────────────────────────╮
+>mercadolivre activate_coupons         never run                   ││Activate the coupons on Mercado Livre   │
+│meliuz       activate_cashback        done 1m ago                 ││On Mercado Livre (mercadolivre)         │
+│                                                                  ││                                        │
+│                                                                  ││What it changes                         │
+│                                                                  ││Activates each coupon on your Mercado   │
+│                                                                  ││Livre account. Mercado Livre then       │
 │                                                                  ││applies an active coupon by itself at   │
 │                                                                  ││checkout, to the products it covers,    │
 │                                                                  ││until it expires.                       │
@@ -424,7 +424,7 @@ account, its params, the origins it may act on, its daily limit, and its last ru
 │                                                                  ││activate_coupons                        │
 │                                                                  ││                                        │
 │                                                                  ││Never run, as far as the log says.      │
-╰──────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯
+╰───────────────────────────────────────────────────────────── 1/2 ╯╰────────────────────────────────────────╯
  / filter  r reload  Tab next  ? help  q quit
 ```
 

@@ -4,6 +4,7 @@
 //! changes (comments, order and layout stay), and writes through a link to the file it points to.
 //! See docs/adr/0015-config-file.md.
 use crate::config::{Browser, BrowserKind};
+use crate::limits::Limit;
 use crate::{ask::Ask, notify::Notify};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
@@ -121,6 +122,12 @@ pub struct Config {
     /// a wildcard on an IP address, a public suffix (`*.com`, `*.com.br`) or a domain with some under it (`*.kawasaki.jp`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    /// Narrows what your session does on a host: `read-only` (`GET` and `HEAD` only), the `paths`
+    /// that get it, and the `post` paths a read-only host still takes. A key is a host as `allow`
+    /// writes it, or `*`, and the most specific one counts. It only narrows: the host must be in
+    /// `allow` as before. No command writes it. Read when a command starts.
+    #[serde(default, skip_serializing)]
+    pub limits: BTreeMap<String, Limit>,
     /// What `ssoxy hook` does for the agent plugin (ADR 0046).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<Hook>,
@@ -845,6 +852,11 @@ impl Config {
         for name in config.sites.keys() {
             let at = places.at(&["sites", name]);
             check_site_name(name).with_context(|| format!("site {name:?}{at}"))?;
+        }
+        for (host, limit) in &config.limits {
+            let at = places.at(&["limits", host]);
+            crate::limits::check_entry(host, limit)
+                .with_context(|| format!("limits {host:?}{at}"))?;
         }
         for (program, value) in &config.points_value {
             if !(value.is_finite() && *value > 0.0) {

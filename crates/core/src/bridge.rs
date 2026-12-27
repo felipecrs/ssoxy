@@ -147,6 +147,7 @@ impl McpArgs {
             mcp: false,
             no_rewrite: false,
             bridge: true,
+            limits: Default::default(),
             port: 0,
             notify: self.notify,
             quiet: false,

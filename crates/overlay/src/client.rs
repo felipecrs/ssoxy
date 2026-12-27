@@ -222,7 +222,9 @@ fn write_line(w: &mut Conn, message: &ToOverlay) -> io::Result<()> {
 }
 
 /// Starts `exe overlay`, detached: no console, no process group of ours, no stdio. It is the
-/// running binary's own path, never looked up on `PATH`.
+/// running binary's own path, never looked up on `PATH`. On Windows it inherits no handle at all:
+/// with null stdio alone it still got every inheritable one, such as ssoxy's own stdout or the copy
+/// `cmd` keeps of a stdout it redirects, and the caller saw no end of file while it ran.
 pub fn spawn(exe: &Path) -> io::Result<()> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(exe);
@@ -235,7 +237,8 @@ pub fn spawn(exe: &Path) -> io::Result<()> {
     {
         use std::os::windows::process::CommandExt;
         // DETACHED_PROCESS | CREATE_NO_WINDOW
-        cmd.creation_flags(0x0000_0008 | 0x0800_0000);
+        cmd.creation_flags(0x0000_0008 | 0x0800_0000)
+            .inherit_handles(false);
     }
     #[cfg(unix)]
     {

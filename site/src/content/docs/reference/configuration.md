@@ -76,8 +76,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   session through the extension and load the pages in that browser, not in your own. See
   [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
   off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
-  ssoxy's own browser starts, and `extension` uses, with no session, for a site you haven't allowed
-  in the extension (default `true`). `"extensions"` lists folders of unpacked browser extensions
+  ssoxy's own browser starts, and, under `extension`, the whole
+  [read with no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) of a site you
+  haven't allowed (default `true`). `"extensions"` lists folders of unpacked browser extensions
   that ssoxy loads into its own browser, such as an ad blocker: see
   [Extensions in ssoxy's own browser](/web/browsers/#extensions-in-ssoxys-own-browser), where
   the risk is said. `"settings"` holds the values an
@@ -85,6 +86,7 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   `"web": {"settings": {"google-home": {"key": "AIza…"}}}`. ssoxy reads it at each call, and the
   dashboard never shows it.
 - `allow` is the list of hosts that may use your session: see [Allowed sites](#allowed-sites).
+- `limits` makes a host read-only or scopes it to paths: see [Limits](#limits).
 - `reload` is `true` by default: a running `ssoxy mcp` takes up a changed
   config file, or a new ssoxy on disk, by itself, as
   [Replacing ssoxy or its config while a server runs](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)
@@ -133,6 +135,10 @@ own browser, so a site works the same everywhere or fails the same way:
   fails with `site_not_allowed`, and the message says which one is missing.
 - An agent can ask for hosts with the MCP tool [`request_access`](/web/#tools-for-ssoxy-itself):
   you answer, and a yes adds them.
+- `ssoxy web`'s own browser (`cookies`, `capture`, `web.render` and `screenshot`) loads an address
+  of this machine or your network only for a host in the list, so a development server needs
+  `ssoxy allow add localhost`
+  ([ADR 0094](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0094-pages-that-need-no-session-never-ask.md)).
 - `ssoxy allow add <host>...` adds hosts and keeps your comments and layout; `ssoxy allow remove`
   takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them (`--json` for the file and the list as data). A
   URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`
@@ -153,6 +159,49 @@ own browser, so a site works the same everywhere or fails the same way:
   stdio swaps itself for a new one within seconds of the change
   ([reload](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs)); a host
   that did not start it on stdio, or `"reload": false`, leaves it as it began.
+
+## Limits
+
+`allow` says which hosts get your session. `limits` says what it may do there: make a host
+read-only, give it certain paths only, or both.
+
+```jsonc
+"allow": ["grafana.example.org", "gitlab.example.org"],
+"limits": {
+  // GET and HEAD, and POST to Grafana's data source query API
+  "grafana.example.org": {"read-only": true, "post": ["/api/ds/query"]},
+  // the projects API, and nothing else
+  "gitlab.example.org": {"paths": ["/api/v4/projects/*"]}
+}
+```
+
+| Key | What it does |
+|---|---|
+| `read-only` | `true`: `GET` and `HEAD` only. |
+| `paths` | The only paths that get your session. `/api/projects` is that path alone, `/api/projects/*` also everything below it. Default: every path. |
+| `post` | Paths a `read-only` host also takes a `POST` on, written as `paths` are. |
+
+- A key is a host as `allow` writes it, or `*`. One entry counts for a host: its own, else the
+  closest `*.domain`, else `*`. It replaces the wider one, it doesn't add to it: under a read-only
+  `*`, a host with only `paths` takes writes. `{}` for a host lifts a wider entry.
+- A limit never allows a host: it must be in `allow` too.
+- A refused request never reaches the site. It gets HTTP 403, `not_permitted`, with the method and
+  path, and `ssoxy request` exits 1 (22 for a `HEAD`, whose answer has no body).
+- `run`, shims, `mcp`, `request` and API tools are checked request by request. `ssoxy web` checks
+  the pages it opens, and runs no [action](/web/actions/) on a narrowed host. On a host with
+  `paths` it also asks a page for nothing more: no `web probe --request`, and a search reads the
+  page's HTML instead of replaying its request.
+- An MCP server takes every message as a `POST`, so `ssoxy mcp` on a read-only host needs the
+  server's endpoint in `post`: `{"read-only": true, "post": ["/mcp"]}`. That lets every tool of
+  the server through. Without it every call is refused. The `DELETE` that ends an MCP session is
+  refused either way, so the server has to expire it.
+- Only you write `limits`: no `ssoxy` command does. Like `allow`, it is read when a command
+  starts: restart a running `run` or `mcp --port`.
+- A key ssoxy doesn't know inside an entry is an error. A misspelled `limits` only warns, as any
+  unknown top-level key does, and an older ssoxy that shares the file warns and enforces nothing.
+
+[What read-only doesn't cover](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#read-only-hosts-and-paths)
+says where a site can still be changed.
 
 ## Precedence
 

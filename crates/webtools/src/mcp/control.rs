@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ssoxy_core::allow::{Allow, NOT_IN_ALLOW, POLL};
 use ssoxy_core::ask::Answer;
+use ssoxy_core::limits::Limits;
 use ssoxy_core::log::view::{self, Entries, Filter};
 use ssoxy_core::settings::{Config, Method};
 use std::collections::{BTreeMap, HashMap};
@@ -309,9 +310,11 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     #[tool(
-        description = "Ask the user to let ssoxy use their signed-in session on sites, when \
-                       calls failed with `site_not_allowed` or `status` says they aren't allowed. \
-                       Pass every site you need in one call: it is one question. The user decides, \
+        description = "Ask the user to let ssoxy use their signed-in session on sites. Public \
+                       pages load without it, so ask only when a call failed with \
+                       `site_not_allowed`, or you need what the user sees signed in or an API \
+                       tool. Pass every site you need in one call: it is one question. The user \
+                       decides, \
                        in the MCP host or ssoxy's own dialog; you can't grant it. Under the \
                        `extension` method it also waits for them to click Allow in the browser. \
                        Ask once: a no is final.",
@@ -758,7 +761,8 @@ fn report(
     url: Option<(Url, String)>,
     user_only: bool,
 ) -> Result<Status> {
-    let allow = control.allow()?;
+    let config = Config::load(&control.config)?;
+    let (allow, limits) = (Allow::of(&config)?, Limits::of(&config));
     let extension = control.method == Method::Extension;
     let extensions = extension.then(|| control.machine.extensions());
     let mut problems = Vec::new();
@@ -781,8 +785,13 @@ fn report(
         if !allowed {
             problems.push(format!(
                 "{host} isn't in `allow`: the API tools, `ssoxy run`, `request` and `mcp <url>` \
-                 refuse it. Ask with `request_access`."
+                 refuse it. Public pages load without it, so ask with `request_access` only if \
+                 you need one of those or the signed-in page."
             ));
+        }
+        // A page load is a `GET`.
+        if let Err(refused) = limits.check("GET", &url) {
+            problems.push(refused.to_string());
         }
         if user_only && !extension {
             problems.push(format!(
@@ -1101,6 +1110,14 @@ pub(super) mod tests {
         assert_eq!(got["site"], json!({ "host": "new.test", "allowed": false }));
         let problems = got["problems"].to_string();
         assert!(problems.contains("request_access"), "{problems}");
+        assert!(!problems.contains("not_permitted"), "{problems}");
+
+        let limits = r#"{ "allow": ["a.test"], "limits": { "a.test": { "paths": ["/ok"] } } }"#;
+        std::fs::write(s._dir.path().join("config.jsonc"), limits).unwrap();
+        let call = json!({ "name": "status", "arguments": { "url": "https://a.test/other" } });
+        let got = s.host.ask("tools/call", call).await;
+        let problems = got["structuredContent"]["problems"].to_string();
+        assert!(problems.contains("not_permitted"), "{problems}");
     }
 
     #[tokio::test]

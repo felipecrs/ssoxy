@@ -225,7 +225,7 @@ through ssoxy, only SonarSource's needs it.
 
 Sites protect writes made with a session cookie against cross-site requests with a token that
 their own pages send, and they refuse a write without it. ssoxy adds it to writes (every method
-but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
+but `GET`, `HEAD` and `OPTIONS`) as those pages do:
 
 - A token cookie copied into a header: the site's `XSRF-TOKEN` cookie into `X-XSRF-TOKEN`
   ([Angular](https://angular.dev/best-practices/security), SonarQube,
@@ -284,6 +284,11 @@ without tokens.
   keeps it after it leaves the screen. Dialogs name the site, the login page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
+- The proxy refuses `TRACE` and `TRACK` with `405`, since a server that answers them echoes the
+  request back, `Cookie` header included
+  ([Apache httpd does unless `TraceEnable` is off](https://httpd.apache.org/docs/2.4/mod/core.html#traceenable)).
+  A page of the site that prints the headers it got, as a debug page may, shows the command the
+  same, and ssoxy can't tell that one apart.
 
 ### Taking the screen
 
@@ -707,6 +712,15 @@ fails). ssoxy's own browser opens no window. Under `capture`,
 each copy is a capture: it asks for the user's screen and shows their browser with DevTools for a
 few seconds, as the capture method does.
 
+ssoxy's own browser and quiet client load an address of this machine or its network only for a host
+in `allow` (or one let in for the call, or an action the user confirmed): the address written and
+those the name resolves to, for the page, each redirect hop and each frame
+([ADR 0094](docs/adr/0094-pages-that-need-no-session-never-ask.md)). The browser resolves the name
+again, so a name that answers differently the second time gets through, and what a loaded page then
+fetches is not checked.
+
+ssoxy's own browser saves no download, so a page leaves no file on the user's disk.
+
 A page on any other host loads without ssoxy copying the user's session into it: in a private
 browser context with no cookies in ssoxy's own browser, or, under the extension, in a background
 tab of the user's browser, which holds whatever session the browser has for that host. Under the
@@ -731,9 +745,21 @@ a sign-in or a block; anything else waits for the user's click, as before. What 
 this way is what any visitor reads from the internet: none of the user's session. The click stays
 the gate for the session. It was also the user's say in which hosts an agent contacts from their
 machine; a session-less request to any public host, with any path and query, needs none now, as
-under `cookies` and `capture`. Pages of a site the user's own browser would have to open
-(`"browser": "user"`), an action's pages and a page a site's entry reads with the session never
-load this way. `web.quiet: false` turns it off.
+under `cookies` and `capture`.
+
+A page that needs its scripts, `https` only, loads in ssoxy's own browser, in a private context with
+no cookies ([ADR 0094](docs/adr/0094-pages-that-need-no-session-never-ask.md)). Unlike the quiet
+client, that runs the site's code. All of that browser's connections go through a proxy inside ssoxy
+that resolves names itself and connects only to public addresses, by the same ranges, WebRTC sends
+no UDP past it, and a browser that isn't using it loads nothing.
+
+Pages of a site the user's own browser would have to open (`"browser": "user"`), an action's pages
+and a site whose entry says its results need the user signed in (`"sign_in": true`) never load
+without the session. The quiet client also follows the redirects of an address whose tab the
+extension closed without saying where it went, to name the target (ADR 0066, amended): with no
+cookie, reading no page, with the path and query the agent gave, also for a page a site's entry
+reads with the session, never for a `"browser": "user"` site or an action's page, and never into
+such a site. `web.quiet: false` turns it all off.
 
 ## The allow list
 
@@ -768,6 +794,32 @@ What stops an agent from widening it, and what doesn't:
 - `allow` is read when a command starts. A running `run` or `mcp` keeps the session it began
   with until it restarts, and a host removed from `allow` stays usable by the commands already
   running.
+
+## Read-only hosts and paths
+
+An allowed host gets your whole session, so an agent that follows injected text can do there
+whatever you can. `limits` in the config file narrows a host to `GET` and `HEAD` (`read-only`), to
+some `paths`, or both, with the `post` paths a read-only host still takes
+([ADR 0092](docs/adr/0092-read-only-hosts-and-paths.md),
+[configuration](https://ssoxy.felipecrs.com/reference/configuration/#limits)). ssoxy's proxy checks
+each request that would carry your session, for `run`, shims, `mcp`, `request` and the API tools of
+`ssoxy web`, whichever method reads it, and refuses with `not_permitted`. `ssoxy web` checks a
+page load as a `GET` and runs no action on a narrowed host. No command writes `limits`.
+
+What it doesn't cover:
+
+- A `GET` that changes something. Read-only trusts the site.
+- A `post` path lets through everything a `POST` there does: a GraphQL mutation, SQL that a
+  Grafana data source runs, any tool of an MCP server.
+- The pages `ssoxy web` loads run the site's own scripts, which can send any request with your
+  session. A redirect can send a `GET` outside `paths` before the page is refused.
+- ssoxy's own upkeep: the `GET` for a CSRF token and Grafana's session token rotation.
+- Paths are matched as the URL is sent. A `..` behind `%2F`, `%5C`, a second encoding or `;` is
+  refused, but a server that rewrites a path some other way is beyond ssoxy.
+- An agent with a shell can edit `config.jsonc`, point `SSOXY_CONFIG` at a file of its own, or
+  read your browser's files, as above.
+- `limits` is read when a command starts, as `allow` is: restart a running `run` or `mcp --port`.
+- An older ssoxy that shares the file skips `limits` with a warning and enforces nothing.
 
 ## Reporting a vulnerability
 

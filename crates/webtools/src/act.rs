@@ -406,7 +406,7 @@ impl CdpTab {
             bail!("ssoxy stopped following the tab the click opened: {why}");
         }
         if !leaves {
-            self.page.guard(&self.scope).await?;
+            self.page.guard(Some(&self.scope), None).await?;
         }
         self.top = Doc {
             session,
@@ -929,22 +929,22 @@ mod tests {
                 document.body.insertAdjacentHTML('beforeend', '<div id=checkout>Checkout</div>'))">Get</button>"#
                 .into(),
             // A store whose "Get" opens its checkout in a dialog, as a frame of its own.
-            "/shop" | "/shop-talon" | "/shop-blank" => format!(
+            "/shop" | "/shop-check" | "/shop-blank" => format!(
                 r#"<button id="get" onclick="document.body.insertAdjacentHTML('beforeend',
                 '<section role=dialog><iframe src=/checkout{}?offers=x></iframe></section>')">Get</button>"#,
                 &path[5..]
             ),
-            // The site's own security check, hidden until it asks: shown on `-talon`. On `-blank`,
+            // The site's own security check, hidden until it asks: shown on `-check`. On `-blank`,
             // the checkout sends its own frame to about:blank once the game is added.
-            "/checkout" | "/checkout-talon" | "/checkout-blank" => format!(
+            "/checkout" | "/checkout-check" | "/checkout-blank" => format!(
                 r#"<p>This is free.</p>
                 <button onclick="{}">Add to library</button>
-                <div id="talon_error_container_lab" style="display: {}">Please complete a security check</div>"#,
+                <div id="security_check_lab" style="display: {}">Please complete a security check</div>"#,
                 match path.ends_with("-blank") {
                     true => "location.href = 'about:blank'",
                     false => "this.textContent = 'Added'",
                 },
-                if path.ends_with("-talon") { "block" } else { "none" }
+                if path.ends_with("-check") { "block" } else { "none" }
             ),
             "/fake" => r#"<p>real</p><script>
                 Object.defineProperty(Element.prototype, 'outerHTML', {get() { return '<html>fake</html>' }});
@@ -1355,7 +1355,7 @@ mod tests {
     }
 
     /// A recipe that enters a checkout frame as soon as its dialog shows, while the frame still
-    /// shows its initial about:blank: the frame's page takes 2 s, as Epic's checkout did on the
+    /// shows its initial about:blank: the frame's page takes 2 s, as a store's checkout did on the
     /// owner's run. The step waits for that page, and the run adds the game, in a real headless
     /// Chrome on a throwaway profile. The checkout keeps the site's own security check hidden,
     /// which counts only once it shows: the recipe's `challenge` reaches the browser's read. A
@@ -1376,14 +1376,14 @@ mod tests {
         let added = json!({ "shown": { "css": "button", "text": "added" } });
         for (shop, shown, expect) in [
             ("/shop", false, added.clone()),
-            ("/shop-talon", true, added),
+            ("/shop-check", true, added),
             ("/shop-blank", false, json!({ "gone": add })),
         ] {
             let recipe: crate::actions::recipe::Action = serde_json::from_value(json!({
                 "title": "Claim",
                 "effect": "Adds the game",
                 "origins": ["http://127.0.0.1:18854"],
-                "challenge": ["[id^=talon_error_container]"],
+                "challenge": ["[id^=security_check]"],
                 "steps": [
                     { "goto": format!("http://127.0.0.1:18854{shop}") },
                     { "click": { "css": "#get" } },
@@ -1427,7 +1427,7 @@ mod tests {
             match shown {
                 false => assert!(matches!(out, Outcome::Done { .. }), "{out:?}"),
                 true => assert!(
-                    matches!(&out, Outcome::NeedsUser { cause: Some(c), .. } if c.contains("talon_error_container")),
+                    matches!(&out, Outcome::NeedsUser { cause: Some(c), .. } if c.contains("security_check")),
                     "{out:?}"
                 ),
             }

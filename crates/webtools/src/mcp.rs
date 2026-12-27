@@ -1036,7 +1036,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     `search_flights`. Search inside one website \
     with `search_website`: the stores and engines of the other tools are searched there instead. \
     Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
-    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. To act for the user on a site (claim a free game, turn on cashback), \
+    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. To act for the user on a site (activate coupons, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
     the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
     consent page in the user's browser, ssoxy brings its tab to the front, says which site and \
@@ -1048,8 +1048,9 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     the user to act in their browser; `reason` says why for `needs_user`), do what its `agent` \
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
     alone for `retry_after_s` seconds. `status` says what ssoxy may do here, why a call would fail and what was refused, `read_log` \
-    what it did. When sites aren't allowed, ask with one `request_access` for all of them: the \
-    user decides. To set ssoxy up in front of \
+    what it did. A public page loads without the user's session where they haven't allowed its \
+    site, so ask with `request_access` only when a call ends `site_not_allowed`, or you need what \
+    they see signed in or an API tool, with all such sites at once: the user decides. To set ssoxy up in front of \
     another MCP server or CLI, load the skill `skill://ssoxy-connect/SKILL.md`.";
 
 /// A call that is running, for as long as it lives.

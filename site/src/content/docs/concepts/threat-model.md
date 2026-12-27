@@ -15,8 +15,8 @@ It depends on what else the agent has.
 
 | The agent has | It can, as you | It can't |
 |---|---|---|
-| Only the [`ssoxy mcp`](/web/) tools | Read any page of a site you allowed, at any address on it. A page that changes something when opened, such as a one-click link, changes it. Call the [API tools](/web/api-tools/) you turned on with no question from ssoxy; for a file you added, "read only" is its author's word. Start an [action](/web/actions/), which needs your yes each run. Ask you to allow more sites, and read your allow list and [ssoxy's log](/reference/log/). | Add a site to your allow list or the extension without your yes or your click. Confirm an action itself. Get your cookie values from ssoxy. |
-| A tool started by [`ssoxy run` or `ssoxy mcp <url>`](/concepts/how-it-works/) | Send that one site whatever the tool lets the agent send, reads and writes. ssoxy adds the CSRF token a write needs and asks nothing per request. | Use another site's session through that tool. |
+| Only the [`ssoxy mcp`](/web/) tools | Read any page of a site you allowed, at any address on it that [`limits`](/reference/configuration/#limits) doesn't rule out. A page that changes something when opened, such as a one-click link, changes it. Call the [API tools](/web/api-tools/) you turned on with no question from ssoxy; for a file you added, "read only" is its author's word. Start an [action](/web/actions/), which needs your yes each run, on a host `limits` doesn't narrow. Ask you to allow more sites, and read your allow list and [ssoxy's log](/reference/log/). | Add a site to your allow list or the extension without your yes or your click. Confirm an action itself. Get your cookie values from ssoxy. |
+| A tool started by [`ssoxy run` or `ssoxy mcp <url>`](/concepts/how-it-works/) | Send that one site whatever the tool lets the agent send, reads and writes, unless `limits` narrows it. ssoxy adds the CSRF token a write needs and asks nothing per request. | Use another site's session through that tool. |
 | A shell or file write under your account | All of the above for more sites: run `ssoxy allow add`, edit the config file, or ask the extension's host for the cookies of any site you allowed in it. | ssoxy doesn't protect you here. |
 
 ## What stops it
@@ -27,8 +27,14 @@ It depends on what else the agent has.
   session in, for that call or run. Only you add to `allow`: `ssoxy allow add`, **Always allow** when
   a web tool asks in your MCP host, or your yes when an agent calls `request_access`, whose question
   names every host. No tool argument can.
+- **Limits.** [`limits`](/reference/configuration/#limits) narrows an allowed host to `GET` and
+  `HEAD`, to paths you name, or both, and `ssoxy web` runs no action on a narrowed host. The
+  ssoxy program enforces it, and only you write it.
 - **The extension's permission per site.** Only your click grants it. With the default `extension`
-  method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them.
+  method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them. A site you
+  haven't allowed there is still [read with no
+  session](/web/browsers/#sites-you-havent-allowed-in-the-extension), from public addresses only, so
+  the agent can read the public web without a click.
   [Screenshots](/web/screenshot/), [`web.render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)
   and [API tools](/web/api-tools/) need the host in `allow` too.
 - **A question per action.** Each [action](/web/actions/) run asks in your MCP host or in an ssoxy
@@ -40,13 +46,20 @@ No dialog asks before each use of a site you already allowed.
 
 ## What doesn't stop it
 
+- **A write that looks like a read.** `limits` checks the method and the path. A `GET` that
+  changes something passes, as does anything a `post` path accepts, and what a page's own
+  scripts send in `ssoxy web`
+  ([more](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#read-only-hosts-and-paths)).
 - **Data leaving.** The agent can send what it read anywhere its tools reach. The web tools are
   enough: `fetch` and `screenshot` load any public address without your session, query string
   included. No ssoxy setting closes both.
-- **Your local network.** With `cookies`, `capture`, `web.render` or `screenshot`, ssoxy's own
-  browser may also load addresses of your machine or network. Only the
+- **Your local network.** An address of your machine or network loads only for a host you
+  allowed. The checks differ in strength. A
   [load with no session under `extension`](/web/browsers/#sites-you-havent-allowed-in-the-extension)
-  refuses private address ranges. It goes
+  sends every connection through ssoxy, which refuses private addresses. With `cookies`, `capture`,
+  `web.render` or `screenshot`, ssoxy checks only the pages, redirects and frames its own browser
+  asks for: a name that answers with a public address first and a private one next gets through (DNS
+  rebinding), and so may what a loaded page fetches. Both go
   [by range](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#ssoxy-web), so a global IPv6
   address of your machine or network still gets through.
 - **Broad entries.** `*.example.com` covers every host under it, and `*` in `allow` covers every site.
@@ -64,6 +77,8 @@ No dialog asks before each use of a site you already allowed.
 - Allow exact hosts, not wildcards. In the extension's popup, use **Allow** under "This site": the
   button under "Requested by ssoxy" may offer the whole `*.domain`. The extension's options page
   lists what you allowed there, and `ssoxy allow list` shows `allow`.
+- Make a host the agent only reads from
+  [read-only](/reference/configuration/#limits), and name the paths it needs.
 - Give an agent that reads untrusted content no shell or file write, or run it under another user.
 - Have your MCP host ask before each tool call.
 - Where a [narrow API token](/why/alternatives/#api-tokens-and-service-accounts) is available, use

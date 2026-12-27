@@ -135,8 +135,11 @@ does not pass for an empty account.
   that finds nothing, or an answer whose layout is not the one the file expects, comes back as
   `warnings`, not as an empty answer.
 
+Each request is held to the host's [`limits`](/reference/configuration/#limits), so a read-only
+host needs the path of a tool that sends a `POST` in its `post`.
+
 The failures are the ones of [the error list](/web/errors/): `invalid_input` (a param, or a missing
-setting), `site_not_allowed`, `needs_user` (the session expired; sign in), `http_status` (the service
+setting), `site_not_allowed`, `not_permitted`, `needs_user` (the session expired; sign in), `http_status` (the service
 said no: the status is in the error, its words never), and `other`. An error never holds the answer, a
 setting's value or a query string. The local log says a tool ran and how it ended; never what it was
 given or answered.

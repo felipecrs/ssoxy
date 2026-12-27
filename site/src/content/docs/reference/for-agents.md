@@ -54,7 +54,8 @@ Two commands are the exception. [`web catalog check`](/reference/exit-codes/#web
 which entries work, with codes of its own. [`request`](/guides/request/) is `curl` for a site: its
 stdout is the site's answer, its `--json` is curl's (a JSON body to send), so it prints no envelope,
 not even for a usage error, and its exit code is `22` for an HTTP status of 400 or more and `1` when
-the session expired and the user has to sign in.
+the user has to act: a sign-in, a site to allow, or a request their
+[`limits`](/reference/configuration/#limits) refused.
 
 ## When the user has to act
 
@@ -62,7 +63,10 @@ A site that shows a captcha, a sign-in, a consent or a subscription page is the 
 `needs_user`, and `reason` says which of the four. ssoxy waits for the person when it can ask them
 (your MCP host asks them in a form, and the same call goes on once they answer), and otherwise stops,
 naming the site. A tool call of `ssoxy mcp` that is no MCP task (`run_action` aside) waits until
-45 seconds after it started, then answers `needs_user` or `site_not_allowed`: ask the person, then call again. The same holds for a site the person hasn't allowed in the extension: the host asks,
+45 seconds after it started, then answers `needs_user` or `site_not_allowed`: ask the person, then call again. A site the person hasn't allowed in the extension is read
+[with no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) when that answers, and
+the answer's `warnings` say so: tell the person, if the page should show what they see signed in.
+Otherwise the host asks,
 and the call goes on after their yes; without a host that can ask, `site_not_allowed` comes at once,
 with the click in `user`. An agent connected to `ssoxy mcp` asks with the tool `request_access`,
 every site in one call, which the person answers; `status` says beforehand what would fail, and
@@ -109,7 +113,7 @@ One scheme, in every answer:
 | `<list>_first` | The 1-based position of the first item shown, in the source's own order. |
 | `more` | The source has more than it showed. |
 | `warnings` | Something to know about this answer, said once. |
-| `via` | How the pages were loaded: `{"method", "started_by", "browser", "tiers"}`, the browser by its id (`chrome`). `method` is where the session comes from, and `started_by` whose browser loaded the pages: `user`, their own running browser, or `ssoxy`, one it started without a window (`cookies`, `capture`, and `extension` with `render`). `tiers` is what loaded them: `quiet` for an HTTP request that held the content, `browser` for a browser (both when a page came back short of its content and a browser loaded it again), and absent when every page came from the cache. Under `extension` it is `browser`, or `quiet` for a page of a site the user hasn't allowed in the extension, which ssoxy fetched itself with no session at all. |
+| `via` | How the pages were loaded: `{"method", "started_by", "browser", "tiers"}`, the browser by its id (`chrome`). `method` is where the session comes from, and `started_by` whose browser loaded the pages: `user`, their own running browser, or `ssoxy`, one it started without a window (`cookies`, `capture`, `extension` with `render`, and `extension` when every page a browser loaded was of a site the user hasn't allowed, read with no session). `tiers` is what loaded them: `quiet` for an HTTP request that held the content, `browser` for a browser (both when a page came back short of its content and a browser loaded it again), and absent when every page came from the cache. Under `extension` it is `browser`, or `quiet` for a page of a site the user hasn't allowed in the extension, which ssoxy fetched itself with no session at all. |
 | `host` | The host an error is about. |
 
 ## Versioning

@@ -46,7 +46,7 @@ option:
 - Scrapers in curl, Python, Node.js, Playwright or Crawlee that need your login.
 - Web search for agents: `ssoxy mcp` gives an agent web search, pages as Markdown, and
   product, hotel, flight and cashback search, loaded by your own browser, with no API key. It can
-  also act for you, such as claiming a free game, once you confirm each run.
+  also act for you, such as activating coupons, once you confirm each run.
 
 Prefer an API token when you can get a narrow one, or when the job runs with nobody signed in. Skip
 ssoxy when the app refuses cookie-only API calls, or when you need WebSockets. ssoxy never solves a

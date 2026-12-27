@@ -14,12 +14,12 @@ use crate::actions::{Acted, CancellationToken, Job};
 use crate::browser::{Gone, Load, Peek, Scope, Via};
 use crate::failure::{Code, Failure, Reason};
 use crate::page::Page;
-use crate::quiet::MAX_BODY;
 use crate::sites::{Backend, Site};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use url::Url;
 
 /// The hosts an action's pages keep to, with the user's session: its origins'.
 fn scope(action: &Action) -> Scope {
@@ -238,6 +238,24 @@ impl<B: Acts> Web<B> {
         };
         a.check_params(params)
             .map_err(|e| Failure::new(Code::InvalidInput, format!("{e:#}")))?;
+        // A click sends what the site's script says, which ssoxy can't hold to `limits`.
+        let limited = (a.origins.iter())
+            .filter_map(Url::host_str)
+            .find(|host| self.limits.of_host(host).is_some());
+        if let Some(host) = limited {
+            let why = format!(
+                "ssoxy's `limits` narrow {host}, and ssoxy runs no action on a narrowed host. \
+                 Nothing was done."
+            );
+            return Err(Failure::new(Code::NotPermitted, why)
+                .host(host)
+                .agent("Tell the user (see `user`), and don't try another way.")
+                .user(format!(
+                    "`{action}` on {host} needs more than your `limits` allow: run it yourself, \
+                     or remove the limit in ssoxy's config file"
+                ))
+                .into());
+        }
         let items = match &a.list {
             None => vec![Item::once(a)],
             Some(_) => {
@@ -601,8 +619,7 @@ impl<B: Acts> Web<B> {
     }
 
     /// Reads an action's list: a page in the browser its actions run in, with the user's
-    /// session on the action's own origins, which says when it needs the user as any page does;
-    /// or a public JSON endpoint over plain HTTP.
+    /// session on the action's own origins, which says when it needs the user as any page does.
     async fn items(
         &self,
         site: &Site,
@@ -611,79 +628,72 @@ impl<B: Acts> Web<B> {
     ) -> Result<Listed> {
         let list = action.list.as_ref().context("this action has no list")?;
         let url = list::url(list, params)?;
-        match list {
-            List::Json(j) => {
-                let body = get_json(&url, crate::quiet::TOTAL).await?;
-                Ok(list::from_json(j, &body, crate::actions::Timestamp::now()))
+        let List::Page(p) = list;
+        let backend = site.browser;
+        let load = Load {
+            ready: p.ready.clone(),
+            ..Load::default()
+        };
+        let read = |page: &Page| {
+            let snap = Snapshot::new(page.url.clone(), page.html.clone());
+            let got = list::from_page(action, p, &snap);
+            // A page whose sign-in mark the recipe recognised is the site's own.
+            let found = !got.items.is_empty() || got.signed_in.is_some();
+            (got, Ok(found))
+        };
+        let own = Some(self.unconfirmed_scope(action));
+        // A store's own sign-in page, off the action's origins (a store that sends
+        // signed-out visitors to its www host's /login), as a run's guard judges it.
+        let sign_in_page = |page: &Page| {
+            let at = Snapshot::new(page.url.clone(), String::new());
+            !action.allows(&page.url) && guard::check(action, &at) == Some(Halt::SignIn)
+        };
+        // Only a page on the action's origins lists its items, as only one there is acted
+        // on: a redirect elsewhere (read without the session) lists nothing.
+        let on_origins = |(got, page): (Listed, Page)| {
+            if sign_in_page(&page) {
+                let name = &site.name;
+                let short = guard::short(&page.url);
+                let what = format!("{name} sent the list page to a sign-in page ({short})");
+                let user = format!("sign in to {name} in your browser");
+                let host = page.url.host_str().unwrap_or_default();
+                let f = Failure::needs_user(Reason::SignIn, what)
+                    .host(host)
+                    .agent("Ask the user (see `user`), then call `list_actions` again.")
+                    .user(user);
+                return Err(f.into());
             }
-            List::Page(p) => {
-                let backend = site.browser;
-                let load = Load {
-                    ready: p.ready.clone(),
-                    ..Load::default()
-                };
-                let read = |page: &Page| {
-                    let snap = Snapshot::new(page.url.clone(), page.html.clone());
-                    let got = list::from_page(action, p, &snap);
-                    // A page whose sign-in mark the recipe recognised is the site's own.
-                    let found = !got.items.is_empty() || got.signed_in.is_some();
-                    (got, Ok(found))
-                };
-                let own = Some(self.unconfirmed_scope(action));
-                // A store's own sign-in page, off the action's origins (a store that sends
-                // signed-out visitors to its www host's /login), as a run's guard judges it.
-                let sign_in_page = |page: &Page| {
-                    let at = Snapshot::new(page.url.clone(), String::new());
-                    !action.allows(&page.url) && guard::check(action, &at) == Some(Halt::SignIn)
-                };
-                // Only a page on the action's origins lists its items, as only one there is acted
-                // on: a redirect elsewhere (read without the session) lists nothing.
-                let on_origins = |(got, page): (Listed, Page)| {
-                    if sign_in_page(&page) {
-                        let name = &site.name;
-                        let short = guard::short(&page.url);
-                        let what = format!("{name} sent the list page to a sign-in page ({short})");
-                        let user = format!("sign in to {name} in your browser");
-                        let host = page.url.host_str().unwrap_or_default();
-                        let f = Failure::needs_user(Reason::SignIn, what)
-                            .host(host)
-                            .agent("Ask the user (see `user`), then call `list_actions` again.")
-                            .user(user);
-                        return Err(f.into());
-                    }
-                    ensure!(
-                        action.allows(&page.url),
-                        "the list page moved to {}, off this action's sites, so nothing was listed",
-                        guard::short(&page.url)
-                    );
-                    // Nothing there to list or wait for: Méliuz, for a store it doesn't know.
-                    ensure!(
-                        !matches!(page.status, 404 | 410),
-                        "{} has no page at {} (HTTP {}), so nothing was listed{}",
-                        site.name,
-                        guard::short(&page.url),
-                        page.status,
-                        match action.params.is_empty() {
-                            true => "",
-                            false => ": check the action's params",
-                        }
-                    );
-                    Ok(got)
-                };
-                let first = self
-                    .visit_on(&url, load.clone(), backend, &read, own.clone())
-                    .await?;
-                // Signed out in ssoxy's own browser: copy the origins' session from the user's
-                // browser, as a sign-in wall does for any page, and read once more.
-                if self.browser.via() == Via::Own
-                    && (first.0.signed_in == Some(false) || sign_in_page(&first.1))
-                    && self.seed_origins(action, false).await
-                {
-                    return on_origins(self.visit_on(&url, load, backend, &read, own).await?);
+            ensure!(
+                action.allows(&page.url),
+                "the list page moved to {}, off this action's sites, so nothing was listed",
+                guard::short(&page.url)
+            );
+            // Nothing there to list or wait for: Méliuz, for a store it doesn't know.
+            ensure!(
+                !matches!(page.status, 404 | 410),
+                "{} has no page at {} (HTTP {}), so nothing was listed{}",
+                site.name,
+                guard::short(&page.url),
+                page.status,
+                match action.params.is_empty() {
+                    true => "",
+                    false => ": check the action's params",
                 }
-                on_origins(first)
-            }
+            );
+            Ok(got)
+        };
+        let first = self
+            .visit_on(&url, load.clone(), backend, &read, own.clone())
+            .await?;
+        // Signed out in ssoxy's own browser: copy the origins' session from the user's
+        // browser, as a sign-in wall does for any page, and read once more.
+        if self.browser.via() == Via::Own
+            && (first.0.signed_in == Some(false) || sign_in_page(&first.1))
+            && self.seed_origins(action, false).await
+        {
+            return on_origins(self.visit_on(&url, load, backend, &read, own).await?);
         }
+        on_origins(first)
     }
 }
 
@@ -817,43 +827,6 @@ pub async fn ask_in_dialog(plan: &Plan) -> Option<bool> {
     .await
     .ok()??;
     Some(asked == ssoxy_core::ask::Answer::Yes)
-}
-
-/// The JSON of a public endpoint, read without the user's session. It answers where it is, so a
-/// redirect fails the read, and the whole read has `total` and the quiet client's body cap, so
-/// an endpoint that stalls or never ends can't hold up the call.
-async fn get_json(url: &url::Url, total: std::time::Duration) -> Result<serde_json::Value> {
-    let mut r = ssoxy_core::upstream::http_client_no_redirect()
-        .timeout(total)
-        .build()?
-        .get(url.clone())
-        .header("accept", "application/json")
-        .send()
-        .await
-        .with_context(|| format!("reading {url}"))?;
-    if !r.status().is_success() {
-        // A redirect says where to, by host: its address may carry a token in its query.
-        let to = (r.headers().get("location"))
-            .and_then(|l| url.join(l.to_str().ok()?).ok())
-            .and_then(|l| l.host_str().map(|h| format!(", a redirect to {h}")));
-        bail!(
-            "{url} answered HTTP {}{}",
-            r.status(),
-            to.unwrap_or_default()
-        );
-    }
-    let too_big = || anyhow::anyhow!("{url} is larger than ssoxy reads");
-    if r.content_length().is_some_and(|n| n > MAX_BODY as u64) {
-        return Err(too_big());
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = r.chunk().await.with_context(|| format!("reading {url}"))? {
-        if body.len() + chunk.len() > MAX_BODY {
-            return Err(too_big());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&body).with_context(|| format!("{url} is not JSON"))
 }
 
 #[cfg(test)]
@@ -1076,7 +1049,7 @@ pub(crate) mod tests {
         Web::new(Arc::new(fake), sites, &[])
     }
 
-    /// Signed out, a store's free-games page sends you to its www host's /login, off the
+    /// Signed out, a store's page sends you to its www host's /login, off the
     /// action's origins: the list and the run say to sign in, as a run's guard would, never that
     /// the page moved. In ssoxy's own profile they name the command that signs in there.
     #[tokio::test]
@@ -1181,18 +1154,33 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             ids,
-            [
-                "mercadolivre/activate_coupons",
-                "epic/claim_free_games",
-                "gog/claim_free_games",
-                "indiegala/spin_wheel",
-                "luna/claim_free_games",
-                "meliuz/activate_cashback"
-            ]
+            ["mercadolivre/activate_coupons", "meliuz/activate_cashback"]
         );
         let meliuz = got.actions.last().unwrap();
         assert!(meliuz.params.contains_key("store"));
         assert!(meliuz.items.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_limited_host_takes_its_paths_and_no_action() {
+        let mut config = ssoxy_core::settings::Config::default();
+        let paths = vec!["/cupom/*".to_owned()];
+        let limit = ssoxy_core::limits::Limit {
+            paths,
+            ..Default::default()
+        };
+        config.limits.insert("www.meliuz.com.br".into(), limit);
+        let w = web("meliuz-amazon.html", Via::User)
+            .with_limits(ssoxy_core::limits::Limits::of(&config));
+        let fetch = |url| w.fetch(url, Default::default(), 0, 100);
+
+        assert!(fetch("https://www.meliuz.com.br/cupom/x").await.is_ok());
+        let outside = fetch("https://www.meliuz.com.br/conta").await;
+        assert_eq!(code(&outside.map(drop).unwrap_err()), Code::NotPermitted);
+        let plan = w
+            .plan_action("meliuz", "activate_cashback", &store("x"), &[])
+            .await;
+        assert_eq!(code(&plan.map(drop).unwrap_err()), Code::NotPermitted);
     }
 
     /// A hostile list page: 60 rows, each with a 10,000-character link, title and note padded
@@ -1340,15 +1328,15 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn actions_run_where_the_sites_pages_load() {
         let w = web("meliuz-amazon.html", Via::User);
-        let epic = w.action_site("epic").unwrap();
-        assert_eq!(w.ready_via(epic).await.unwrap(), Via::User);
+        let meliuz = w.action_site("meliuz").unwrap();
+        assert_eq!(w.ready_via(meliuz).await.unwrap(), Via::User);
         let w = web("meliuz-amazon.html", Via::Own);
-        let (gog, epic) = (
-            w.action_site("gog").unwrap(),
-            w.action_site("epic").unwrap(),
+        let (ml, meliuz) = (
+            w.action_site("mercadolivre").unwrap(),
+            w.action_site("meliuz").unwrap(),
         );
-        assert_eq!(w.ready_via(gog).await.unwrap(), Via::Own);
-        let e = w.ready_via(epic).await.unwrap_err();
+        assert_eq!(w.ready_via(ml).await.unwrap(), Via::Own);
+        let e = w.ready_via(meliuz).await.unwrap_err();
         assert_eq!(code(&e), Code::ExtensionRequired);
         assert!(
             format!("{e:#}").contains("turns automated browsers away"),
@@ -1411,7 +1399,7 @@ pub(crate) mod tests {
     async fn through_the_extension_an_unreachable_browser_fails_the_action() {
         let sites = Sites::built_in().unwrap();
         let w = Web::new(Arc::new(Unready::default()), sites, &[]);
-        let e = w.ready_via(w.action_site("gog").unwrap()).await;
+        let e = w.ready_via(w.action_site("mercadolivre").unwrap()).await;
         let f = Failure::of(&e.unwrap_err());
         assert_eq!(f.code, Code::ExtensionNotConnected, "{f}");
         let user = f.user.as_deref().unwrap_or_default();
@@ -1833,7 +1821,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A hand-off recipe done by its `stop_if` (already claimed) never left the shop: its tab
+    /// A hand-off recipe done by its `stop_if` (already done) never left the shop: its tab
     /// closes, as any run's does.
     #[tokio::test]
     async fn a_hand_off_done_on_the_shop_closes_its_tab() {
@@ -2243,7 +2231,7 @@ pub(crate) mod tests {
         // An action's list loads in the user's browser, which holds their session, behind the
         // extension's permission for the site (ADR 0040, "Accepted"). In ssoxy's own browser the
         // list needs `allow` first: `an_actions_list_and_plan_copy_the_session_only_for_a_host_in_allow`.
-        let w = web("meliuz-magazine-luiza.html", Via::User);
+        let mut w = web("meliuz-magazine-luiza.html", Via::User);
         let got = w
             .list_actions("meliuz", None, &store("cupom-magazine-luiza"))
             .await
@@ -2252,10 +2240,14 @@ pub(crate) mod tests {
         assert!(w.browser.1.lock().unwrap().is_empty());
         // The same origins anywhere else, as `fetch` loads them, get a private context: an
         // action's origins aren't the catalog's search hosts.
-        for o in [
-            "https://www.gog.com/en/",
-            "https://store.epicgames.com/en-US/",
-        ] {
+        let only = r#"{"entries": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            "title": "Save", "effect": "Saves.",
+            "origins": ["https://a.shop.test", "https://b.shop.test"],
+            "steps": [{"goto": "https://a.shop.test/"}, {"expect": {"shown": "p"}}]}}}]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("shop.jsonc"), only).unwrap();
+        w.sites = Sites::load(dir.path()).unwrap();
+        for o in ["https://a.shop.test/", "https://b.shop.test/"] {
             let u = Url::parse(o).unwrap();
             assert!(
                 !w.session.lock().unwrap().allows(u.host_str().unwrap()),
@@ -2265,10 +2257,7 @@ pub(crate) mod tests {
                 .visit(&u, Load::default(), Backend::Auto, |_| ((), Ok(true)))
                 .await;
         }
-        assert_eq!(
-            *w.browser.1.lock().unwrap(),
-            ["www.gog.com", "store.epicgames.com"]
-        );
+        assert_eq!(*w.browser.1.lock().unwrap(), ["a.shop.test", "b.shop.test"]);
     }
 
     #[tokio::test]
@@ -2317,89 +2306,6 @@ pub(crate) mod tests {
         assert_eq!(plan.hosts, ["www.meliuz.com.br"]);
         assert!(plan.user_browser);
         assert!(plan.source.is_none(), "built in");
-    }
-
-    /// A server that answers each request with what `reply` says for its path, as raw bytes, and
-    /// for `/stall`, headers and then nothing for good. Its port.
-    async fn serve_raw(reply: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> u16 {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let reply = Arc::new(reply);
-        tokio::spawn(async move {
-            while let Ok((mut tcp, _)) = listener.accept().await {
-                let reply = reply.clone();
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 16 * 1024];
-                    let n = tcp.read(&mut buf).await.unwrap_or(0);
-                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let path = text.split(' ').nth(1).unwrap_or("/");
-                    let _ = tcp.write_all(&reply(path)).await;
-                    if path == "/stall" {
-                        std::future::pending::<()>().await;
-                    }
-                });
-            }
-        });
-        port
-    }
-
-    fn answer(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
-        let head = format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n");
-        [head.as_bytes(), body].concat()
-    }
-
-    /// A public endpoint's list is read as it is: a redirect isn't followed (it could lead to an
-    /// `http` page or an address on this network), a stall ends at the deadline and a body that is
-    /// too big ends the read.
-    #[tokio::test]
-    async fn a_json_list_is_read_within_a_deadline_a_cap_and_no_redirect() {
-        use std::time::{Duration, Instant};
-        let big = vec![b'['; crate::quiet::MAX_BODY + 1];
-        let port = serve_raw(move |path| match path {
-            "/ok" => answer(
-                "200 OK",
-                "Content-Type: application/json\r\n",
-                b"{\"a\": [1]}",
-            ),
-            "/go" => answer("302 Found", "Location: /ok\r\n", b""),
-            "/away" => answer(
-                "307 Temporary Redirect",
-                "Location: https://elsewhere.test/in?token=secret\r\n",
-                b"",
-            ),
-            "/stall" => answer("200 OK", "Content-Length: 10\r\n", b""),
-            "/declared" => answer("200 OK", &format!("Content-Length: {}\r\n", big.len()), b""),
-            "/endless" => answer("200 OK", "", &big),
-            _ => answer("404 Not Found", "", b""),
-        })
-        .await;
-        let at = |p: &str| Url::parse(&format!("http://127.0.0.1:{port}{p}")).unwrap();
-        let read = async |p: &str| get_json(&at(p), Duration::from_secs(5)).await;
-        assert_eq!(read("/ok").await.unwrap(), serde_json::json!({"a": [1]}));
-        let e = format!("{:#}", read("/go").await.unwrap_err());
-        assert!(
-            e.contains("HTTP 302") && e.contains("a redirect to 127.0.0.1"),
-            "{e}"
-        );
-        // Where it went, by host: never what the address carries after it.
-        let e = format!("{:#}", read("/away").await.unwrap_err());
-        assert!(e.contains(", a redirect to elsewhere.test"), "{e}");
-        assert!(!e.contains("secret"), "{e}");
-        let e = format!("{:#}", read("/missing").await.unwrap_err());
-        assert!(e.contains("HTTP 404") && !e.contains("redirect"), "{e}");
-        for p in ["/declared", "/endless"] {
-            let e = format!("{:#}", read(p).await.unwrap_err());
-            assert!(e.contains("larger than"), "{p}: {e}");
-        }
-        let started = Instant::now();
-        let e = get_json(&at("/stall"), Duration::from_millis(300)).await;
-        assert!(e.is_err());
-        assert!(
-            started.elapsed() < Duration::from_secs(4),
-            "{:?}",
-            started.elapsed()
-        );
     }
 
     #[test]

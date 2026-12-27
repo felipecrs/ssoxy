@@ -773,14 +773,20 @@ mod tests {
         }
         a.key(press(KeyCode::Char('7')));
         let catalog = screen(&a, 120, 40, &theme());
-        for want in ["Catalog:", "Built in", "www.gog.com", "not allowed", "done"] {
+        for want in [
+            "Catalog:",
+            "Built in",
+            "www.meliuz.com.br",
+            "not allowed",
+            "done",
+        ] {
             assert!(catalog.contains(want), "{want}\n{catalog}");
         }
         a.key(press(KeyCode::Char('8')));
         let actions = screen(&a, 120, 40, &theme());
         for want in [
             "Actions:",
-            "claim_free_games",
+            "activate_cashback",
             "ssoxy web actions run mercadolivre",
             "never run",
         ] {
@@ -998,20 +1004,33 @@ mod tests {
     fn what_a_catalog_or_a_manifest_says_never_drives_the_terminal() {
         let bad = "\u{1b}[2J\u{202e}\u{7}\r";
         let json = serde_json::to_string(bad).unwrap();
-        let hostile_title = include_str!("../../webtools/catalog/gog.jsonc")
-            .replace("\"id\": \"gog\"", "\"id\": \"gogx\"")
-            .replace("Claim the free game on GOG", &json[1..json.len() - 1]);
+        let hostile_title = include_str!("../../webtools/catalog/meliuz.jsonc")
+            .replace("\"id\": \"meliuz\"", "\"id\": \"meliuzx\"")
+            .replace(
+                "Activate Méliuz cashback at a store",
+                &json[1..json.len() - 1],
+            );
         let unknown_key = format!(
             r#"{{ "entries": [ {{ "id": "mywiki", "name": "My wiki", "kind": "site", "url": "https://wiki.example.com/search?q={{query}}", "each": "li", "fields": {{ "title": "a" }}, {json}: 1 }} ] }}"#
         );
         let (_d, mut a) = app_with_catalog(
             CONFIG,
             crate::data::tests::LOG,
-            &[("gogx.jsonc", &hostile_title), ("mine.jsonc", &unknown_key)],
+            &[
+                ("meliuzx.jsonc", &hostile_title),
+                ("mine.jsonc", &unknown_key),
+            ],
         );
         let _ = ssoxy_core::take_held();
         // The loader's refusal is the first line of defense: this entry is not in the list.
-        assert!(!a.snap.catalog.entries.list.iter().any(|e| e.id == "gogx"));
+        assert!(
+            !a.snap
+                .catalog
+                .entries
+                .list
+                .iter()
+                .any(|e| e.id == "meliuzx")
+        );
         let mine = a
             .snap
             .catalog
@@ -1078,7 +1097,7 @@ mod tests {
         let mono = screen(&a, 120, 40, &Theme::new(true, true));
         let colored = screen(&a, 120, 40, &Theme::new(false, true));
         assert!(
-            mono.contains("[1 Services]") && mono.contains(">www.gog.com"),
+            mono.contains("[1 Services]") && mono.contains(">www.meliuz.com.br"),
             "{mono}"
         );
         assert_eq!(mono.lines().count(), colored.lines().count());
@@ -1096,9 +1115,9 @@ mod tests {
     /// What each tab shows first, which a screen of 40x12 and one of 60x16 must still have: the
     /// row the cursor is on, and what matters of it.
     const ESSENTIALS: [(Tab, &[&str]); 8] = [
-        (Tab::Services, &["www.gog.com", "1m ago", "done"]),
+        (Tab::Services, &["www.meliuz", "1m ago", "done"]),
         (Tab::Sites, &["grafana", "cookies"]),
-        (Tab::Log, &["11:59:00", "gog", "done"]),
+        (Tab::Log, &["11:59:00", "meliuz", "done"]),
         (Tab::Health, &["Config file", "Allow list"]),
         (Tab::Settings, &["allow", "ask", "default"]),
         (Tab::Extension, &["chrome", "installed"]),

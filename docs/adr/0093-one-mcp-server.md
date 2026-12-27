@@ -44,6 +44,10 @@ Three tools join the web and API ones. They are separate tools because their ann
 
 ### `request_access`
 
+- A public page loads without asking ([ADR 0094](0094-pages-that-need-no-session-never-ask.md)),
+  so this is for what needs the session: a call that ends `site_not_allowed`, the signed-in view,
+  an API tool. The tool's description and the server instructions say so. `status` also says when
+  [`limits`](0092-read-only-hosts-and-paths.md) rules an address out.
 - The agent never grants. It names addresses; ssoxy asks the person: the host's form, else ssoxy's
   own dialog, else it answers `site_not_allowed` with the command to run. `--ask never` and `CI`
   turn the dialog off, as everywhere.

@@ -189,6 +189,7 @@ pub fn serve_sign_in_page(site: &str, state: &std::path::Path, redirect: &str) -
         port: 0,
         login_url: None,
         state_dir: Some(state.to_owned()),
+        limits: Default::default(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

@@ -82,10 +82,6 @@ Sites with [actions](/web/actions/) and nothing to search, so `ssoxy web catalog
 
 | Site | Actions |
 |------|---------|
-| [Epic Games Store](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/epic.jsonc) (`epic`) | `claim_free_games` |
-| [GOG](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/gog.jsonc) (`gog`) | `claim_free_games` |
-| [IndieGala](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/indiegala.jsonc) (`indiegala`) | `spin_wheel` |
-| [Amazon Luna](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/luna.jsonc) (`luna`) | `claim_free_games` |
 | [Méliuz](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/meliuz.jsonc) (`meliuz`) | `activate_cashback` |
 
 ## API tools

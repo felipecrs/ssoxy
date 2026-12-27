@@ -518,10 +518,10 @@ mod tests {
         let (_d, a) = open();
         let list = &a.snap.catalog.entries.list;
         assert!(list.len() > 10, "{}", list.len());
-        let gog = &list[at(&a, "gog")];
-        assert_eq!(gog.kind, "actions");
-        assert_eq!(gog.host.as_deref(), Some("www.gog.com"));
-        assert!(gog.source.is_none() && !gog.actions.is_empty());
+        let meliuz = &list[at(&a, "meliuz")];
+        assert_eq!(meliuz.kind, "actions");
+        assert_eq!(meliuz.host.as_deref(), Some("www.meliuz.com.br"));
+        assert!(meliuz.source.is_none() && !meliuz.actions.is_empty());
         let google = &list[at(&a, "google")];
         assert_eq!(google.kind, "search engine");
     }
@@ -552,13 +552,13 @@ mod tests {
     fn allowed_and_last_result_come_from_the_allow_list_and_the_log() {
         let (_d, a) = open();
         let d = &a.snap.catalog;
-        // The fixture's log has an action of `gog` that ended `done`, and no `allow` for gog.
-        let g = at(&a, "gog");
+        // The fixture's log has an action of `meliuz` that ended `done`, and no `allow` for it.
+        let g = at(&a, "meliuz");
         assert_eq!(d.allowed_by[g], None);
         let last = d.last[g].as_ref().unwrap();
         assert_eq!(
             (last.outcome.as_str(), last.what.as_str()),
-            ("done", "gog claim_free_games")
+            ("done", "meliuz activate_cashback")
         );
         assert!(d.last[at(&a, "bing")].is_none());
     }
@@ -567,7 +567,7 @@ mod tests {
     fn a_allows_the_entrys_host_once_and_says_so_the_second_time() {
         let (_d, mut a) = open();
         a.key(press(KeyCode::Char('/')));
-        typed(&mut a, "gog");
+        typed(&mut a, "meliuz");
         a.key(press(KeyCode::Enter));
         a.key(press(KeyCode::Char('a')));
         // The host is from a catalog file: a question first, and any key but `y` is no.
@@ -580,13 +580,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a.env.config).unwrap(), before);
         a.key(press(KeyCode::Char('a')));
         a.key(press(KeyCode::Char('y')));
-        assert_eq!(a.toast().unwrap().text, "Allowed www.gog.com");
+        assert_eq!(a.toast().unwrap().text, "Allowed www.meliuz.com.br");
         assert!(
             std::fs::read_to_string(&a.env.config)
                 .unwrap()
-                .contains("www.gog.com")
+                .contains("www.meliuz.com.br")
         );
-        assert!(a.snap.catalog.allowed_by[at(&a, "gog")].is_some());
+        assert!(a.snap.catalog.allowed_by[at(&a, "meliuz")].is_some());
         a.key(press(KeyCode::Char('a')));
         assert!(a.confirm.is_none());
         assert!(
@@ -603,7 +603,7 @@ mod tests {
         a.catalog.filter = "store".into();
         let stores = rows(&a).len();
         assert!(stores > 0 && stores < all);
-        a.catalog.filter = "www.gog.com".into();
+        a.catalog.filter = "www.meliuz.com.br".into();
         assert_eq!(rows(&a).len(), 1);
         a.catalog.filter = "zzz".into();
         assert!(rows(&a).is_empty());

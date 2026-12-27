@@ -19,7 +19,7 @@ Commands:
   run        Run a command with a loopback proxy that attaches your browser session for SITE
   mcp        ssoxy's MCP server on stdio, for any MCP host: web search, pages, the API tools, and tools that say what ssoxy may do and ask you for more. With SITE, serve the remote MCP server there instead, with your browser session for its site attached to every request, over HTTP with --port
   cookies    Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none looks like a login
-  request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
+  request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in, or `limits` refused the request
   web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy mcp` serves them to an MCP host
   allow      The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`, `cookies` and `web` read your session only for a host that is in it, with every method
   setup      Check that ssoxy works, and say in plain words what is missing: which browsers have its native messaging host, whether the extension is connected in each, and which of your sites it may read. With --browser, also register the host for that browser and add the extension to it from its store, or with `--unpacked` write it for you to load unpacked. Run it once per browser, and again after an upgrade
@@ -308,7 +308,7 @@ Options:
 ## `ssoxy request`
 
 ```text
-Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
+Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in, or `limits` refused the request
 
 Usage: ssoxy request [OPTIONS] <URL>
 
@@ -399,7 +399,7 @@ Commands:
   cashback    What cashback sites and points programs pay at a store
   website     Search one website with its own search: a domain or URL, or the id of a catalog entry that defines its search, such as `booking` (built in) or one you added
   catalog     The catalog: the entries that tell `ssoxy web` how to search a store, a lodging site or a flight search, and what to do on a site
-  actions     Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
+  actions     Act for yourself on a site, as an agent would through `list_actions` and `run_action`: activate coupons, turn on cashback at a store
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1358,7 +1358,7 @@ Options:
 ### `ssoxy web actions`
 
 ```text
-Act for yourself on a site, as an agent would through `list_actions` and `run_action`: claim a free game, turn on cashback at a store
+Act for yourself on a site, as an agent would through `list_actions` and `run_action`: activate coupons, turn on cashback at a store
 
 Usage: ssoxy web actions <COMMAND>
 
@@ -1382,7 +1382,7 @@ Usage: ssoxy web actions list [OPTIONS] [ENTRY] [ACTION]
 
 Arguments:
   [ENTRY]
-          A catalog entry with actions, such as gog or meliuz. Without it, every action, and no page loads
+          A catalog entry with actions, such as mercadolivre or meliuz. Without it, every action, and no page loads
 
   [ACTION]
           Only this action of the entry

@@ -23,13 +23,14 @@ const TOKEN_ENV: &str = "SSOXY_REQUEST_TOKEN";
 const SPEC_ENV: &str = "SSOXY_REQUEST_SPEC";
 /// The exit code for an HTTP status of 400 or more, as `curl --fail` has it.
 pub const HTTP_ERROR: u8 = 22;
-/// The exit code when the session expired and the user has to sign in: ssoxy's, not the site's.
-/// The allow list's refusal and the extension's exit 1 as well: the words tell them apart
-/// ([`crate::expiry::EXPIRED_PREFIX`], [`crate::allow::NOT_IN_ALLOW`]).
+/// The exit code when the session expired and the user has to sign in, or `limits` refused the
+/// request: ssoxy's, not the site's. The allow list's refusal and the extension's exit 1 as well:
+/// the words tell them apart ([`crate::expiry::EXPIRED_PREFIX`], [`crate::limits::REFUSED_PREFIX`],
+/// [`crate::allow::NOT_IN_ALLOW`]).
 pub const NEEDS_YOU: u8 = 1;
 /// The largest body `--data @file` reads: a request body is a few kilobytes of JSON.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
-/// How much of a 401's body is read to tell ssoxy's own answer from the site's.
+/// How much of a 401's or 403's body is read to tell ssoxy's own answer from the site's.
 const MAX_SIGN_IN_ANSWER: usize = 64 * 1024;
 /// Headers the user can't set: the session is the credential, and ssoxy's proxy uses
 /// `Authorization` for its own secret.
@@ -130,6 +131,7 @@ impl RequestArgs {
                 (SPEC_ENV.to_owned(), serde_json::to_string(&spec)?),
             ],
             allow_anonymous: false, // the child sends the token on every request
+            limits: Default::default(),
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
             // A web app's own calls to its API host do not carry it.
@@ -219,7 +221,8 @@ fn child() -> Result<u8> {
 
 /// Sends the request to `url`, the proxy's, with `token`, and writes the answer to `out`. The exit
 /// code: 0, [`HTTP_ERROR`] for a status of 400 or more, or [`NEEDS_YOU`] when ssoxy itself answered
-/// that the session expired: the site said nothing, so `out` gets nothing.
+/// that the session expired or that `limits` refused the request: the site said nothing, so `out`
+/// gets nothing.
 async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<u8> {
     let client = crate::upstream::http_client()
         .no_proxy() // the proxy is on loopback; HTTP_PROXY must not catch it
@@ -258,18 +261,19 @@ async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<
     }
     let mut resp = req.send().await.context("the request failed")?;
     let status = resp.status();
-    // A 401 may be ssoxy's own answer for a session that expired, which the user must act on: its
-    // body is held until it is known which.
+    // A 401 or 403 may be ssoxy's own answer, which the user must act on: its body is held until
+    // it is known which.
     let mut held = Vec::new();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
+    if matches!(status.as_u16(), 401 | 403) {
         while held.len() < MAX_SIGN_IN_ANSWER {
             match resp.chunk().await.context("reading the answer")? {
                 Some(chunk) => held.extend_from_slice(&chunk),
                 None => break,
             }
         }
-        if let Some(message) = expired(&held) {
-            // ssoxy's own words: where to sign in, and how long to wait when a login is too recent.
+        if let Some(message) = own_answer(status.as_u16(), &held) {
+            // ssoxy's own words: where to sign in, and how long to wait when a login is too
+            // recent, or what `limits` refused.
             crate::eprintln!("{}", String::from_utf8_lossy(&escaped(message.as_bytes())));
             return Ok(NEEDS_YOU);
         }
@@ -296,19 +300,21 @@ async fn send(url: Url, token: &str, spec: Spec, mut out: impl Write) -> Result<
     Ok(0)
 }
 
-/// What ssoxy's own answer for an expired session says, when `body` is that answer and not the
-/// site's: JSON with the error `session_expired`, or the text that a client taking no JSON gets,
-/// either saying `ssoxy: the session for ...`. A site that imitates it only changes the exit code
-/// and what stderr says, which is escaped.
-fn expired(body: &[u8]) -> Option<String> {
+/// What ssoxy's own answer says, when `body` is that answer and not the site's: a 401 for a
+/// session that expired, a 403 for a request `limits` refused. JSON with its `error`, or the text
+/// that a client taking no JSON gets. A site that imitates it only changes the exit code and what
+/// stderr says, which is escaped.
+fn own_answer(status: u16, body: &[u8]) -> Option<String> {
+    let (code, prefix) = match status {
+        401 => ("session_expired", crate::expiry::EXPIRED_PREFIX),
+        _ => ("not_permitted", crate::limits::REFUSED_PREFIX),
+    };
     let message = match serde_json::from_slice::<serde_json::Value>(body) {
-        Ok(json) if json["error"] == "session_expired" => json["message"].as_str()?.to_owned(),
+        Ok(json) if json["error"] == code => json["message"].as_str()?.to_owned(),
         Ok(_) => return None,
         Err(_) => std::str::from_utf8(body).ok()?.trim().to_owned(),
     };
-    message
-        .starts_with(crate::expiry::EXPIRED_PREFIX)
-        .then_some(message)
+    message.starts_with(prefix).then_some(message)
 }
 
 /// The request body `text` stands for: itself, a file's content for `@file`, or standard input's
@@ -510,20 +516,29 @@ mod tests {
     }
 
     #[test]
-    fn only_ssoxy_s_own_answer_for_an_expired_session_is_one() {
+    fn only_ssoxy_s_own_answers_are_taken_for_one() {
         let own = br#"{"error":"session_expired","message":"ssoxy: the session for https://a.test expired; sign in"}"#;
         let said = Some("ssoxy: the session for https://a.test expired; sign in".to_owned());
-        assert_eq!(expired(own), said);
+        assert_eq!(own_answer(401, own), said);
         assert_eq!(
-            expired(b"ssoxy: the session for https://a.test expired; sign in\n"),
+            own_answer(
+                401,
+                b"ssoxy: the session for https://a.test expired; sign in\n"
+            ),
             said
         );
+        let refused = br#"{"error":"not_permitted","message":"ssoxy: not_permitted: no"}"#;
+        assert_eq!(
+            own_answer(403, refused),
+            Some("ssoxy: not_permitted: no".to_owned())
+        );
+        assert_eq!(own_answer(403, b"Forbidden"), None);
         // A site's own 401 is the site's, even one that names the same error.
         let site = br#"{"error":"session_expired","message":"please log in again"}"#;
-        assert_eq!(expired(site), None);
-        assert_eq!(expired(br#"{"error":"unauthorized"}"#), None);
-        assert_eq!(expired(b"Unauthorized"), None);
-        assert_eq!(expired(b""), None);
+        assert_eq!(own_answer(401, site), None);
+        assert_eq!(own_answer(401, br#"{"error":"unauthorized"}"#), None);
+        assert_eq!(own_answer(401, b"Unauthorized"), None);
+        assert_eq!(own_answer(401, b""), None);
     }
 
     /// A server that answers one request with `answer` and sends back what it received.

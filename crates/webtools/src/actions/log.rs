@@ -24,7 +24,7 @@ pub enum Confirmed {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
     pub at: Timestamp,
-    /// The site's catalog id, such as `gog`.
+    /// The site's catalog id, such as `meliuz`.
     pub site: String,
     pub action: String,
     pub item: String,
@@ -152,9 +152,9 @@ mod tests {
         Entry {
             at: at.parse().unwrap(),
             site: site.into(),
-            action: "claim_free_games".into(),
+            action: "activate_coupons".into(),
             item: "Game".into(),
-            url: "https://www.gog.com/".into(),
+            url: "https://shop.test/".into(),
             params: Default::default(),
             confirmed: Confirmed::Form,
             host: Some("claude-code".into()),
@@ -170,21 +170,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ssoxy-actions-log-{}", std::process::id()));
         let log = Log::new(dir.join("actions.jsonl"));
         let _ = std::fs::remove_file(log.path());
-        log.append(&entry("gog", "2026-12-04T01:00:00Z")).unwrap();
-        log.append(&entry("gog", "2026-12-04T23:59:00Z")).unwrap();
-        log.append(&entry("gog", "2026-12-03T23:59:00Z")).unwrap();
-        log.append(&entry("epic", "2026-12-04T12:00:00Z")).unwrap();
-        let mut acting = entry("gog", "2026-12-04T12:00:00Z");
+        log.append(&entry("shop", "2026-12-04T01:00:00Z")).unwrap();
+        log.append(&entry("shop", "2026-12-04T23:59:00Z")).unwrap();
+        log.append(&entry("shop", "2026-12-03T23:59:00Z")).unwrap();
+        log.append(&entry("mall", "2026-12-04T12:00:00Z")).unwrap();
+        let mut acting = entry("shop", "2026-12-04T12:00:00Z");
         acting.outcome = ACTING.into();
         log.append(&acting).unwrap();
         let now: Timestamp = "2026-12-04T12:00:00Z".parse().unwrap();
-        assert_eq!(log.today("gog", now), 2);
-        assert_eq!(log.left("gog", now, 20), 18);
+        assert_eq!(log.today("shop", now), 2);
+        assert_eq!(log.left("shop", now, 20), 18);
         // The same item run again once the user answered its page: it counted the first time.
-        let mut again = entry("gog", "2026-12-04T13:00:00Z");
+        let mut again = entry("shop", "2026-12-04T13:00:00Z");
         again.again = true;
         log.append(&again).unwrap();
-        assert_eq!(log.today("gog", now), 2, "a rerun counts once");
+        assert_eq!(log.today("shop", now), 2, "a rerun counts once");
         let line = std::fs::read_to_string(log.path()).unwrap();
         assert!(
             line.lines()
@@ -198,12 +198,12 @@ mod tests {
             .unwrap()
             .write_all(b"{broken\n")
             .unwrap();
-        assert_eq!(log.today("gog", now), 3, "an unreadable line counts");
+        assert_eq!(log.today("shop", now), 3, "an unreadable line counts");
         // A line another event wrote is no action of this site's.
-        let other = serde_json::json!({"at": "2026-12-04T12:00:00Z", "site": "gog"});
+        let other = serde_json::json!({"at": "2026-12-04T12:00:00Z", "site": "shop"});
         ssoxy_core::log::append(log.path(), "other", &other).unwrap();
         assert_eq!(
-            log.today("gog", now),
+            log.today("shop", now),
             3,
             "another event's line is no action"
         );
@@ -214,12 +214,12 @@ mod tests {
     async fn one_holder_of_a_sites_lock_at_a_time() {
         let dir = std::env::temp_dir().join(format!("ssoxy-actions-lock-{}", std::process::id()));
         let log = Log::new(dir.join("actions.jsonl"));
-        let held = log.lock("gog").await.unwrap();
-        let path = dir.join("actions-gog.lock");
+        let held = log.lock("shop").await.unwrap();
+        let path = dir.join("actions-shop.lock");
         let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         assert!(other.try_lock().is_err(), "a second holder waits");
         assert!(
-            log.lock("epic").await.is_ok(),
+            log.lock("mall").await.is_ok(),
             "another site's lock is free"
         );
         drop(held);
@@ -232,15 +232,15 @@ mod tests {
     fn the_log_keeps_an_address_without_its_query_and_a_page_note_short() {
         let dir = tempfile::tempdir().unwrap();
         let log = Log::new(dir.path().join("log.jsonl"));
-        let mut e = entry("gog", "2026-12-04T01:00:00Z");
-        e.url = "https://www.gog.com/claim?code=SECRET#x".into();
+        let mut e = entry("shop", "2026-12-04T01:00:00Z");
+        e.url = "https://shop.test/coupons?code=SECRET#x".into();
         e.detail = "x".repeat(1000);
-        e.cause = Some("mark `x` on https://www.gog.com/frame?token=SECRET".into());
+        e.cause = Some("mark `x` on https://shop.test/frame?token=SECRET".into());
         log.append(&e).unwrap();
         let text = std::fs::read_to_string(log.path()).unwrap();
         assert!(!text.contains("SECRET"), "{text}");
         assert!(
-            text.contains(r#""url":"https://www.gog.com/claim?…""#),
+            text.contains(r#""url":"https://shop.test/coupons?…""#),
             "{text}"
         );
         assert!(text.contains(r#""client":"claude-code""#), "{text}");
@@ -257,10 +257,10 @@ mod tests {
     fn the_daily_limit_counts_what_a_rotation_set_aside() {
         let dir = tempfile::tempdir().unwrap();
         let log = Log::new(dir.path().join("log.jsonl"));
-        log.append(&entry("gog", "2026-12-04T01:00:00Z")).unwrap();
+        log.append(&entry("shop", "2026-12-04T01:00:00Z")).unwrap();
         std::fs::rename(log.path(), ssoxy_core::log::older(log.path())).unwrap();
-        log.append(&entry("gog", "2026-12-04T02:00:00Z")).unwrap();
+        log.append(&entry("shop", "2026-12-04T02:00:00Z")).unwrap();
         let now: Timestamp = "2026-12-04T12:00:00Z".parse().unwrap();
-        assert_eq!(log.today("gog", now), 2);
+        assert_eq!(log.today("shop", now), 2);
     }
 }

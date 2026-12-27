@@ -1,12 +1,13 @@
 //! A rendered page as Markdown: its main content when it reads like an article, else the whole
-//! page without navigation, scripts and forms.
+//! page without navigation, scripts and form controls.
 //!
 //! Readability-style extraction alone loses listings, profiles and search results (many short,
 //! link-heavy blocks), so its answer is kept only when the page reads like an article and the
 //! extract holds a fair share of the page's text: the "gated" method of
 //! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
 //! its 15-page set against 73% for dom_smoothie alone.
-use dom_query::{Document, Selection};
+use dom_query::{Document, NodeRef, Selection};
+use htmd::element_handler::{Context, ContextKind, Element, HandlerResult, Handlers};
 use url::Url;
 
 /// What [`convert`] keeps.
@@ -18,7 +19,7 @@ pub enum Extract {
     /// The main content when the page reads like an article, else the whole page.
     #[default]
     Auto,
-    /// The whole page, without navigation, scripts and forms.
+    /// The whole page, without navigation, scripts and form controls.
     Page,
 }
 
@@ -29,12 +30,15 @@ pub struct Doc {
 
 /// Elements that never carry content for a reader, dropped before anything else. Hidden ones
 /// too: a stale-session banner or a closed menu, which the reader never sees.
-const NOISE: &str = "script, style, noscript, template, svg, canvas, iframe, link, meta, img, \
-                     picture, video, audio, source, object, embed, [hidden], \
-                     [style*='display:none'], [style*='display: none']";
-/// Page furniture, dropped from the whole-page fallback.
-const FURNITURE: &str = "nav, header, footer, aside, form, button, dialog, [role=navigation], \
-                         [role=banner], [role=contentinfo], [aria-hidden=true]";
+const NOISE: &str = "script, style, noscript, template, canvas, iframe, link, meta, video, audio, \
+                     source, object, embed, [hidden], [style*='display:none'], \
+                     [style*='display: none']";
+/// Pictures, dropped once [`name_links`] has read what they say.
+const PICTURES: &str = "img, picture, svg";
+/// Page furniture, dropped from the whole-page fallback, with the page's own `header` and
+/// `footer`. Of a form only its controls go: some pages are one form (ASP.NET).
+const FURNITURE: &str = "nav, aside, input, select, textarea, datalist, button, dialog, \
+                         [role=navigation], [role=banner], [role=contentinfo], [aria-hidden=true]";
 
 /// The extract must hold this much of the cleaned page's text, and at least [`MIN_ARTICLE`]
 /// characters, or the cleaned page is the answer.
@@ -47,18 +51,30 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     let doc = crate::page::scripted(html);
     // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
     let title = doc.select("title").first().text().trim().to_owned();
+    // Where the page's relative links point, as a browser reads it.
+    let base = (doc.select("base[href]").attr("href"))
+        .and_then(|href| url.join(&href).ok())
+        .filter(|base| !matches!(base.scheme(), "data" | "javascript"))
+        .unwrap_or_else(|| url.clone());
     doc.select(NOISE).remove();
     for d in drop {
         if let Some(found) = doc.try_select(d) {
             found.remove();
         }
     }
-    absolutize(&doc, url);
+    cap_depth(&doc);
+    cap_columns(&doc);
+    keep_table_cells(&doc);
+    unhide_the_page(&doc);
+    lift_captions(&doc);
+    absolutize(&doc, &base);
+    name_links(&doc);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
         .then(|| article(&doc, url))
         .flatten();
     doc.select(FURNITURE).remove();
+    crate::page::remove_page_header_footer(&doc);
     let page_html = doc.select("body").html().to_string();
     let page_text_len = doc.select("body").text().trim().chars().count();
     let html = match article {
@@ -70,6 +86,122 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     Doc {
         title,
         markdown: to_markdown(&html),
+    }
+}
+
+/// The deepest an element stays nested. htmd and readability walk the tree by recursion, and
+/// about 1,150 levels overflow a 2 MiB thread's stack, which aborts the process. Real pages
+/// stay under 100.
+const MAX_DEPTH: usize = 256;
+
+/// What is nested deeper than [`MAX_DEPTH`] becomes the plain text of its ancestor there.
+fn cap_depth(doc: &Document) {
+    let mut stack = vec![(doc.root(), 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth < MAX_DEPTH {
+            stack.extend(node.children_it(false).map(|c| (c, depth + 1)));
+        } else if node.first_element_child().is_some() {
+            node.set_text(crate::dom::words(&node));
+        }
+    }
+}
+
+/// A row's cells. A table also leaves a hidden `input` or an empty `form` in a row.
+fn cells<'a>(row: &NodeRef<'a>) -> Vec<NodeRef<'a>> {
+    let mut cells = row.element_children();
+    cells.retain(|c| c.has_name("td") || c.has_name("th"));
+    cells
+}
+
+/// The most cells a table row keeps. htmd writes every row with as many cells as the widest
+/// one, so a row of thousands above thousands of rows is gigabytes.
+const MAX_COLUMNS: usize = 100;
+
+/// The text of the cells past [`MAX_COLUMNS`] joins the last one kept.
+fn cap_columns(doc: &Document) {
+    for row in doc.select("tr").nodes() {
+        let cells = cells(row);
+        if cells.len() > MAX_COLUMNS {
+            let (last, rest) = (&cells[MAX_COLUMNS - 1], &cells[MAX_COLUMNS..]);
+            let texts: Vec<String> = std::iter::once(last)
+                .chain(rest)
+                .map(|c| crate::dom::words(c))
+                .collect();
+            last.set_text(texts.join(" "));
+            rest.iter().for_each(|c| c.remove_from_parent());
+        }
+    }
+}
+
+/// htmd writes a header row's `<th>` and any other row's `<td>`, and only the first row of a
+/// `<thead>`: a row loses its name or shifts left. So the first row of a table with headers is
+/// its one header row, and every cell after it is data.
+// TODO: remove once https://github.com/letmutex/htmd/pull/183 and
+// https://github.com/letmutex/htmd/pull/185 are released and htmd is upgraded.
+fn keep_table_cells(doc: &Document) {
+    for table in doc.select("table").nodes() {
+        let parts = table.element_children();
+        let rows: Vec<_> = parts
+            .iter()
+            .flat_map(|p| match p.has_name("tr") {
+                true => vec![*p],
+                false => p.element_children(),
+            })
+            .filter(|row| row.has_name("tr") && !cells(row).is_empty())
+            .collect();
+        let headed = parts.iter().any(|p| p.has_name("thead"))
+            || (rows.iter()).any(|row| cells(row).iter().any(|c| c.has_name("th")));
+        if !headed {
+            continue;
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let kind = if i == 0 { "th" } else { "td" };
+            cells(row).iter().for_each(|c| c.rename(kind));
+        }
+        for thead in parts.iter().filter(|p| p.has_name("thead")) {
+            thead.rename("tbody");
+        }
+    }
+}
+
+/// Puts each caption above its table. htmd converts a table that has headers and no rows twice,
+/// caption and all, so tables nested in captions took 2^depth and hung the call.
+// TODO: file this with htmd and link the issue here; remove once it converts a caption once:
+// https://github.com/letmutex/htmd/blob/96d3cd6334d497a331481c5c46d050c301d8aa3c/src/element_handler/table.rs#L47-L55
+fn lift_captions(doc: &Document) {
+    for caption in doc.select("table > caption").nodes() {
+        if let Some(table) = caption.parent() {
+            // It goes with a table that [`FURNITURE`] removes later, not above it.
+            if table.is(FURNITURE) {
+                caption.remove_from_parent();
+                continue;
+            }
+            table.insert_before(caption);
+            caption.rename("div");
+            // Readability takes a captioned table for data, and must still.
+            table.set_attr("summary", "");
+        }
+    }
+}
+
+/// An app's root is marked hidden while a modal is open, and it still is the page. A closed modal
+/// is marked hidden too, so this holds only when no `main` or `h1` shows outside of them, and for
+/// what holds most of the page's text.
+fn unhide_the_page(doc: &Document) {
+    const PAGE: &str = "main, [role=main], h1";
+    const COVERS: &str = "[aria-hidden=true], dialog, [role=dialog], [role=alertdialog]";
+    let shows = |n: &NodeRef| !n.is(COVERS) && !n.ancestors_it(None).any(|a| a.is(COVERS));
+    if !doc.select(PAGE).nodes().iter().any(shows) {
+        let size = |n: &NodeRef| crate::dom::words(n).len();
+        let body: usize = doc.select("body").nodes().iter().map(size).sum();
+        for n in doc
+            .select(&format!("[aria-hidden=true]:has({PAGE})"))
+            .nodes()
+        {
+            if 2 * size(n) > body {
+                n.remove_attr("aria-hidden");
+            }
+        }
     }
 }
 
@@ -87,18 +219,53 @@ fn article(doc: &Document, url: &Url) -> Option<(String, usize)> {
 /// Links in the Markdown must work out of context, so each `href` becomes absolute; links that
 /// only run script go, and so do links within the page (skip links, footnote marks), whose URL
 /// would cost more than their text.
-fn absolutize(doc: &Document, url: &Url) {
+fn absolutize(doc: &Document, base: &Url) {
     for a in doc.select("a[href]").nodes() {
         let href = a.attr("href").unwrap_or_default();
         if href.starts_with('#') {
             a.remove_attr("href");
             continue;
         }
-        match url.join(&href) {
-            Ok(u) if matches!(u.scheme(), "http" | "https") => a.set_attr("href", u.as_str()),
+        match base.join(&href) {
+            Ok(u) if matches!(u.scheme(), "http" | "https" | "mailto" | "tel") => {
+                a.set_attr("href", u.as_str())
+            }
             _ => a.remove_attr("href"),
         }
     }
+}
+
+/// A link with no text that stays is named by its `aria-label`, its picture's `alt`, its
+/// `title` or the text that would go (`aria-hidden`, a button). One with none of these says
+/// nothing to a reader, and stops being a link. Pictures go.
+fn name_links(doc: &Document) {
+    for a in doc.select("a[href]").nodes() {
+        let link = Selection::from(*a);
+        let named: Vec<_> = std::iter::once(*a)
+            .chain(
+                (link.select("[aria-label], [alt], [title]").nodes())
+                    .iter()
+                    .copied(),
+            )
+            .collect();
+        let name = ["aria-label", "alt", "title"]
+            .iter()
+            .flat_map(|key| named.iter().filter_map(|n| n.attr(key)))
+            .map(|name| crate::dom::squash(&name))
+            .find(|name| !name.is_empty());
+        link.select(PICTURES).remove();
+        let text = crate::dom::words(a);
+        // What [`FURNITURE`] takes later would leave `[](url)`.
+        link.select(FURNITURE).remove();
+        if !crate::dom::words(a).is_empty() {
+            continue;
+        }
+        match name.or_else(|| Some(text).filter(|text| !text.is_empty())) {
+            Some(name) => a.set_text(name),
+            None => a.remove_attr("href"),
+        }
+    }
+    doc.select(PICTURES).remove();
 }
 
 /// A link around blocks (a news card: kicker, headline, summary) becomes a link around its text:
@@ -116,33 +283,51 @@ const BLOCKS: &str =
 
 fn to_markdown(html: &str) -> String {
     let md = htmd::HtmlToMarkdown::builder()
+        // Padding cells to line up columns lets one wide cell pad every row.
+        .options(htmd::options::Options {
+            pad_table_cells: false,
+            ..Default::default()
+        })
+        .add_handler(vec!["a"], link)
         .scripting_enabled(true)
         .build()
         .convert(html)
         .unwrap_or_default();
-    tidy(&plain_urls(&md))
+    tidy(&md)
 }
 
-/// Link URLs without htmd's backslash escapes (`\&`, `\(`): valid CommonMark, but an agent
-/// copies the URL as written. Parentheses become `%28` and `%29`, the same URL to a server.
-fn plain_urls(md: &str) -> String {
-    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        // A destination with at least one escape: escapes and plain characters up to a space or
-        // the closing parenthesis.
-        regex::Regex::new(r"\]\(((?:\\.|[^\s)\\])*\\.(?:\\.|[^\s)\\])*)").unwrap()
+/// A link as `[text](url "title")`, with the URL as written. htmd's own writes `\&` and `\(`,
+/// valid CommonMark that an agent copies as it reads it. What CommonMark or a table would read
+/// otherwise is percent-encoded, which is the same URL to a server.
+fn link(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let Some(href) = element.node.attr("href") else {
+        return Some(handlers.walk_children(element.node, element.context));
+    };
+    let inline = Context {
+        kind: ContextKind::Inline,
+        ..element.context
+    };
+    let mut text = handlers.walk_children_content(element.node, inline);
+    if !element.context.literal {
+        text = text.replace(['\r', '\n'], " ");
+    }
+    let mut url = String::with_capacity(href.len());
+    for c in href.chars() {
+        match c {
+            ' ' | '(' | ')' | '<' | '>' | '\\' | '|' => url += &format!("%{:02X}", u32::from(c)),
+            _ => url.push(c),
+        }
+    }
+    let title = element.node.attr("title").map_or_else(String::new, |t| {
+        let t = crate::dom::squash(&t)
+            .replace('\\', r"\\")
+            .replace('"', "\\\"");
+        format!(" \"{t}\"")
     });
-    LINK.replace_all(md, |c: &regex::Captures| {
-        let url = c[1]
-            .replace("\\(", "%28")
-            .replace("\\)", "%29")
-            .replace('\\', "");
-        format!("]({url}")
-    })
-    .into_owned()
+    Some(format!("[{text}]({url}{title})").into())
 }
 
-/// At most one blank line in a row, no trailing spaces, and table rows without the padding that
-/// lines up their columns: one wide cell would pad every row with hundreds of spaces.
+/// At most one blank line in a row, and no trailing spaces.
 fn tidy(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
     let mut blank = 0;
@@ -151,33 +336,10 @@ fn tidy(md: &str) -> String {
         if blank >= 2 {
             continue;
         }
-        if line.starts_with('|') {
-            out.push_str(&table_row(line));
-        } else {
-            out.push_str(line);
-        }
+        out.push_str(line);
         out.push('\n');
     }
     out.trim().to_owned()
-}
-
-/// `|  a   | --------- |` as `| a | --- |`.
-fn table_row(line: &str) -> String {
-    let cells: Vec<String> = line
-        .trim_matches('|')
-        .split('|')
-        .map(|c| {
-            let c = crate::dom::squash(c);
-            if !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':') {
-                let left = if c.starts_with(':') { ":" } else { "" };
-                let right = if c.ends_with(':') { ":" } else { "" };
-                format!("{left}---{right}")
-            } else {
-                c
-            }
-        })
-        .collect();
-    format!("| {} |", cells.join(" | "))
 }
 
 /// The part of `text` from character `start`, at most `max` characters long, cut at a line end
@@ -302,9 +464,261 @@ mod tests {
             "{md}"
         );
         assert!(!md.contains("&#10;"), "{md}");
-        assert!(
-            md.contains("| Name | Value |\n| --- | --- |\n| Rust |"),
-            "{md}"
+        assert!(md.contains("| Name | Value |\n| - | - |\n| Rust |"), "{md}");
+    }
+
+    /// On 2 MiB, a tokio worker's stack, as a tool call runs on: htmd and readability recurse,
+    /// and an overflow aborts the process.
+    #[test]
+    fn deep_nesting_keeps_its_text() {
+        let nestings = [
+            ("<div>", "</div>"),
+            ("<span><em>", "</em></span>"),
+            ("<blockquote>", "</blockquote>"),
+            ("<ul><li>", "</li></ul>"),
+            ("<table><tr><th>h</th></tr><tr><td>", "</td></tr></table>"),
+        ];
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                for (open, close) in nestings {
+                    let html = format!(
+                        "<body>{}deep <b>text</b>{}</body>",
+                        open.repeat(2000),
+                        close.repeat(2000)
+                    );
+                    for extract in [Extract::Auto, Extract::Page] {
+                        let md = convert(&html, &url(), extract, &[]).markdown;
+                        assert!(md.contains("deep"), "{open}: {md}");
+                        assert!(md.contains("text"), "{open}: {md}");
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// What a reader sees as content, inside what is usually furniture.
+    #[test]
+    fn keeps_content_that_looks_like_furniture() {
+        // A listing whose titles are each article's `header`.
+        let md = convert(
+            "<body><header>Blog name</header><article><header><h2><a href='/p/1'>First</a></h2>\
+             </header><p>Short.</p><footer>Filed in Rust</footer></article>\
+             <footer>Copyright</footer></body>",
+            &url(),
+            Extract::Auto,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "## [First](https://blog.test/p/1)\n\nShort.\n\nFiled in Rust"
+        );
+        // ASP.NET: the whole page is one form.
+        let md = convert(
+            "<body><form><h1>Prices</h1><p>Shoe: 90</p><select><option>Brazil</option></select>\
+             <textarea>draft</textarea><button>Buy</button></form></body>",
+            &url(),
+            Extract::Auto,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "# Prices\n\nShoe: 90");
+        // The app's root is marked hidden while a modal is open.
+        let md = convert(
+            "<body><div aria-hidden='true'><main><h1>Orders</h1><p>Order 7 shipped</p></main></div>\
+             <div>Subscribe?</div><span aria-hidden='true'>icon</span></body>",
+            &url(),
+            Extract::Auto,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "# Orders\n\nOrder 7 shipped\n\nSubscribe?");
+    }
+
+    #[test]
+    fn a_table_keeps_its_cells() {
+        let md = convert(
+            "<body><table><tr><th>Type</th><th>Default</th></tr>\
+             <tr><td>string | null</td><td><a href='/a|b'>x</a></td></tr></table>\
+             <pre><code>|  a  |</code></pre></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "| Type | Default |\n| - | - |\n| string \\| null | [x](https://blog.test/a%7Cb) |\
+             \n\n```\n|  a  |\n```"
+        );
+        // Every row is written with as many cells as the widest one.
+        let html = format!(
+            "<table><tr>{}</tr>{}</table>",
+            "<th>h</th>".repeat(3000),
+            "<tr><td>c</td></tr>".repeat(1000)
+        );
+        let md = convert(&html, &url(), Extract::Page, &[]).markdown;
+        assert!(md.len() < 500_000, "{}", md.len());
+        assert_eq!(md.matches('h').count(), 3000);
+    }
+
+    #[test]
+    fn a_table_keeps_row_headers_and_header_rows() {
+        let html = "<table><thead><tr><td></td><th colspan=2>Change</th></tr>\
+            <tr><th>Memory</th><th>Week</th><th>Month</th></tr></thead>\
+            <tbody><tr><th scope=row>8 GB</th><td>+16%</td><td>+30%</td></tr></tbody></table>\
+            <table><caption>People</caption><tr></tr><tr><th>Name</th><td>Ada</td></tr><tr><th>Born</th><td>1815</td></tr></table>";
+        let md = convert(html, &url(), Extract::Page, &[]).markdown;
+        assert_eq!(
+            md,
+            "|   | Change |   |\n| - | - | - |\n| Memory | Week | Month |\n| 8 GB | +16% | +30% |\n\n\
+             People\n\n| Name | Ada |\n| - | - |\n| Born | 1815 |"
+        );
+    }
+
+    #[test]
+    fn a_hidden_input_or_form_in_a_row_is_not_a_cell() {
+        let html = format!(
+            "<table><tr><th>A</th><th>B</th></tr><tr><input type=hidden><form></form>{}\
+             <td>1</td><td>2</td></tr></table>",
+            "<input type=hidden>".repeat(100)
+        );
+        let md = convert(&html, &url(), Extract::Page, &[]).markdown;
+        assert_eq!(md, "| A | B |\n| - | - |\n| 1 | 2 |");
+    }
+
+    #[test]
+    fn captions_nested_in_captions_do_not_hang() {
+        // htmd converted each level twice, so 40 levels took 2^40 conversions.
+        let html = "<table><caption><math><th></th></math>".repeat(40) + "Prices";
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sent.send(convert(&html, &url(), Extract::Page, &[]).markdown));
+        let md = got.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(md.expect("the conversion hangs").contains("Prices"));
+    }
+
+    #[test]
+    fn a_closed_modal_stays_hidden() {
+        let page = |body: &str| convert(body, &url(), Extract::Page, &[]).markdown;
+        assert_eq!(
+            page(
+                "<body><h1>Shop</h1><div role=dialog aria-hidden=true>\
+                 <h1 class=modal-title>Subscribe</h1></div></body>"
+            ),
+            "# Shop"
+        );
+        // An open modal with a title of its own does not stand for the page behind it.
+        assert_eq!(
+            page(
+                "<body><div aria-hidden=true><h1>Orders</h1><p>Order 7 has shipped.</p></div>\
+                 <div role=dialog><h1>Subscribe</h1></div></body>"
+            ),
+            "# Orders\n\nOrder 7 has shipped.\n\n# Subscribe"
+        );
+        // A page with no `h1` of its own.
+        assert_eq!(
+            page(
+                "<body><p>Shoes, socks and hats for all.</p>\
+                 <div aria-hidden=true><h1>Subscribe</h1></div></body>"
+            ),
+            "Shoes, socks and hats for all."
+        );
+    }
+
+    #[test]
+    fn a_removed_table_takes_its_caption() {
+        let md = convert(
+            "<body><p>Shop</p><table role=navigation><caption>Menu</caption><tr><th>a</th></tr>\
+             </table><table aria-hidden=true><caption>Ghost</caption></table></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "Shop");
+    }
+
+    #[test]
+    fn a_link_is_not_left_without_text() {
+        let md = convert(
+            "<body><p><a href='/a'><span aria-hidden=true>Read more</span></a></p>\
+             <p><a href='/b'><button>Buy</button></a></p>\
+             <p><a href='/c' aria-label='Close'><span aria-hidden=true>x</span></a></p>\
+             <p><a href='/gh' title='GitHub'><i class='icon'></i></a></p></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "[Read more](https://blog.test/a)\n\n[Buy](https://blog.test/b)\n\n\
+             [Close](https://blog.test/c)\n\n[GitHub](https://blog.test/gh \"GitHub\")"
+        );
+    }
+
+    #[test]
+    fn links_resolve_against_the_base_element() {
+        let md = convert(
+            "<head><base href='/docs/'></head><body><a href='b'>B</a></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "[B](https://blog.test/docs/b)");
+    }
+
+    #[test]
+    fn a_picture_link_is_named_by_its_alt_or_label() {
+        let md = convert(
+            "<body><p><a href='/p/1'><img alt='Red shoe' src='s.png'></a></p>\
+             <p><a href='/gh' aria-label='GitHub'><svg><title>Logo</title></svg></a></p>\
+             <p><a href='/cart'><img alt='icon'>Cart</a></p>\
+             <p><a href='/x'><img src='y.png'></a></p><img alt='Banner'></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "[Red shoe](https://blog.test/p/1)\n\n[GitHub](https://blog.test/gh)\n\n\
+             [Cart](https://blog.test/cart)"
+        );
+    }
+
+    #[test]
+    fn keeps_mail_and_phone_links() {
+        let md = convert(
+            "<body><a href='mailto:ana@blog.test'>Write</a> <a href='tel:+551140000000'>Call</a></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "[Write](mailto:ana@blog.test) [Call](tel:+551140000000)"
+        );
+    }
+
+    #[test]
+    fn code_keeps_its_backslashes() {
+        let md = convert(
+            r"<body><pre><code>re = '[a](\d+\.)'</code></pre>
+              <p>Or <code>x[0](\n)</code>, or <a href='tel:+55 11'>call</a>.</p></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "```\nre = '[a](\\d+\\.)'\n```\n\nOr `x[0](\\n)`, or [call](tel:+55%2011)."
         );
     }
 

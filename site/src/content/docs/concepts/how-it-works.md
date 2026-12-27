@@ -142,6 +142,8 @@ no restart.
   [CSRF tokens](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#csrf-tokens)).
 - Response bodies stream through, so SSE, long polling and streamable HTTP MCP work. WebSocket
   connections are not supported: ssoxy answers them `501`.
+- `TRACE` and `TRACK` get `405`: a server that answers them echoes the request back, your
+  session's cookies with it.
 
 ## Errors ssoxy answers itself
 

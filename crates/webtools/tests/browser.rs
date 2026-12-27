@@ -265,7 +265,8 @@ async fn the_session_stays_on_its_hosts() {
             "url": "http://127.0.0.1:{}/echo?q={{query}}", "redirects": ["/redir"]}}]}}"#,
         lab.port
     );
-    let web = Web::new(browser.clone(), Sites::parse(&lab_site).unwrap(), &[]);
+    let web =
+        Web::new(browser.clone(), Sites::parse(&lab_site).unwrap(), &[]).loading_this_machine();
     let to = lab.url("localhost", "/echo?via=listed");
     let listed = lab.url("127.0.0.1", &format!("/redir?via=listed&to={to}"));
     let got = web
@@ -435,7 +436,7 @@ async fn a_listed_extension_runs_in_ssoxys_own_browser_and_a_folder_it_cant_load
     ]);
     // `fetch` loads a host outside `allow` in a private context, and says what the browser
     // started with in its answer.
-    let web = Web::new(browser.clone(), site, &[]);
+    let web = Web::new(browser.clone(), site, &[]).loading_this_machine();
     let url = lab.url("127.0.0.1", "/echo");
     let got = web
         .fetch(url.as_str(), Extract::Page, 0, 1000)
@@ -502,7 +503,8 @@ async fn a_windows_folder_written_with_forward_slashes_loads() {
         browser.clone(),
         Sites::parse(r#"{"entries": []}"#).unwrap(),
         &[],
-    );
+    )
+    .loading_this_machine();
     let url = lab.url("127.0.0.1", "/echo");
     let got = web
         .fetch(url.as_str(), Extract::Page, 0, 1000)

@@ -176,6 +176,11 @@ impl Failure {
                                 ..h.0.clone()
                             })
                     })
+                    .or_else(|| {
+                        cause
+                            .downcast_ref::<crate::browser::Unread>()
+                            .map(|u| u.0.clone())
+                    })
                     .or_else(|| cause.downcast_ref::<Refusal>().map(Failure::from))
                     .or_else(|| {
                         let usage = cause.downcast_ref::<ssoxy_core::output::Usage>()?;
@@ -221,9 +226,9 @@ impl Failure {
 pub(crate) const EXTENSION_REFUSED: &str =
     "the user hasn't allowed the site in the ssoxy extension";
 
-/// `cause` as a failure when it is a refusal of a site the user hasn't allowed: by ssoxy's own
-/// `allow` list or by the extension (ADR 0040). It is `site_not_allowed`, which is the user's to
-/// fix, so a command exits 1 for it, as for a sign-in.
+/// `cause` as a failure when it is a refusal of a site the user hasn't allowed, by ssoxy's own
+/// `allow` list or by the extension (ADR 0040), or of a request their `limits` don't permit (ADR
+/// 0092). Either is the user's to change, so a command exits 1 for it, as for a sign-in.
 fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     if let Some(n) = cause.downcast_ref::<ssoxy_core::allow::NotAllowed>() {
         let host = &n.host;
@@ -239,6 +244,26 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
                 .user(format!(
                     "should ssoxy use your browser session for {host}? If so, run `{}`",
                     ssoxy_core::allow::add_command(host)
+                )),
+        );
+    }
+    if let Some(n) = cause.downcast_ref::<ssoxy_core::limits::NotPermitted>() {
+        let message = format!(
+            "`limits` in {} narrows {}: {}",
+            n.file.display(),
+            n.host,
+            n.why
+        );
+        return Some(
+            Failure::new(Code::NotPermitted, message)
+                .host(&n.host)
+                .agent(
+                    "Tell the user (see `user`); don't change ssoxy's config or try another way.",
+                )
+                .user(format!(
+                    "your `limits` keep ssoxy from that on {}: widen them in the config file if \
+                     it should be possible",
+                    n.host
                 )),
         );
     }

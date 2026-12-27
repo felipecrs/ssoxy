@@ -69,8 +69,9 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `allow` | `ssoxy allow add` and `remove`, "Allow always" in a dialog, and your yes to `request_access` | `command`, `hosts`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui set <key>` for a key at the top of the config file (`tui set web.method`) and `tui site set <key>` for a site's (`tui site set browser`): the key, never the value | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
-| `reload` | a running `ssoxy mcp` that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
+| `reload` | a running `ssoxy mcp`, with or without a site, that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tool` | each call of an MCP tool of `ssoxy mcp` with no site | `tool`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
+| `unread` | `ssoxy web` and `ssoxy mcp`, when a page of a site you haven't allowed couldn't be read with [no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) either, so the call ended as `site_not_allowed` | `command`, `host`, `why` (such as `a captcha or bot check`; left out when it was never tried) |
 | `action` | [an action](/web/actions/) | see below |
 
 `ssoxy log`, `schema`, `tui`, `allow list`, `shim list`, `mcp config` and `web catalog list` only
@@ -110,7 +111,7 @@ or a cookie.
 | `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
 | `client` | Your MCP host's name, when it gave one. |
 | `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
-| `tiers` | On a `tool` line: what loaded the call's pages, as the answer's `via.tiers` says: `quiet` (an HTTP request: under `cookies` and `capture`, or under `extension` for a site not allowed there, with no session), `browser`, or both. Left out when no page loaded (they came from the cache). A `web` line of the command line doesn't have it: its `--json` answer does. |
+| `tiers` | On a `tool` line: what loaded the call's pages, as the answer's `via.tiers` says: `quiet` (an HTTP request: under `cookies` and `capture`, or under `extension` for a site not allowed there, with no session), `browser` (under `extension`, your browser, or for such a site ssoxy's own, with no session), or both. Left out when no page loaded (they came from the cache). A `web` line of the command line doesn't have it: its `--json` answer does. |
 | `outcome` | `running` or `waiting` (see above); `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
 | `error` | The [error code](/web/errors/) of a failure, such as `site_not_allowed`: never its message. |
 | `exit` | The exit code, as [exit codes](/reference/exit-codes/) lists them. |

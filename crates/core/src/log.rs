@@ -541,6 +541,33 @@ pub fn say_now(path: &Path) -> Result<()> {
     }
 }
 
+/// The `unread` event (ADR 0094): a page `ssoxy web` did not read, since the user hasn't allowed its
+/// site in the extension and no read without their session answered. The list of what to allow.
+#[derive(Debug, Serialize)]
+struct Unread<'a> {
+    at: Timestamp,
+    command: &'a str,
+    host: &'a str,
+    /// Why the read without a session didn't answer, in ssoxy's own words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'a str>,
+}
+
+/// Writes an [`Unread`] line. Only a host and ssoxy's own words are written.
+pub fn unread(host: &str, why: Option<&str>) {
+    let Some(sink) = sink() else {
+        return;
+    };
+    let line = Unread {
+        at: Timestamp::now(),
+        command: &sink.began.command,
+        host,
+        why,
+    };
+    // A record only: not worth failing the call that has its own failure to report.
+    let _ = append(&sink.path, "unread", &line);
+}
+
 /// The `tool` event: one call of an MCP tool of `ssoxy mcp`, written when it ends.
 #[derive(Debug, Serialize)]
 pub struct Tool<'a> {
@@ -619,6 +646,12 @@ mod tests {
             last.get("host").is_none(),
             "the command's own host, which it has none of"
         );
+        unread("shop.example.com", Some("a captcha or bot check"));
+        let last = lines().pop().unwrap();
+        assert_eq!(last["event"], "unread");
+        assert_eq!(last["command"], "mcp");
+        assert_eq!(last["host"], "shop.example.com");
+        assert_eq!(last["why"], "a captcha or bot check");
     }
 
     #[test]
@@ -635,7 +668,7 @@ mod tests {
         append(
             &file,
             "action",
-            &serde_json::json!({"at": "t", "site": "gog"}),
+            &serde_json::json!({"at": "t", "site": "shop"}),
         )
         .unwrap();
         append(&file, "other", &serde_json::json!({"at": "u"})).unwrap();
@@ -798,10 +831,10 @@ mod tests {
     #[test]
     fn an_address_loses_its_query_fragment_and_password() {
         let r = redact_url;
-        assert_eq!(r("https://www.gog.com/a/b"), "https://www.gog.com/a/b");
+        assert_eq!(r("https://shop.test/a/b"), "https://shop.test/a/b");
         assert_eq!(
-            r("https://www.gog.com/a?token=s3cret&x=1#frag"),
-            "https://www.gog.com/a?…"
+            r("https://shop.test/a?token=s3cret&x=1#frag"),
+            "https://shop.test/a?…"
         );
         assert_eq!(
             r("https://user:pw@h.example:8443/p?q"),

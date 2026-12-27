@@ -81,10 +81,15 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
     let (mut failed, mut blocked) = (false, false);
     for p in &chosen {
         let label = crate::label(&p.profile);
-        let request = ReadRequest::browser("firefox")
-            .profile(p.profile.profile_id.as_str())
-            .include_session();
-        let snapshot = match rookie_cookies::read(request) {
+        let request = || ReadRequest::browser("firefox").profile(p.profile.profile_id.as_str());
+        // A read succeeds when any of its sources does and says nothing of the others, so the
+        // database is read on its own too: without it, the session store alone looks like a whole
+        // profile with no login.
+        // TODO: drop the read of `store` once rookie-cookies says which source it could not read
+        // (the upstream issue is drafted, to be filed by the owner).
+        let store = p.sources.iter().any(|s| s.role.as_str() == "persistent");
+        let store = store.then(|| rookie_cookies::read(request())).transpose();
+        let snapshot = match store.and_then(|_| rookie_cookies::read(request().include_session())) {
             Ok(snapshot) => snapshot,
             Err(e) => {
                 let files = std::iter::once(crate::path(&p.profile))

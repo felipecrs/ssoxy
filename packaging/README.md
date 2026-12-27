@@ -233,8 +233,8 @@ printed 0.17.0. `cargo install --locked ssoxy` built the registry's copies on Wi
 environment, MSBuild's NASM step failed ("Your environment block is 66562 bytes long", its limit
 is 65535, the rest being the variables Cargo sets for the build script). `cargo install` of 0.17.0
 needs Rust 1.100 or later (1.99.1 fails on `str::trim_prefix`), which the crates don't declare as
-`rust-version`. Not tested: Linux or macOS builds from the registry's copies, and the other binstall
-targets.
+`rust-version`. Releases after it need 1.101 (`CommandExt::inherit_handles`, Windows). Not tested:
+Linux or macOS builds from the registry's copies, and the other binstall targets.
 
 ## npm
 

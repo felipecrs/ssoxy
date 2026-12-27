@@ -29,7 +29,7 @@ pub enum Effect {
     LoadsPages,
     /// Writes or removes files, registry keys or config on this machine.
     WritesFiles,
-    /// Acts on a site in your account, such as claiming a game. It asks you first.
+    /// Acts on a site in your account, such as activating coupons. It asks you first.
     ChangesAccounts,
     /// Keeps running and serves MCP or HTTP until it is stopped.
     Serves,
