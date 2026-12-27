@@ -5037,6 +5037,7 @@ pub(crate) mod tests {
                 width,
                 height,
                 cut: false,
+                left_out: None,
             })),
             ..Page::from_html(url, "<main class=\"panel\">CPU 41%</main>")
         }

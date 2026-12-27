@@ -89,7 +89,7 @@ tool of its own, which an agent calls when text won't do, and `fetch` stays the 
   as pixels is. Tracked in [#335](https://github.com/felipecrs/ssoxy/issues/335).
 - **Scrolling to load lazy images before a full-page picture.** It reads a page the way a person
   doesn't (the page sees the scrolls), and a picture that lacks the images below the window says so
-  in the docs. Not built.
+  in the docs. Not built. Since 2026-12-27 it is: see the second addendum.
 
 ## Consequences
 
@@ -236,3 +236,36 @@ request it got:
 Not verified: Brave, Edge and Vivaldi (the call is CDP's, which every Chromium has; the test runs
 in CI with Chrome on Linux, macOS and Windows); a system that is light, which the test doesn't
 need (its unset case compares what the page read with what it drew).
+
+## Addendum (2026-12-27): a full page that scrolls inside an element
+
+For [#334](https://github.com/felipecrs/ssoxy/issues/334): `full_page` took the document's height,
+so an app that scrolls a box of its own gave the window, and what loads only when seen was missing.
+
+- **One pane holds the page** when the document is no taller than the window and exactly one visible
+  scroll container takes a quarter of the window or more, and takes over half of it. A narrow menu doesn't
+  count; two panes side by side do, and neither is picked. A container inside another counts as the
+  outer one.
+- **The window grows by what the pane hides**, and the picture is the page's, as before. A box whose
+  height follows the window's grows to show all it holds, what loads when seen loads, and no style
+  of the page is touched. A box that gains less than half of what the window did (a fixed or capped
+  height) has the window put back, or most of the picture would be blank. One of a share of the
+  window's (`70vh`) stays partly cut.
+  Lengths set from the window's height (`vh`) grow too.
+- **No pane to pick** keeps the old picture, with a warning when a container takes a quarter or more.
+  `selector` with `full_page`, which ignored `full_page` before, grows the window by what the matched
+  element hides, whatever the document's height.
+- **Without a `selector`, a document taller than the window is not grown** (a `100vh` banner would
+  fill the picture), locked with `overflow: hidden` or not. It is scrolled through once, a window at a time, at most 6,000 pixels, and back to the top. This reverses the
+  alternative above: `loading=lazy` images could be asked for without scrolling (they are set to
+  `eager`, so that the picture waits for them), but a box a script paints once an
+  `IntersectionObserver` sees it stayed empty in the test without the scroll.
+- **Bounded.** The window grows once and the scroll stops at 6,000 pixels, so a list without end
+  stops. `warnings` says when the pane still scrolls afterwards. Only the pane is looked at again: a
+  container inside it, one under a quarter of the window, or a child of the element `selector` names
+  can be cut with no warning. Looking at every container again is more code for cases no issue has
+  shown.
+
+`crates/webtools/tests/screenshot.rs` covers each case in Chrome 159 on Windows 11: pictures with
+`full_page` of its local pages took 3.0 to 5.5 seconds, where the window's took 2.6 to 3.7. Not
+verified: a real app, and a pane inside a frame or a shadow root, which is not looked for.

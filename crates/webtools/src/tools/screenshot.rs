@@ -148,6 +148,9 @@ impl<B: Browse> Web<B> {
                      its top left."
                 ));
             }
+            if let Some(left_out) = shot.left_out {
+                note(left_out.to_owned());
+            }
             Ok(Screenshot {
                 url: crate::page::address(&page.url, super::URL_MAX),
                 title: crate::page::line(&page.title, super::TITLE_MAX),
