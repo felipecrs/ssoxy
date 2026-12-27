@@ -1575,6 +1575,10 @@ pub fn check_cli(cli: &clap::Command) {
             let Some(long) = long.get_long() else {
                 continue;
             };
+            // Only without SITE, so there is no site to hold it: `web.render` does.
+            if (name, long) == ("mcp", "render") {
+                continue;
+            }
             let held = match key_path(long).as_slice() {
                 [key] => keys.contains_key(*key),
                 ["capture", key] => capture.contains_key(*key),

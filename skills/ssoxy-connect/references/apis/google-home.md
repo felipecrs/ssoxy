@@ -24,7 +24,7 @@ control tool: no call that changes a device is known, and write tools are not su
 
 ## Turn it on
 
-1. `ssoxy allow add googlehomefoyer-pa.clients6.google.com`. A running `ssoxy web mcp` picks it up
+1. `ssoxy allow add googlehomefoyer-pa.clients6.google.com`. A running `ssoxy mcp` picks it up
    by itself ([reload](https://ssoxy.felipecrs.com/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs));
    if reload is off, restart the server. Name the host: a wildcard such as `*.google.com` covers
    it, but serves these tools only once the key of step 3 is set too. With the `extension` method,

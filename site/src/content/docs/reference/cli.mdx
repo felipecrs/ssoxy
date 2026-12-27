@@ -17,10 +17,10 @@ Usage: ssoxy <COMMAND>
 
 Commands:
   run        Run a command with a loopback proxy that attaches your browser session for SITE
-  mcp        Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session for its site attached to every request. With --port, serve it over HTTP instead
+  mcp        ssoxy's MCP server on stdio, for any MCP host: web search, pages, the API tools, and tools that say what ssoxy may do and ask you for more. With SITE, serve the remote MCP server there instead, with your browser session for its site attached to every request, over HTTP with --port
   cookies    Print the names (never values) of the cookies ssoxy would send to SITE, and warn when none looks like a login
   request    Make one HTTP request to a site with your browser session, as curl would, and print the answer. Exits 22 when the server answers 400 or more, and 1 when your session expired and you have to sign in
-  web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
+  web        Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy mcp` serves them to an MCP host
   allow      The sites that may use your session, in `allow` in the config file: `run`, `mcp`, `request`, `cookies` and `web` read your session only for a host that is in it, with every method
   setup      Check that ssoxy works, and say in plain words what is missing: which browsers have its native messaging host, whether the extension is connected in each, and which of your sites it may read. With --browser, also register the host for that browser and add the extension to it from its store, or with `--unpacked` write it for you to load unpacked. Run it once per browser, and again after an upgrade
   uninstall  Remove a browser's native messaging host registration and the entry that adds the extension from its store, and the extension's unpacked files once no browser is registered
@@ -149,9 +149,9 @@ The capture method:
 ## `ssoxy mcp`
 
 ```text
-Serve the remote MCP server at SITE on stdio, for any MCP host, with your browser session for its site attached to every request. With --port, serve it over HTTP instead
+ssoxy's MCP server on stdio, for any MCP host: web search, pages, the API tools, and tools that say what ssoxy may do and ask you for more. With SITE, serve the remote MCP server there instead, with your browser session for its site attached to every request, over HTTP with --port
 
-Usage: ssoxy mcp [OPTIONS] <SITE>
+Usage: ssoxy mcp [OPTIONS] [SITE]
        ssoxy mcp <COMMAND>
 
 Commands:
@@ -159,8 +159,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Arguments:
-  <SITE>
-          The remote MCP server: a name in the config file, or its endpoint, e.g. https://mcp.example.org/mcp An `Option` that is `required`: clap's `subcommand_negates_reqs` (`ssoxy mcp config`) can't make a derived `Url` absent without failing to build the struct
+  [SITE]
+          The remote MCP server: a name in the config file, or its endpoint, e.g. https://mcp.example.org/mcp. Without it, ssoxy serves its own tools: web search, pages, the API tools, and what ssoxy may do
 
 Options:
       --login-url <LOGIN_URL>
@@ -190,6 +190,11 @@ Options:
 
       --port <PORT>
           Serve over HTTP at http://127.0.0.1:PORT/mcp instead of on stdio, for MCP hosts that connect to a URL. Hosts sign in through ssoxy's own page, with your browser session for the site. The port is fixed, so a host's configuration can hold it; 0 picks a free one. Not for the `capture` method, which takes the screen
+
+      --render <RENDER>
+          Without SITE: the browser ssoxy starts, without a window, to load the pages of the web tools, as `ssoxy web --render` does
+          
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
 
       --method <METHOD>
           How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy setup --help`), and `capture` copies it on screen through the browser's DevTools (experimental, for stdio only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
@@ -378,12 +383,11 @@ Options:
 ## `ssoxy web`
 
 ```text
-Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy web mcp` serves them to an MCP host
+Web search, pages as Markdown, and product, stay, flight, cashback and points promotion search, all loaded by your own browser. `ssoxy mcp` serves them to an MCP host
 
 Usage: ssoxy web <COMMAND>
 
 Commands:
-  mcp         Serve the tools on stdio, for any MCP host
   search      Search the web
   fetch       Print a page as Markdown
   probe       Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
@@ -401,58 +405,6 @@ Commands:
 Options:
   -h, --help
           Print help
-```
-
-### `ssoxy web mcp`
-
-```text
-Serve the tools on stdio, for any MCP host
-
-Usage: ssoxy web mcp [OPTIONS]
-
-Options:
-      --method <METHOD>
-          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
-
-          Possible values:
-          - cookies:   Read the browser's cookie store
-          - extension: Ask the ssoxy extension in your running browser
-          - capture:   Copy the session on screen through the browser's DevTools (experimental)
-
-      --browser <BROWSER>
-          The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
-          
-          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
-
-      --render <RENDER>
-          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
-          
-          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
-
-      --notify <NOTIFY>
-          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
-
-          Possible values:
-          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
-          - always
-          - never
-          
-          [env: SSOXY_NOTIFY]
-          [default: auto]
-
-      --ask <ASK>
-          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
-
-          Possible values:
-          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
-          - always
-          - never
-          
-          [env: SSOXY_ASK]
-          [default: auto]
-
-  -h, --help
-          Print help (see a summary with '-h')
 ```
 
 ### `ssoxy web search`
