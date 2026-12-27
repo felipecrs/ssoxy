@@ -1,19 +1,17 @@
-//! The read-only half of an action: what it could be done to right now, from a rendered page or
-//! a public JSON endpoint, with each item's state as the recipe defines it.
+//! The read-only half of an action: what it could be done to right now, from a rendered page,
+//! with each item's state as the recipe defines it.
 use crate::actions::guard::{self, Snapshot, matches};
-use crate::actions::recipe::{Action, Cond, Field, JsonList, List, PageList, fill, fill_url};
+use crate::actions::recipe::{Action, Field, List, PageList, fill_url};
 use anyhow::Result;
 use dom_query::{Document, NodeRef, Selection};
-use jiff::Timestamp;
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 /// The state of an item the action can be run on. Recipes name the others (`done`, `none`).
 pub const OPEN: &str = "open";
 
-/// One thing the action could be done to: a game to claim, a store's cashback.
+/// One thing the action could be done to: a coupon, a store's cashback.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Item {
     pub id: String,
@@ -23,7 +21,7 @@ pub struct Item {
     /// Until when the item can be acted on, as the site writes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
-    /// The site's own words about what acting implies, such as GOG's marketing opt-in.
+    /// The site's own words about what acting implies, such as a marketing opt-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     /// `open` when the action can be run on it; otherwise the recipe's name for why not.
@@ -62,11 +60,8 @@ pub struct Listed {
 
 /// The URL the list reads, with the params filled in.
 pub fn url(list: &List, params: &BTreeMap<String, String>) -> Result<Url> {
-    let t = match list {
-        List::Page(p) => &p.url,
-        List::Json(j) => &j.url,
-    };
-    fill_url(t, &BTreeMap::new(), params)
+    let List::Page(p) = list;
+    fill_url(&p.url, &BTreeMap::new(), params)
 }
 
 /// Reads a rendered page; relative links resolve against the page's URL. Open items and the
@@ -101,7 +96,7 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
         let count = if state == OPEN { &mut open } else { &mut other };
         if *count < MAX_ITEMS
             && let Some(mut item) = item(fields, state)
-            // The same thing shows in several rows of some pages (Luna's "top" and "all").
+            // The same thing shows in several rows of some pages (a "top" row and an "all" row).
             // By the id the page gave, not the one shown: two cut alike are still two.
             && !items.iter().any(|i| i.fields.get("id") == item.fields.get("id"))
         {
@@ -191,50 +186,11 @@ pub fn signed_in(action: &Action, doc: &Document) -> Option<bool> {
     action.signed_out.as_ref().map(|t| matches(&root, t) == 0)
 }
 
-/// Reads a public JSON endpoint's answer, keeping the items whose conditions hold at `now`.
-pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
-    let rows = body
-        .pointer(&list.each)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let items = rows
-        .iter()
-        .filter(|row| list.when.iter().all(|c| holds(c, row, now)))
-        .filter_map(|row| {
-            let mut fields = BTreeMap::new();
-            for (name, pointers) in &list.fields {
-                if let Some(v) = pointers.iter().find_map(|p| scalar(row.pointer(p)?)) {
-                    fields.insert(name.clone(), v);
-                }
-            }
-            for (name, t) in &list.templates {
-                let v = fill(t, &fields);
-                // A template with a field the item lacks makes nothing.
-                if !v.contains('{') {
-                    fields.insert(name.clone(), v);
-                }
-            }
-            let state = list
-                .states
-                .iter()
-                .find(|(_, conds)| conds.iter().all(|c| holds(c, row, now)))
-                .map_or(OPEN, |(s, _)| s.as_str());
-            item(fields, state)
-        })
-        .take(MAX_ITEMS)
-        .collect();
-    Listed {
-        items,
-        signed_in: None,
-    }
-}
-
-/// The most items a list read returns. The built-in lists hold up to 11 (Luna's).
+/// The most items a list read returns.
 pub const MAX_ITEMS: usize = 50;
 
-/// The most of an item's id or link the agent reads: real links run past 200 characters
-/// (Luna's reach 222), and the query can be what tells items apart.
+/// The most of an item's id or link the agent reads: real links run past 200 characters, and
+/// the query can be what tells items apart.
 const LINK_SHOWN: usize = 500;
 
 fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
@@ -295,19 +251,9 @@ fn spaced(n: &NodeRef) -> String {
 }
 
 fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
-    let (css, attr, strip, join) = match f {
-        Field::Text(css) => (Some(css.as_str()), None, None, None),
-        Field::Full {
-            css,
-            attr,
-            strip,
-            join,
-        } => (
-            css.as_deref(),
-            attr.as_deref(),
-            strip.as_deref(),
-            join.as_deref(),
-        ),
+    let (css, attr, join) = match f {
+        Field::Text(css) => (Some(css.as_str()), None, None),
+        Field::Full { css, attr, join } => (css.as_deref(), attr.as_deref(), join.as_deref()),
     };
     let found: Vec<NodeRef> = match css {
         None => vec![*node],
@@ -327,9 +273,7 @@ fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
             None if join.is_some() => spaced(n),
             None => squash(&n.text()),
         };
-        let v = strip
-            .map_or(v.as_str(), |s| v.strip_suffix(s).unwrap_or(&v))
-            .trim();
+        let v = v.trim();
         (!v.is_empty()).then(|| v.to_owned())
     });
     match join {
@@ -345,36 +289,6 @@ pub fn squash(s: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn scalar(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
-fn holds(c: &Cond, row: &Value, now: Timestamp) -> bool {
-    let v = row.pointer(&c.pointer).filter(|v| !v.is_null());
-    if let Some(want) = &c.equals
-        && v != Some(want)
-    {
-        return false;
-    }
-    if let Some(past) = c.past {
-        let Some(at) = v
-            .and_then(Value::as_str)
-            .and_then(|s| s.parse::<Timestamp>().ok())
-        else {
-            return false;
-        };
-        if (at <= now) != past {
-            return false;
-        }
-    }
-    true
 }
 
 #[cfg(test)]

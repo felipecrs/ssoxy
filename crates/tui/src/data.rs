@@ -515,7 +515,7 @@ pub mod tests {
         "\n",
         r#"{"event":"run","at":"2026-12-10T11:40:00Z","command":"run","host":"old.example.com","outcome":"exited","exit":3,"duration_ms":60000}"#,
         "\n",
-        r#"{"event":"action","at":"2026-12-10T11:59:00Z","site":"gog","action":"claim_free_games","item":"A game","host":"claude-code","url":"https://www.gog.com/x?code=SECRET","outcome":"done"}"#,
+        r#"{"event":"action","at":"2026-12-10T11:59:00Z","site":"meliuz","action":"activate_cashback","item":"A store","host":"claude-code","url":"https://www.meliuz.com.br/x?code=SECRET","outcome":"done"}"#,
         "\n",
     );
 
@@ -536,9 +536,9 @@ pub mod tests {
         assert!(fetch.text.contains("\"cookie\": \"…\""), "{}", fetch.text);
         assert!(fetch.text.contains("?…"), "{}", fetch.text);
         let action = Event::of(&lines[7], false);
-        assert_eq!(action.what, "gog claim_free_games");
+        assert_eq!(action.what, "meliuz activate_cashback");
         assert_eq!(action.client, "claude-code");
-        assert_eq!(action.host, "www.gog.com");
+        assert_eq!(action.host, "www.meliuz.com.br");
         assert!(action.text.is_empty());
         assert!(!Event::of(&lines[4], false).is_problem());
     }

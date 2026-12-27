@@ -175,7 +175,7 @@ pub(crate) const CHALLENGE: &str = "iframe[src*='recaptcha'][src*='bframe'], \
 
 const CHALLENGE_TITLE: &[&str] = &["just a moment", "attention required", "robot check"];
 const CHALLENGE_PATH: &[&str] = &["/sorry/", "/captcha", "/challenge"];
-const SIGNIN_PATH: &[&str] = &["/login", "/signin", "/sign-in", "/ap/signin", "/id/login"];
+const SIGNIN_PATH: &[&str] = &["/login", "/signin", "/sign-in", "/ap/signin"];
 
 /// Payment providers' hosts and their subdomains: a page or a frame there is a payment.
 const PAYMENT_HOSTS: &[&str] = &[
@@ -693,7 +693,7 @@ mod tests {
         ] {
             assert!(payment_host(&Url::parse(u).unwrap()), "{u}");
         }
-        for u in ["https://notstripe.com/", "https://store.epicgames.com/"] {
+        for u in ["https://notstripe.com/", "https://shop.test/"] {
             assert!(!payment_host(&Url::parse(u).unwrap()), "{u}");
         }
     }

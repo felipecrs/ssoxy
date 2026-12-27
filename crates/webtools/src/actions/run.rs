@@ -178,7 +178,7 @@ async fn steps<T: Tab>(
                     return failed(format!("the frame `{css}` is outside this action's sites"));
                 }
                 tab.enter_frame(css).await?;
-                // A frame shows its initial about:blank until its own page commits: Epic's
+                // A frame shows its initial about:blank until its own page commits: a store's
                 // checkout, entered as soon as its dialog shows, did (2026-12-04).
                 let end = Instant::now() + WAIT;
                 let page = loop {

@@ -221,7 +221,7 @@ pub enum Command {
         command: CatalogCommand,
     },
     /// Act for yourself on a site, as an agent would through `list_actions` and `run_action`:
-    /// claim a free game, turn on cashback at a store.
+    /// activate coupons, turn on cashback at a store.
     Actions {
         #[command(subcommand)]
         command: ActionsCommand,
@@ -310,7 +310,7 @@ pub enum CatalogCommand {
 pub enum ActionsCommand {
     /// Every entry's actions, or what an entry's actions could be done to now.
     List {
-        /// A catalog entry with actions, such as gog or meliuz. Without it, every action, and no
+        /// A catalog entry with actions, such as mercadolivre or meliuz. Without it, every action, and no
         /// page loads.
         entry: Option<String>,
         /// Only this action of the entry.
@@ -2546,8 +2546,8 @@ mod tests {
             e.starts_with("no catalog entry `nope`: use google, bing,"),
             "{e}"
         );
-        let e = ids(&["gog"]).unwrap_err().to_string();
-        assert!(e.starts_with("`gog` has no `test`"), "{e}");
+        let e = ids(&["meliuz"]).unwrap_err().to_string();
+        assert!(e.starts_with("`meliuz` has no `test`"), "{e}");
         let mine = Sites::parse(
             r#"{"entries": [{"id": "mine", "name": "Mine", "kind": "site",
                 "url": "https://mine.test/?q={query}", "each": "li", "fields": {"title": "a"}}]}"#,

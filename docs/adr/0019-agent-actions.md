@@ -1,6 +1,6 @@
 # ADR 0019: Agents act in the user's signed-in session through recipes, and the user confirms each action
 
-Status: accepted (2026-12-04). [ADR 0038](0038-one-output-contract.md) (2026-12-09) renames the outcome `needs_you` to `needs_user`, ends `--show-challenges` (a check is waited for wherever somebody can be asked) and moves the audit log into the one local log ([ADR 0042](0042-one-local-log.md)). Its recipe vocabulary and its `sites` folder are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) (2026-12-09): one vocabulary for entries and recipes (`css`, `ready`, `each`, JSON Pointer), and the folder is `catalog/`.
+Status: accepted (2026-12-04). [ADR 0038](0038-one-output-contract.md) (2026-12-09) renames the outcome `needs_you` to `needs_user`, ends `--show-challenges` (a check is waited for wherever somebody can be asked) and moves the audit log into the one local log ([ADR 0042](0042-one-local-log.md)). Its recipe vocabulary and its `sites` folder are changed by [ADR 0039](0039-catalog-format-and-naming-rules.md) (2026-12-09): one vocabulary for entries and recipes (`css`, `ready`, `each`, JSON Pointer), and the folder is `catalog/`. On 2026-12-27 the free-game claims (Epic, GOG, Luna) and the IndieGala spin were removed, as [epic-free-games-claim](https://github.com/spin311/epic-free-games-claim) claims free games, and with them the public-JSON list source and the `strip` field, which only those recipes used.
 
 ## Context
 
