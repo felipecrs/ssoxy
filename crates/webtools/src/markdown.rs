@@ -48,6 +48,11 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     let doc = crate::page::scripted(html);
     // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
     let title = doc.select("title").first().text().trim().to_owned();
+    // Where the page's relative links point, as a browser reads it.
+    let base = (doc.select("base[href]").attr("href"))
+        .and_then(|href| url.join(&href).ok())
+        .filter(|base| !matches!(base.scheme(), "data" | "javascript"))
+        .unwrap_or_else(|| url.clone());
     doc.select(NOISE).remove();
     for d in drop {
         if let Some(found) = doc.try_select(d) {
@@ -59,7 +64,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     // An app's root is marked hidden while a modal is open, and it still is the page.
     doc.select("[aria-hidden=true]:has(main, [role=main], h1)")
         .remove_attr("aria-hidden");
-    absolutize(&doc, url);
+    absolutize(&doc, &base);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
         .then(|| article(&doc, url))
@@ -131,14 +136,14 @@ fn article(doc: &Document, url: &Url) -> Option<(String, usize)> {
 /// Links in the Markdown must work out of context, so each `href` becomes absolute; links that
 /// only run script go, and so do links within the page (skip links, footnote marks), whose URL
 /// would cost more than their text.
-fn absolutize(doc: &Document, url: &Url) {
+fn absolutize(doc: &Document, base: &Url) {
     for a in doc.select("a[href]").nodes() {
         let href = a.attr("href").unwrap_or_default();
         if href.starts_with('#') {
             a.remove_attr("href");
             continue;
         }
-        match url.join(&href) {
+        match base.join(&href) {
             Ok(u) if matches!(u.scheme(), "http" | "https") => a.set_attr("href", u.as_str()),
             _ => a.remove_attr("href"),
         }
@@ -428,6 +433,18 @@ mod tests {
         let md = convert(&html, &url(), Extract::Page, &[]).markdown;
         assert!(md.len() < 500_000, "{}", md.len());
         assert_eq!(md.matches('h').count(), 3000);
+    }
+
+    #[test]
+    fn links_resolve_against_the_base_element() {
+        let md = convert(
+            "<head><base href='/docs/'></head><body><a href='b'>B</a></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "[B](https://blog.test/docs/b)");
     }
 
     #[test]
