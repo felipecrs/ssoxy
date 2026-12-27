@@ -359,7 +359,7 @@ impl From<&Refusal> for Failure {
                      for {CAPTCHA_WAIT_S} seconds (`retry_after_s`)."
                 ))
                 .user(format!(
-                    "answer {site}'s captcha or bot check in its tab of your own browser."
+                    "open {site} in your own browser and answer its captcha or bot check."
                 ))
             },
             Refusal::Consent { url, .. } => Failure::needs_user(
