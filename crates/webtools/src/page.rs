@@ -89,6 +89,9 @@ pub struct Picture {
     pub height: u32,
     /// The page or the element was larger than ssoxy takes, so the picture is its top left.
     pub cut: bool,
+    /// What a `full_page` picture doesn't hold of a part that scrolls on its own, as the answer
+    /// says it.
+    pub left_out: Option<&'static str>,
 }
 
 /// Its size and format, not its bytes: a `{:?}` of a page would print a megabyte of them.

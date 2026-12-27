@@ -15,7 +15,9 @@ use url::Url;
 /// window and its screen. `/huge` is a box of 7000 by 7000. `/dark` has a style for each colour
 /// scheme and says what a script asked for the scheme in `<head>`, once the page was parsed and
 /// when it loaded. `/plain` has only `color-scheme: light dark`. `/hop` goes to `/dark`, and
-/// `/frame` frames it from another site.
+/// `/frame` frames it from another site. `/app`, `/panes` and `/feed` scroll inside elements of
+/// their own, `/lazy` and `/endless` load more as they are scrolled, and `/red.svg` is a red
+/// square.
 fn lab() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -109,12 +111,62 @@ fn answer(mut conn: TcpStream) {
              <iframe src='http://localhost:{port}/dark' style='position:absolute;left:0;top:0;\
              width:900px;height:400px;border:0'></iframe>"
         ),
+        // An app: its document is the window's height, and a box under the header scrolls 3000
+        // pixels, with a red square and a lazy image at their bottom. The narrow menu beside it
+        // scrolls too, and so does a closed drawer over all of it, which shows nothing.
+        "/app" => "<title>app</title><style>body{margin:0;height:100vh;overflow:hidden}\
+             header{height:80px}nav,#main{position:absolute;top:80px;bottom:0;overflow:auto}\
+             nav{left:0;width:200px}#main{left:200px;right:0}#tall{position:relative;height:3000px}\
+             #tall>*{position:absolute;top:2900px;width:100px;height:100px}</style>\
+             <header>An app.</header><nav><div style='height:2000px'>Menu</div></nav>\
+             <div id=main><div id=tall><div style='left:0;background:#f00'></div>\
+             <img loading=lazy src=/red.svg style='left:200px'></div></div>\
+             <div style='position:fixed;inset:0;overflow:auto;visibility:hidden'>\
+             <div style='height:9000px'></div></div>"
+            .to_owned(),
+        // Two panes, each with 2000 pixels in a window's height, green at the bottom.
+        "/panes" => "<title>panes</title><style>body{margin:0}\
+             section{float:left;width:640px;height:100vh;overflow:auto}\
+             section>div{height:1900px}section>p{margin:0;height:100px;background:#0f0}</style>\
+             <section id=left><div>List</div><p></section><section><div>Reader</div><p></section>"
+            .to_owned(),
+        // An app whose box adds 1000 pixels each time its end is seen, without end.
+        "/feed" => "<title>feed</title><style>body{margin:0}#main{height:100vh;overflow:auto}\
+             .more{height:1000px}</style><div id=main><div class=more>Feed</div>\
+             <div class=more></div><i id=end>.</i></div>\
+             <script>new IntersectionObserver((seen) => { if (seen[0].isIntersecting) { \
+             const d = document.createElement('div'); d.className = 'more'; end.before(d) } })\
+             .observe(end)</script>"
+            .to_owned(),
+        // A document with a box of a window's height, a box that a script paints red once it is
+        // seen, and a lazy image far below both.
+        "/lazy" => "<title>lazy</title><style>body{margin:0;height:5500px}\
+             div,img{position:absolute;left:0;width:100px;height:100px}</style>\
+             <main>Lazy.</main><div style='top:100px;height:100vh;background:#0f0'></div>\
+             <div id=seen style='top:2500px'></div><img loading=lazy src=/red.svg style='top:5000px'>\
+             <script>new IntersectionObserver((e) => { if (e[0].isIntersecting) \
+             seen.style.background = '#f00' }).observe(seen)</script>"
+            .to_owned(),
+        // A document that adds 1000 pixels whenever it is scrolled near its end, without end.
+        "/endless" => "<title>endless</title><style>body{margin:0}div{height:1000px}</style>\
+             <div>Endless.</div><script>addEventListener('scroll', () => { \
+             if (scrollY + 2 * innerHeight > document.body.scrollHeight) \
+             document.body.append(document.createElement('div')) })</script>"
+            .to_owned(),
+        "/red.svg" => "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>\
+             <rect width='100' height='100' fill='#f00'/></svg>"
+            .to_owned(),
         // A page that moves on to `/dark` once it has loaded.
         "/hop" => "<title>hop</title><script>location.replace('/dark')</script>".to_owned(),
         _ => "<title>none</title>".to_owned(),
     };
+    let kind = if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "text/html"
+    };
     let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let _ = conn.write_all(reply.as_bytes());
@@ -268,6 +320,50 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     assert_eq!((px.0, px.1), (1280, 3000));
     assert!(!shot(&page).cut);
 
+    let whole = |selector: Option<&str>| Shoot {
+        selector: selector.map(Into::into),
+        full_page: true,
+        ..Shoot::default()
+    };
+    let (red, green) = ([255, 0, 0], [0, 255, 0]);
+
+    // A page that scrolls in one box of its own is pictured with all the box holds, the header
+    // with it, and the lazy image at its end.
+    let page = take("/app", whole(None)).await;
+    let got = shot(&page);
+    assert_eq!((got.width, got.height, got.left_out), (1280, 3080, None));
+    let px = pixels(&got.data);
+    assert_eq!((at(&px, 250, 3030), at(&px, 450, 3030)), (red, red));
+
+    // Two panes: neither is the page, so the picture is the window's, and says why. One of them,
+    // named, is taken whole.
+    let page = take("/panes", whole(None)).await;
+    let got = shot(&page);
+    assert_eq!((got.width, got.height), (1280, 800));
+    assert!(got.left_out.is_some_and(|l| l.contains("`selector`")));
+    let page = take("/panes", whole(Some("#left"))).await;
+    let got = shot(&page);
+    assert_eq!((got.width, got.height, got.left_out), (640, 2000, None));
+    assert_eq!(at(&pixels(&got.data), 300, 1950), green);
+
+    // Lists that never end stop, in a box of the page or in its document, and say so.
+    let page = take("/feed", whole(None)).await;
+    let got = shot(&page);
+    assert!(got.height > 2000 && got.height <= SHOT_SIDE, "{got:?}");
+    assert!(got.left_out.is_some(), "{got:?}");
+    let page = take("/endless", whole(None)).await;
+    let got = shot(&page);
+    assert_eq!((got.height, got.cut), (SHOT_SIDE, true));
+
+    // A document that scrolls is scrolled once, so what loads when seen is there, and its window
+    // stays as asked for: the box of a window's height is still 800.
+    let page = take("/lazy", whole(None)).await;
+    let got = shot(&page);
+    assert_eq!((got.width, got.height), (1280, 5500));
+    let px = pixels(&got.data);
+    assert_eq!((at(&px, 50, 2550), at(&px, 50, 5050)), (red, red));
+    assert_eq!((at(&px, 50, 850), at(&px, 50, 950)), (green, [255; 3]));
+
     // JPEG is the other format.
     let page = take(
         "/page",
@@ -297,7 +393,7 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         ..Shoot::default()
     };
     let (light, dark) = (Some(Theme::Light), Some(Theme::Dark));
-    let (white, navy, red, green) = ([255; 3], [18, 52, 86], [255, 0, 0], [0, 255, 0]);
+    let (white, navy) = ([255; 3], [18, 52, 86]);
     // The browser's own, taken before any scheme is asked for in this browser, and again after
     // each: a scheme that stayed behind would show. What the page's script read, and what it drew.
     let unset = async || {

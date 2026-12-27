@@ -56,6 +56,46 @@ const QUIET: Duration = Duration::from_millis(1200);
 const SHOT_SETTLE: Duration = Duration::from_secs(12);
 /// The quality of a JPEG picture: a page's text stays readable, at about half the PNG's size.
 const JPEG_QUALITY: u32 = 80;
+/// Readies a `full_page` picture, called as `(selector, SHOT_SIDE)` (ADR 0069). Its pane is the
+/// selector's match, or else the one scroll container that holds a page whose document doesn't
+/// scroll (a dashboard, a mail app): the only one over a quarter of the window, and over half of
+/// it. With no pane, the document is scrolled through once, at most `side` far, for what loads
+/// when seen. Gives the height the pane hides, whether to wait again, and whether the page has
+/// panes of which none was picked.
+const UNROLL_JS: &str = "async (selector, side) => { \
+    for (const i of document.images) i.loading = 'eager'; \
+    const root = document.scrollingElement ?? document.documentElement; \
+    const scrolls = (e) => e !== root && e.scrollHeight - e.clientHeight > 1 \
+        && /auto|scroll/.test(getComputedStyle(e).overflowY) \
+        && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); \
+    const locked = [document.documentElement, document.body] \
+        .some((e) => e && /hidden|clip/.test(getComputedStyle(e).overflowY)); \
+    let pane, unpicked = false; \
+    if (selector) { \
+        const e = document.querySelector(selector); \
+        if (e && scrolls(e)) pane = e; \
+    } else if (locked || root.scrollHeight - innerHeight <= 1) { \
+        const share = (e) => { const r = e.getBoundingClientRect(); \
+            return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) \
+                * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) \
+                / (innerWidth * innerHeight) }; \
+        const big = [...document.querySelectorAll('body, body *')] \
+            .filter((e) => scrolls(e) && share(e) >= 0.25); \
+        const panes = big.filter((e) => !big.some((o) => o !== e && o.contains(e))); \
+        if (panes.length === 1 && share(panes[0]) > 0.5) pane = panes[0]; \
+        else unpicked = panes.length > 0; \
+    } \
+    let moved = !!pane; \
+    if (!pane) { \
+        for (let y = innerHeight; y < Math.min(root.scrollHeight, side); y += innerHeight) { \
+            scrollTo({ top: y, behavior: 'instant' }); moved = true; \
+            await new Promise((r) => setTimeout(r, 100)); \
+        } \
+        scrollTo({ top: 0, behavior: 'instant' }); \
+    } \
+    globalThis.ssoxyPane = pane; \
+    return [pane ? pane.scrollHeight - pane.clientHeight : 0, moved, unpicked]; \
+}";
 
 /// How long a window gets to answer the disguise before it is resumed to be able to.
 const WINDOW_ANSWERS: Duration = Duration::from_millis(300);
@@ -204,6 +244,7 @@ pub struct Shoot {
     /// [`Load::ready`] does. Without one it is of the window, or of the whole page.
     pub selector: Option<String>,
     /// The whole page from its top, as far as [`SHOT_SIDE`] allows, not the window's part of it.
+    /// With a selector, its match with all it scrolls ([`UNROLL_JS`]).
     pub full_page: bool,
     pub jpeg: bool,
     pub width: u32,
@@ -1962,12 +2003,43 @@ impl Tab {
             self.parses(selector).await?;
         }
         self.go(url, load).await?;
+        let left_out = match shoot.full_page {
+            true => self.unroll(shoot, &load.marks).await?,
+            false => None,
+        };
         let mut page = self.read(url, load).await?;
         if !load.isolated && outside(&load.scope, &page.url) {
             return Err(Escaped { to: page.url }.into());
         }
-        page.shot = self.shoot(shoot).await?.map(Box::new);
+        let shot = self.shoot(shoot).await?;
+        page.shot = shot.map(|p| Box::new(Picture { left_out, ..p }));
         Ok(page)
+    }
+
+    /// Makes what a `full_page` picture is of all there ([`UNROLL_JS`]): the window grows by what
+    /// the pane hides, once, so a list that loads more when seen stops there. Gives what to say
+    /// of a part that the picture still doesn't hold.
+    async fn unroll(&self, shoot: &Shoot, marks: &Marks) -> Result<Option<&'static str>> {
+        let selector = json!(shoot.selector);
+        let call = format!("({UNROLL_JS})({selector}, {SHOT_SIDE})");
+        let got = self.eval_again(&call).await?;
+        if let Some(hidden) = got[0].as_u64().filter(|&h| h > 0) {
+            let height = (u64::from(shoot.height) + hidden).min(u64::from(SHOT_SIDE));
+            self.size(shoot.width, height as u32).await?;
+        }
+        if got[1] == true {
+            self.quiet_down(marks, shoot.selector.as_deref()).await;
+        }
+        if got[2] == true {
+            return Ok(Some(
+                "part of the page scrolls on its own and the picture doesn't hold all of it: \
+                 `selector` for that element, with `full_page`, takes it whole.",
+            ));
+        }
+        let more = "!!globalThis.ssoxyPane && \
+                    ssoxyPane.scrollHeight - ssoxyPane.clientHeight > 1";
+        Ok((self.eval_again(more).await? == true)
+            .then_some("an element of the page scrolls on past what the picture holds."))
     }
 
     /// Fails as `invalid_input` for a selector the browser can't parse, before the page waits for
@@ -2140,6 +2212,7 @@ impl Tab {
             width: cw as u32,
             height: ch as u32,
             cut: w > side || h > side,
+            left_out: None,
         }))
     }
 

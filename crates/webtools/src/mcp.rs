@@ -122,7 +122,7 @@ pub struct ScreenshotArgs {
     #[schemars(length(min = 1, max = 300))]
     pub selector: Option<String>,
     /// The whole page from its top, up to 6000 pixels, in place of the part a window shows. With
-    /// a `selector`, the element alone.
+    /// a `selector`, the element with all it scrolls.
     #[serde(default)]
     pub full_page: bool,
     /// `png` is sharp; `jpeg` is about half the size, for a busy page.
