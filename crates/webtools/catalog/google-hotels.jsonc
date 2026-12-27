@@ -6,12 +6,10 @@
       "id": "google_hotels",
       "name": "Google Hotels",
       "kind": "stay",
-      "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url", "price"] },
+      "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url", "price"], "page": ["checkin", "checkout", "adults"] },
       "currency": "BRL",
       "decimal": ",",
       "units": { "mil": 1000 },
-      // What its page means when it names no guests in its links: 2 adults (measured 2026-12-05).
-      "adults": 2,
       // Google Hotels takes the trip in `ts`, an encoded protobuf that its own links carry. The
       // dates written into `q` are read for some places and not for others, `checkin=` is ignored,
       // and "para 3 adultos" in `q` moved the search to another place (measured 2026-12-05). A
@@ -45,13 +43,14 @@
       "ready": "a[aria-label^='Preços a partir de']",
       // The ads on top, then each place. Google's class names change; its links and labels hold.
       "each": "li[data-entity-key], [data-hveid][jsmodel]:has(> a[data-href^='/entity/'][aria-label])",
-      // What the page priced, from the `ts` of the links it builds (not what the request asked):
-      // the check-in and check-out dates, and the adults, which Google leaves out for its default
-      // of 2.
+      // What the page priced, from its own date box and guest picker ("2027-01-27,2027-01-28").
+      // Never from the `ts` of the links it builds: they repeat what was asked, even dates it did
+      // not take (2026-12-27: asked 10 to 12 January 2026, which had passed, it priced 27 to 28
+      // January 2027, and its links still said 2026).
       "page": {
-        "checkin": { "css": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "3.2.2.1", "date": true } },
-        "checkout": { "css": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "3.2.2.2", "date": true } },
-        "adults": { "css": "a[href*='&ts=']", "attr": "href", "protobuf": { "param": "ts", "path": "2.1", "count": true } }
+        "checkin": { "css": "[data-default-days]", "attr": "data-default-days", "matches": "^([0-9-]+)," },
+        "checkout": { "css": "[data-default-days]", "attr": "data-default-days", "matches": ",([0-9-]+)$" },
+        "adults": { "css": "[data-adults]", "attr": "data-adults" }
       },
       "fields": {
         "title": [
@@ -102,7 +101,11 @@
         },
         "page": {
           "address": { "css": "[aria-label^='endereço do hotel: ']", "attr": "aria-label", "matches": "^endereço do hotel: (.+)$" },
-          "neighborhood": { "css": "div", "matches": "^Bairro: (.{1,60})$" }
+          "neighborhood": { "css": "div", "matches": "^Bairro: (.{1,60})$" },
+          // What the place's page priced, as the results page's.
+          "checkin": { "css": "[data-default-days]", "attr": "data-default-days", "matches": "^([0-9-]+)," },
+          "checkout": { "css": "[data-default-days]", "attr": "data-default-days", "matches": ",([0-9-]+)$" },
+          "adults": { "css": "[data-adults]", "attr": "data-adults" }
         }
       }
     }
