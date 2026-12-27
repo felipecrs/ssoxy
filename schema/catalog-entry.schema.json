@@ -943,7 +943,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/Rules"
           },
-          "description": "Fields of the whole page: `address`, `neighborhood`.",
+          "description": "Fields of the whole page: `address`, `neighborhood`, and `checkin`, `checkout` and `adults` as a results page's.",
           "type": "object"
         },
         "ready": {
@@ -998,34 +998,6 @@
       "propertyNames": {
         "pattern": "^[1-9][0-9]*$"
       },
-      "type": "object"
-    },
-    "Read": {
-      "description": "Where a rule reads a protobuf message from the links of a page, such as the `ts` of a link Google builds for the dates it priced.",
-      "properties": {
-        "count": {
-          "default": false,
-          "description": "Read how many times the field is there, not its value; none when it is there no time or its message is not.",
-          "type": "boolean"
-        },
-        "date": {
-          "default": false,
-          "description": "The field is a date, a message of the year (1), the month (2) and the day (3): read it as `yyyy-mm-dd`.",
-          "type": "boolean"
-        },
-        "param": {
-          "description": "The query parameter of the link that holds the message, as base64url.",
-          "type": "string"
-        },
-        "path": {
-          "description": "The field to read: field numbers from the top, joined by dots (`3.2.2.1`). A list's first value counts.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "param",
-        "path"
-      ],
       "type": "object"
     },
     "Request": {
@@ -1136,17 +1108,6 @@
             "null"
           ]
         },
-        "protobuf": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/Read"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The link has a protobuf message in a query parameter: read a field of it, such as the dates Google's link says it priced."
-        },
         "strip_params": {
           "default": [],
           "description": "URLs: drop these query parameters, which only track the click.",
@@ -1252,7 +1213,7 @@
         },
         "adults": {
           "default": null,
-          "description": "For a `stay` or `flight` whose addresses have no `{adults}`: how many adults its prices are for when nothing in its address (the `url` or a `protobuf` template) asks for them, or how many its page means when a link leaves the guests out.",
+          "description": "For a `stay` or `flight` whose addresses have no `{adults}`: how many adults its prices are for when nothing in its address (the `url` or a `protobuf` template) asks for them, or how many its page means when it states the dates and not the guests.",
           "format": "uint8",
           "maximum": 255,
           "minimum": 0,

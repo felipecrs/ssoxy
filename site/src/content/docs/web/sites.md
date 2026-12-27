@@ -105,7 +105,7 @@ come along); `shop` reads `title`, `url`, `price`, `card_price`, `was_price`, `c
 nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
 `reviews`, `sponsored` and `id`; `flight` reads `title` (the airline), `url` (the results page
 when it has none), `price`, `points`, `program`, `taxes`, `currency`, `depart`, `arrive`,
-`duration`, `stops`, `from` and `to` (the airports' IATA codes, compared with the route asked), `provider`, `sponsored` and `id`, and `price_level` from `page`; `promo`
+`duration`, `stops`, `from` and `to` (the airports' IATA codes) and `date` (the day it leaves, as `2026-12-30` or `20261230`), the three compared with what was asked, `provider`, `sponsored` and `id`, and `price_level` from `page`; `promo`
 reads `title`, `url`, `kind`, `from`, `to`, `bonus` and `until`; `cashback` reads `program` and
 `rate` per row and `store` from `page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
 one. A product without a price says why in `no_price`: `out_of_stock` when schema.org's
@@ -146,7 +146,6 @@ or a list of these, where the first that finds a value wins.
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
 | `strip_params` | For URLs: drop these query parameters, such as `["srsltid"]`, and keep the rest. |
-| `protobuf` | For a link that keeps a message in a query parameter: `{ "param": "ts", "path": "3.2.2.1", "date": true }` reads the field at the path (field numbers from the top, joined by dots; a list's first value) of the message in `param`. `date` reads a message of year (1), month (2) and day (3) as `yyyy-mm-dd`; `count` reads how many times the field is there. Nothing when the link lacks the parameter, the message or the field. |
 | `divide` | For JSON items: the value is a number in small units; divide it by this number and round to two decimals. Shopee writes `7836000` for R$ 78,36, so its `price` has `"divide": 100000`. |
 | `prefix`, `suffix` | Text put before and after the value once `matches` has cut it, such as a site's address before an id and `.html` after it. |
 

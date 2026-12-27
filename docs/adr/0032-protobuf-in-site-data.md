@@ -1,6 +1,7 @@
 # ADR 0032: A site's protobuf parameters are written in its file, and read back from its links
 
 Status: accepted (2026-12-09). Amends ADR 0024, which left Google's `ts` out of `search_stays`.
+Amended 2026-12-27 (at the end): a rule no longer reads a field back from a link.
 
 ## Context
 
@@ -88,5 +89,6 @@ priced in attributes: `data-default-days="2027-01-27,2027-01-28"` on the date bo
 `data-adults="1"` on the guest picker, present on the list and on a place's page. `page` in
 `google-hotels.jsonc` now reads those, on the list and on each place's page it opens (`place.page`),
 so the objections under "Alternatives" to reading the date field (no year, a month word, a counter
-with no stable name) do not apply to them. The `protobuf` read rule stays for other sites; no
-built-in site uses it now.
+with no stable name) do not apply to them. With that, no built-in site read a link's `ts`, and the
+one case made for reading it had proved wrong, so the rule's `protobuf` key is removed. The entry's
+`protobuf` key, which writes `ts`, stays.

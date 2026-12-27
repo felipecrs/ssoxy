@@ -643,7 +643,7 @@ mod tests {
         );
         let site = &got.sites[0];
         assert_eq!((site.site.as_str(), site.stays_total), ("google_hotels", 5));
-        // The trip goes to Google in its `ts`, and the page's own links say what it priced.
+        // The trip goes to Google in its `ts`, and the page's date box says what it priced.
         assert!(site.url.contains("&ts=CAES"), "{}", site.url);
         assert_eq!(site.observed, seen("2026-12-30", "2027-01-02", 2));
         assert!(site.caveats.is_empty(), "{:?}", site.caveats);
@@ -693,7 +693,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_that_does_not_say_what_it_priced_is_said_not_to() {
-        // A page with places but no link of its own to read the trip from.
+        // A page with places but no date box or guest picker to read the trip from.
         let html = r#"<li data-entity-key="k"><a data-href="/entity/k" aria-label="Hotel X"
             href="/travel/search?q=x"></a><a aria-label="Preços a partir de R$ 100, Hotel X"></a></li>"#;
         let w = web(vec![(

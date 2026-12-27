@@ -208,27 +208,36 @@ pub fn journey(
     })
 }
 
-/// The airports `flights` say they fly that are not `asked`, as a caveat: a site may read a code
-/// it doesn't know as another place, and a city code (SAO) covers several airports.
-fn off_route(
+/// Where `flights` are not on what was asked, as a caveat: a site may read a code it doesn't know
+/// as another place or a day as another day, and a city code (SAO) covers several airports. `of`
+/// reads it from a flight, which does `verb` with that `noun`. A definition that reads it
+/// (`read`) and got none says so, rather than pass the flights as checked.
+fn off_asked(
     flights: &[Flight],
+    read: bool,
     asked: &str,
-    verb: &str,
-    code: fn(&Flight) -> Option<&str>,
+    (noun, verb): (&str, &str),
+    of: impl Fn(&Flight) -> Option<String>,
 ) -> Option<String> {
-    let seen: BTreeSet<&str> = flights.iter().filter_map(code).collect();
-    let others: Vec<&str> = (seen.iter().copied()).filter(|c| *c != asked).collect();
-    if others.is_empty() {
-        return None;
+    let seen: BTreeSet<String> = flights.iter().filter_map(of).collect();
+    if seen.is_empty() {
+        return (read && !flights.is_empty()).then(|| {
+            format!("its flights did not say which {noun} they {verb}: check that it is {asked}")
+        });
     }
+    let others: Vec<&str> = (seen.iter().map(String::as_str))
+        .filter(|c| *c != asked)
+        .collect();
     let which = match seen.contains(asked) {
         true => "some of its flights",
         false => "its flights",
     };
-    Some(format!(
-        "{which} {verb} {}, not {asked} as asked: check that this is the route you meant",
-        others.join(", ")
-    ))
+    (!others.is_empty()).then(|| {
+        format!(
+            "{which} {verb} {}, not {asked} as asked: check that this is the trip you meant",
+            others.join(", ")
+        )
+    })
 }
 
 impl<B: Browse + 'static> Web<B> {
@@ -288,10 +297,23 @@ impl<B: Browse + 'static> Web<B> {
                 caveats.extend(s.adults_caveat(journey.adults, adults_named, "passengers"));
                 let (found, total, price_level, error) = match got {
                     Ok(((mut found, total), mut about)) => {
-                        let (from, to) = (&journey.from, &journey.to);
-                        caveats
-                            .extend(off_route(&found, from, "leave from", |f| f.from.as_deref()));
-                        caveats.extend(off_route(&found, to, "land at", |f| f.to.as_deref()));
+                        let reads = |k: &str| s.fields.contains_key(k);
+                        let leave = ("airport", "leave from");
+                        caveats.extend(off_asked(
+                            &found,
+                            reads("from"),
+                            &journey.from,
+                            leave,
+                            |f| f.from.clone(),
+                        ));
+                        let land = ("airport", "land at");
+                        caveats.extend(off_asked(&found, reads("to"), &journey.to, land, |f| {
+                            f.to.clone()
+                        }));
+                        let (day, on) = (journey.depart.to_string(), ("day", "leave on"));
+                        caveats.extend(off_asked(&found, reads("date"), &day, on, |f| {
+                            f.date.map(|d| d.to_string())
+                        }));
                         found.truncate(per_site);
                         {
                             let level = about.remove("price_level");
@@ -421,11 +443,51 @@ mod tests {
         assert_eq!(
             got.sites[0].caveats,
             [
-                "its flights leave from BUD, not XXQ as asked: check that this is the route you \
+                "its flights leave from BUD, not XXQ as asked: check that this is the trip you \
                  meant"
             ]
         );
         assert!(got.markdown().contains("BUD–GRU"), "{}", got.markdown());
+    }
+
+    #[tokio::test]
+    async fn flights_on_another_day_than_asked_say_so() {
+        let mut page = google_flights();
+        // Whatever follows the itinerary in the link, the airport it lands at is still read.
+        page.html = page.html.replace("20990210\"", "20990210&amp;x=1\"");
+        let w = web(vec![("www.google.com", page)]);
+        let trip = journey("CNF", "LIS", "2099-02-11", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        assert_eq!(got.flights[0].to.as_deref(), Some("LIS"));
+        assert_eq!(
+            got.sites[0].caveats,
+            [
+                "its flights leave on 2099-02-10, not 2099-02-11 as asked: check that this is the \
+                 trip you meant"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn flights_whose_airports_and_day_cant_be_read_say_so() {
+        let mut page = google_flights();
+        page.html = (page.html).replace("data-travelimpactmodelwebsiteurl", "data-gone");
+        let w = web(vec![("www.google.com", page)]);
+        let trip = journey("CNF", "LIS", "2099-02-10", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+            .await
+            .unwrap();
+        assert_eq!(got.flights.len(), 3);
+        assert_eq!(
+            got.sites[0].caveats,
+            [
+                "its flights did not say which airport they leave from: check that it is CNF",
+                "its flights did not say which airport they land at: check that it is LIS",
+                "its flights did not say which day they leave on: check that it is 2099-02-10"
+            ]
+        );
     }
 
     #[tokio::test]
