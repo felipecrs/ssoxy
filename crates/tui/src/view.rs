@@ -662,6 +662,29 @@ mod tests {
         assert!(screen(&a, 120, 40, &theme()).contains("the log is off"));
     }
 
+    /// serde quotes the value it refuses, here a command with a token in it, and the dashboard
+    /// never draws a command's arguments (AGENTS.md).
+    #[test]
+    fn a_config_that_does_not_load_never_puts_its_values_on_screen() {
+        let config = r#"{ "sites": { "x": { "url": "https://x.example", "command": "tool --token SECRET123" } } }"#;
+        let (_d, mut a) = app_with(config, "");
+        let mut seen = String::new();
+        for tab in Tab::ALL {
+            a.tab = tab;
+            seen += &screen(&a, 200, 60, &theme());
+        }
+        // The toasts of the changes it refuses.
+        crate::tabs::sites::add_host(&mut a, "x.example");
+        seen += &a.toast().unwrap().text;
+        crate::tabs::sites::remove_host(&mut a, "x.example");
+        seen += &a.toast().unwrap().text;
+        let path = ["method".to_owned()];
+        crate::tabs::settings::set(&mut a, &crate::edit::Scope::Global, &path, None);
+        seen += &a.toast().unwrap().text;
+        assert!(!seen.contains("SECRET123"), "{seen}");
+        assert!(seen.contains("on line 1 column"), "{seen}");
+    }
+
     #[test]
     fn every_tab_draws_what_the_snapshot_holds() {
         let (_d, mut a) = app();

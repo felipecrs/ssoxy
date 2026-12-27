@@ -22,7 +22,7 @@ opens no page and needs no running ssoxy. It changes the allow list and the keys
 the way [`ssoxy allow`](/reference/cli/) and editing the file do, and the extension's registration
 through `ssoxy setup` and `ssoxy uninstall`, and writes a `tui` line to the log for each change. A cookie is never in these files, so it is never on the screen; a
 site's `env` values and the arguments of its `command` are not shown either, since a token may be
-in them.
+in them. For a config file it can't read, it says the line and column, and never quotes the value.
 
 ## Keys
 
