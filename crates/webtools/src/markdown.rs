@@ -55,6 +55,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
         }
     }
     cap_depth(&doc);
+    cap_columns(&doc);
     // An app's root is marked hidden while a modal is open, and it still is the page.
     doc.select("[aria-hidden=true]:has(main, [role=main], h1)")
         .remove_attr("aria-hidden");
@@ -92,6 +93,26 @@ fn cap_depth(doc: &Document) {
             stack.extend(node.children_it(false).map(|c| (c, depth + 1)));
         } else if node.first_element_child().is_some() {
             node.set_text(crate::dom::words(&node));
+        }
+    }
+}
+
+/// The most cells a table row keeps. htmd writes every row with as many cells as the widest
+/// one, so a row of thousands above thousands of rows is gigabytes.
+const MAX_COLUMNS: usize = 100;
+
+/// The text of the cells past [`MAX_COLUMNS`] joins the last one kept.
+fn cap_columns(doc: &Document) {
+    for row in doc.select("tr").nodes() {
+        let cells = row.element_children();
+        if cells.len() > MAX_COLUMNS {
+            let (last, rest) = (&cells[MAX_COLUMNS - 1], &cells[MAX_COLUMNS..]);
+            let texts: Vec<String> = std::iter::once(last)
+                .chain(rest)
+                .map(|c| crate::dom::words(c))
+                .collect();
+            last.set_text(texts.join(" "));
+            rest.iter().for_each(|c| c.remove_from_parent());
         }
     }
 }
@@ -139,6 +160,11 @@ const BLOCKS: &str =
 
 fn to_markdown(html: &str) -> String {
     let md = htmd::HtmlToMarkdown::builder()
+        // Padding cells to line up columns lets one wide cell pad every row.
+        .options(htmd::options::Options {
+            pad_table_cells: false,
+            ..Default::default()
+        })
         .scripting_enabled(true)
         .build()
         .convert(html)
@@ -158,14 +184,15 @@ fn plain_urls(md: &str) -> String {
         let url = c[1]
             .replace("\\(", "%28")
             .replace("\\)", "%29")
+            // In a table cell htmd escapes `|`.
+            .replace("\\|", "%7C")
             .replace('\\', "");
         format!("]({url}")
     })
     .into_owned()
 }
 
-/// At most one blank line in a row, no trailing spaces, and table rows without the padding that
-/// lines up their columns: one wide cell would pad every row with hundreds of spaces.
+/// At most one blank line in a row, and no trailing spaces.
 fn tidy(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
     let mut blank = 0;
@@ -174,33 +201,10 @@ fn tidy(md: &str) -> String {
         if blank >= 2 {
             continue;
         }
-        if line.starts_with('|') {
-            out.push_str(&table_row(line));
-        } else {
-            out.push_str(line);
-        }
+        out.push_str(line);
         out.push('\n');
     }
     out.trim().to_owned()
-}
-
-/// `|  a   | --------- |` as `| a | --- |`.
-fn table_row(line: &str) -> String {
-    let cells: Vec<String> = line
-        .trim_matches('|')
-        .split('|')
-        .map(|c| {
-            let c = crate::dom::squash(c);
-            if !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':') {
-                let left = if c.starts_with(':') { ":" } else { "" };
-                let right = if c.ends_with(':') { ":" } else { "" };
-                format!("{left}---{right}")
-            } else {
-                c
-            }
-        })
-        .collect();
-    format!("| {} |", cells.join(" | "))
 }
 
 /// The part of `text` from character `start`, at most `max` characters long, cut at a line end
@@ -325,10 +329,7 @@ mod tests {
             "{md}"
         );
         assert!(!md.contains("&#10;"), "{md}");
-        assert!(
-            md.contains("| Name | Value |\n| --- | --- |\n| Rust |"),
-            "{md}"
-        );
+        assert!(md.contains("| Name | Value |\n| - | - |\n| Rust |"), "{md}");
     }
 
     /// On 2 MiB, a tokio worker's stack, as a tool call runs on: htmd and readability recurse,
@@ -400,6 +401,33 @@ mod tests {
         )
         .markdown;
         assert_eq!(md, "# Orders\n\nOrder 7 shipped\n\nSubscribe?");
+    }
+
+    #[test]
+    fn a_table_keeps_its_cells() {
+        let md = convert(
+            "<body><table><tr><th>Type</th><th>Default</th></tr>\
+             <tr><td>string | null</td><td><a href='/a|b'>x</a></td></tr></table>\
+             <pre><code>|  a  |</code></pre></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "| Type | Default |\n| - | - |\n| string \\| null | [x](https://blog.test/a%7Cb) |\
+             \n\n```\n|  a  |\n```"
+        );
+        // Every row is written with as many cells as the widest one.
+        let html = format!(
+            "<table><tr>{}</tr>{}</table>",
+            "<th>h</th>".repeat(3000),
+            "<tr><td>c</td></tr>".repeat(1000)
+        );
+        let md = convert(&html, &url(), Extract::Page, &[]).markdown;
+        assert!(md.len() < 500_000, "{}", md.len());
+        assert_eq!(md.matches('h').count(), 3000);
     }
 
     #[test]
