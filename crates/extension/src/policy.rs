@@ -337,7 +337,8 @@ pub(crate) fn problems(
              machine (NativeMessagingUserLevelHosts is false), and ssoxy's is registered for this \
              user. An administrator can register it machine-wide with `ssoxy setup \
              --browser {} --system`.",
-            browser.to_lowercase()
+            // As `--browser` takes it: "Brave Origin" is brave-origin.
+            browser.to_lowercase().replace(' ', "-")
         ));
     }
     out
@@ -703,6 +704,18 @@ mod tests {
         assert!(unpacked(&policies(allowed), false).is_empty());
         let user = json!({"NativeMessagingUserLevelHosts": 0});
         assert!(says(user.clone(), "--browser chrome --system"));
+        // The flag takes a browser's id, which for this one is not its name lowercased.
+        let origin = problems(
+            &policies(user.clone()),
+            "Brave Origin",
+            false,
+            false,
+            EXTENSION_ID,
+            None,
+            false,
+        );
+        let fix = "--browser brave-origin --system";
+        assert!(origin.sure.iter().any(|m| m.contains(fix)), "{origin:?}");
         assert!(unpacked(&policies(user), true).is_empty());
     }
 

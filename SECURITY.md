@@ -225,7 +225,7 @@ through ssoxy, only SonarSource's needs it.
 
 Sites protect writes made with a session cookie against cross-site requests with a token that
 their own pages send, and they refuse a write without it. ssoxy adds it to writes (every method
-but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
+but `GET`, `HEAD` and `OPTIONS`) as those pages do:
 
 - A token cookie copied into a header: the site's `XSRF-TOKEN` cookie into `X-XSRF-TOKEN`
   ([Angular](https://angular.dev/best-practices/security), SonarQube,
@@ -284,6 +284,11 @@ without tokens.
   keeps it after it leaves the screen. Dialogs name the site, the login page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
+- The proxy refuses `TRACE` and `TRACK` with `405`, since a server that answers them echoes the
+  request back, `Cookie` header included
+  ([Apache httpd does unless `TraceEnable` is off](https://httpd.apache.org/docs/2.4/mod/core.html#traceenable)).
+  A page of the site that prints the headers it got, as a debug page may, shows the command the
+  same, and ssoxy can't tell that one apart.
 
 ### Taking the screen
 

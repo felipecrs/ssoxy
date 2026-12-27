@@ -258,7 +258,8 @@ pub fn open(browser: impl Into<Browser>, url: &Url, profile: Option<&Path>) {
 
 /// Starts the browser at `exe` with `args` so that it outlives ssoxy: it is the one the user logs
 /// in with, and a host that stops ssoxy must not close it under them. On Windows it gets
-/// Explorer's working directory, so a path in `args` must be absolute. Starts nothing while
+/// Explorer's working directory, so a path in `args` must be absolute. However it is started, it
+/// holds no handle of ssoxy's, so it keeps none of a caller's pipes open. Starts nothing while
 /// [`no_open`]: under [`NO_OPEN_ENV`], or after [`hold`].
 pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
     if no_open() {
@@ -286,6 +287,9 @@ pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Nulled stdio still hands Windows's child every inheritable handle.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::inherit_handles(&mut cmd, false);
     // A process group of its own, so a host that stops ssoxy by signalling its group does not
     // close the browser.
     #[cfg(unix)]

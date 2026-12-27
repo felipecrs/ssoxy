@@ -62,7 +62,7 @@ pub struct SetupArgs {
     /// Write the extension for you to load unpacked in Developer mode, instead of having the
     /// browser add it from its store. For a browser that can't reach the store, or to try a change
     /// to the extension.
-    #[arg(long, requires = "browser")]
+    #[arg(long, requires = "browser", conflicts_with = "system")]
     pub unpacked: bool,
     /// List every file written and registry value set, and change nothing.
     #[arg(long, requires = "browser")]
@@ -1406,6 +1406,22 @@ mod tests {
         // Chrome can't add Edge Add-ons' copy.
         std::fs::remove_dir_all(cws).unwrap();
         assert_eq!(HostBrowser::Chrome.copies_in(&dirs), []);
+    }
+
+    /// A machine-wide setup writes no extension: each user's own does.
+    #[test]
+    fn setup_refuses_an_unpacked_extension_for_every_user() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            setup: SetupArgs,
+        }
+        let args = ["t", "--browser", "chrome", "--system", "--unpacked"];
+        let refused = <Cli as clap::Parser>::try_parse_from(args).map(|cli| cli.setup);
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
     }
 
     #[test]

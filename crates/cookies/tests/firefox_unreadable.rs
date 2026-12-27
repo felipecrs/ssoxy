@@ -150,6 +150,20 @@ fn a_firefox_profile_that_cannot_be_read_is_not_a_missing_one_nor_skipped() {
         "{named}"
     );
 
+    // A session store that reads, which a Firefox that ran leaves, doesn't make up for the
+    // database: the cookies that outlive the browser are in that one.
+    std::fs::write(folders[1].join("sessionstore.js"), r#"{"windows":[]}"#).unwrap();
+    let skipped = failure(None);
+    assert!(
+        skipped.starts_with("could not read every Firefox profile for app.example.org"),
+        "{skipped}"
+    );
+    let named = failure(Some("bad"));
+    assert!(
+        named.starts_with("could not read the Firefox cookies"),
+        "{named}"
+    );
+
     first_lines_have_no_path();
 
     #[cfg(unix)]

@@ -857,6 +857,16 @@ async fn handle<U: Upstream>(
         _ if vault => Json::WithErrors,
         _ => Json::Yes,
     };
+    // A site may answer these with the request it got, the session's Cookie header and all.
+    let method = req.method().as_str();
+    if method.eq_ignore_ascii_case("TRACE") || method.eq_ignore_ascii_case("TRACK") {
+        return Ok(answer(
+            json,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "ssoxy: TRACE and TRACK are refused: the answer would hold your session's cookies",
+        ));
+    }
     if req.method() == Method::CONNECT {
         return Ok(match tunnel::connect(state, req, json, peer) {
             tunnel::Connect::Answered(resp) => resp,
@@ -3634,6 +3644,28 @@ mod tests {
             .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
             .build()
             .unwrap()
+    }
+
+    /// A site that answers TRACE or TRACK echoes the request, the session's `Cookie` header
+    /// with it, so neither goes on, by any way into the proxy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_method_that_echoes_the_request_never_reaches_the_site() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        for method in ["TRACE", "TRACK", "trace"] {
+            let method = Method::from_bytes(method.as_bytes()).unwrap();
+            let url = format!("http://127.0.0.1:{}/data", proxy.port);
+            for request in [
+                client().request(method.clone(), url).bearer_auth("s3cret"),
+                through(&proxy, "s3cret").request(method.clone(), "http://ssoxy.invalid/data"),
+                tunneled(&proxy).request(method.clone(), "https://app.test/data"),
+            ] {
+                let resp = within(request.send()).await.unwrap();
+                assert_eq!(resp.status(), 405, "{method}");
+            }
+        }
+        assert_eq!(seen.sent.load(SeqCst), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
