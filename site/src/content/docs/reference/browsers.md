@@ -165,10 +165,8 @@ containers or private windows, and a partitioned cookie only to the site it was 
   [idle for 3 minutes](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/browser/app/profile/firefox.js#L1594-L1598).
 - After Firefox quits, its session store still holds them, so ssoxy keeps sending them, though
   Firefox drops them at its next start unless it restores the previous session.
-- If `cookies.sqlite` can't be read, ssoxy counts the whole profile as one it could not read (see
-  [Profiles](#profiles)), even when its session store reads.
-- If the session store can't be read, ssoxy sends only the persistent cookies, with no warning:
-  `rookie-cookies` 0.6 skips that file silently.
+- If `cookies.sqlite` can't be read, or no copy of the session store can, ssoxy counts the whole
+  profile as one it could not read (see [Profiles](#profiles)), even when the other one reads.
 - With "Never remember history", Firefox keeps cookies only in memory, so ssoxy finds none, and its
   error says so.
 - On Linux, ssoxy finds profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not in
