@@ -193,6 +193,9 @@ is nothing for ssoxy to name or for you to allow from the popup. The failure has
 see where it ends, allow that site, and ask again. If you said you had allowed it and the extension still
 refuses, the call says so.
 
+A page that is slow or fails to load can look like such a redirect, so when ssoxy has no site to
+name, it tells your agent to call once more before asking you.
+
 `ssoxy run` and `ssoxy request` wait the same way, for the same five minutes, when somebody can be
 told (a terminal, a card or a dialog, and no `--ask never`): they say so once on stderr, look again
 every two seconds, and go on with the same command the moment you have allowed the site. Without
