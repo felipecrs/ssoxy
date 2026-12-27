@@ -242,89 +242,30 @@ pub fn keep_stdio_to_ourselves() {
 }
 
 /// Starts `exe overlay`, detached: no console, no process group of ours, no stdio. It is the
-/// running binary's own path, never looked up on `PATH`.
-#[cfg(unix)]
+/// running binary's own path, never looked up on `PATH`. On Windows it inherits no handle at all,
+/// as null stdio leaves it every inheritable one: [`keep_stdio_to_ourselves`] can't reach a handle
+/// ssoxy was given without knowing, such as the copy `cmd` keeps of a stdout it redirects.
 pub fn spawn(exe: &Path) -> io::Result<()> {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    Command::new(exe)
-        .arg("overlay")
+    let mut cmd = Command::new(exe);
+    cmd.arg("overlay")
         .env(PROCESS_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(|_| ())
-}
-
-/// Starts `exe overlay`, detached: no console and no handle of ours. It is the running binary's own
-/// path, never looked up on `PATH`. Not through `Command`, which gives the child every inheritable
-/// handle and can turn that off only from Rust 1.101: [`keep_stdio_to_ourselves`] can't reach a
-/// handle ssoxy was given without knowing, such as the copy `cmd` keeps of a stdout it redirects.
-// TODO: go back to `Command` with `inherit_handles(false)` once mise.toml pins Rust 1.101 or later:
-// https://doc.rust-lang.org/std/os/windows/process/trait.CommandExt.html#tymethod.inherit_handles
-#[cfg(windows)]
-pub fn spawn(exe: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr::null;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
-        PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
-    };
-    let exe: Vec<u16> = exe.as_os_str().encode_wide().collect();
-    let path: Vec<u16> = exe.iter().copied().chain([0]).collect();
-    // A Windows path holds no quote, so quotes around it are all it needs.
-    let quote = [u16::from(b'"')];
-    let rest: Vec<u16> = " overlay\0".encode_utf16().collect();
-    let mut line = [&quote[..], &exe, &quote, &rest].concat();
-    // This process's environment with `PROCESS_ENV` set, sorted by name as Windows wants it:
-    // `name=value\0` for each, then `\0`.
-    let mut vars: Vec<_> = std::env::vars_os()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case(PROCESS_ENV))
-        .chain([(PROCESS_ENV.into(), "1".into())])
-        .collect();
-    vars.sort_by_cached_key(|(name, _)| name.to_ascii_uppercase());
-    let mut env = Vec::new();
-    for (name, value) in vars {
-        env.extend(name.encode_wide().chain([u16::from(b'=')]));
-        env.extend(value.encode_wide().chain([0]));
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NO_WINDOW
+        cmd.creation_flags(0x0000_0008 | 0x0800_0000)
+            .inherit_handles(false);
     }
-    env.push(0);
-    // SAFETY: plain data, for which all zeros is a value.
-    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let startup = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        // No standard handles, so that Windows fills in none of ours.
-        dwFlags: STARTF_USESTDHANDLES,
-        // SAFETY: as above.
-        ..unsafe { std::mem::zeroed() }
-    };
-    // SAFETY: `path` and `line` end in a NUL, `env` in two, and all of them outlive the call.
-    let made = unsafe {
-        CreateProcessW(
-            path.as_ptr(),
-            line.as_mut_ptr(),
-            null(),
-            null(),
-            0, // inherit no handle
-            DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-            env.as_ptr().cast(),
-            null(),
-            &startup,
-            &mut process,
-        )
-    };
-    if made == 0 {
-        return Err(io::Error::last_os_error());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
     }
-    // SAFETY: the handles `CreateProcessW` just gave us, closed once each.
-    unsafe {
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-    }
-    Ok(())
+    cmd.spawn().map(|_| ())
 }
 
 impl Drop for Client {

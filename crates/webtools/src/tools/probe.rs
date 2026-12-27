@@ -576,7 +576,7 @@ pub(super) fn reported(page: &Page) -> Option<Result<Reported, String>> {
                 name: text(&d["name"])?,
                 bytes: d["bytes"].as_u64(),
                 shape,
-                error: d["error"].as_str().map(&said),
+                error: d["error"].as_str().map(said),
             })
         })
         .take(BLOBS)

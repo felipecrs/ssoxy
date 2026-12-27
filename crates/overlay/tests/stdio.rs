@@ -1,9 +1,11 @@
 //! Windows gives a child every inheritable handle, so a process ssoxy leaves running held its
 //! caller's pipes open, and the caller saw no end of file. No card and no window: this test binary
 //! stands in for ssoxy and for the process left running. A test binary of its own, since that
-//! stand-in is picked by the word `client::spawn` passes, `overlay`. The harness takes it for a
-//! filter, not a name: no other test here may have the word in its name, or it would run in the
-//! stand-in too.
+//! stand-in is picked by the word `client::spawn` passes, `overlay`.
+//!
+//! The chain of processes ends whatever the harness's filters match: a test starts one with
+//! `STARTS` set, only such a one starts a stand-in, and a stand-in, which has `PROCESS_ENV` set,
+//! starts nothing. Every process started here gets `CREATE_NO_WINDOW`.
 #![cfg(windows)]
 use ssoxy_overlay::client;
 use std::{
@@ -39,6 +41,10 @@ fn overlay() {
 #[test]
 #[expect(clippy::zombie_processes, reason = "it is to outlive this process")]
 fn starts_it() {
+    // A stand-in has `STARTS` too, and starts nothing.
+    if std::env::var_os(client::PROCESS_ENV).is_some() {
+        return;
+    }
     let exe = std::env::current_exe().unwrap();
     match std::env::var(STARTS).as_deref() {
         // Nothing done about this process's own handles: the card's process is to get none.
@@ -52,6 +58,7 @@ fn starts_it() {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .unwrap();
         }
@@ -61,8 +68,8 @@ fn starts_it() {
 
 /// Runs `caller`, which ends at once, and reads its pipes to their end.
 fn reads_to_the_end(mut caller: Command, starts: &str) {
-    // Never from the stand-in, which would start stand-ins without end.
-    assert!(std::env::var_os(client::PROCESS_ENV).is_none());
+    // Only in the harness cargo started: nothing started here comes back to start more.
+    assert!(std::env::var_os(STARTS).is_none() && std::env::var_os(client::PROCESS_ENV).is_none());
     // The harness's own handles, which `caller` would otherwise pass on.
     client::keep_stdio_to_ourselves();
     let done = std::env::temp_dir().join(format!("ssoxy-stdio-{}-{starts}", std::process::id()));
