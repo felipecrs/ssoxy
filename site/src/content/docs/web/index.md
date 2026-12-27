@@ -36,7 +36,8 @@ The same server says what ssoxy may do, and asks you for more
 | `request_access` | Asks you to let ssoxy use your session on the hosts the agent names, up to 20 in one question: in a form from the MCP host, else in ssoxy's dialog. A yes adds them to [`allow`](/reference/configuration/#allowed-sites). Under `extension` it also opens the popup and waits for you to click Allow; the popup allows up to 5 with one click, and more one by one. The agent can't grant anything. |
 | `read_log` | The [local log](/reference/log/), the latest entries, filtered by `since`, `host` and `event`. An [action](/web/actions/)'s lines come without the page's words and the values you confirmed, which `ssoxy log` shows. |
 
-To read an API, `fetch` its address. To write through one, use [an API tool](/web/api-tools/),
+To read an API, `fetch` its address (under `cookies`, your session comes in when the API refuses
+a signed-out call). To write through one, use [an API tool](/web/api-tools/),
 an [action](/web/actions/), or [`ssoxy request`](/guides/request/) in a terminal.
 
 ## Prices after cashback

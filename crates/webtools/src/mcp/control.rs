@@ -4,7 +4,7 @@ use super::{Server, glyph, run, tasks};
 use crate::act::Acts;
 use crate::failure::{Code, Failure};
 use crate::sites::Backend;
-use crate::tools::{ANSWER_WITHIN, ASK, PROGRESS};
+use crate::tools::{ANSWER_WITHIN, ASK, PROGRESS, Pending, answer_by};
 use anyhow::{Context as _, Result};
 use rmcp::handler::server::tool::{InputResponses, RequestState, schema_for_output};
 use rmcp::handler::server::wrapper::Parameters;
@@ -18,12 +18,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ssoxy_core::allow::{Allow, NOT_IN_ALLOW, POLL};
+use ssoxy_core::ask::Answer;
 use ssoxy_core::log::view::{self, Entries, Filter};
 use ssoxy_core::settings::{Config, Method};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// The key of the question in an `input_required` result.
@@ -47,8 +48,9 @@ pub trait Machine: Send + Sync + 'static {
     fn extensions(&self) -> Vec<ExtensionAt>;
     /// [`ssoxy_extension::may_read`]. Blocking.
     fn may_read(&self, url: &Url, prompt: bool) -> Result<Option<usize>>;
-    /// Whether the user said yes in ssoxy's own dialog; `None` when none can show. Blocking.
-    fn dialog(&self, heading: &str, text: &str) -> Option<bool>;
+    /// The user's answer in ssoxy's own dialog, which closes after `wait`; `None` when none can
+    /// show. Blocking.
+    fn dialog(&self, heading: &str, text: &str, wait: Duration) -> Option<Answer>;
 }
 
 /// The real extension and dialogs.
@@ -70,18 +72,17 @@ impl Machine for Desktop {
         ssoxy_extension::may_read(url, prompt)
     }
 
-    fn dialog(&self, heading: &str, text: &str) -> Option<bool> {
-        let answer = ssoxy_core::ask::question(&ssoxy_core::ask::Question {
+    fn dialog(&self, heading: &str, text: &str, wait: Duration) -> Option<Answer> {
+        ssoxy_core::ask::question(&ssoxy_core::ask::Question {
             heading,
             text,
             yes: "Allow",
             no: "Don't allow",
             yes_by_default: false,
             warning: true,
-            wait: ANSWER_WITHIN,
+            wait,
             done: || false,
-        })?;
-        Some(answer == ssoxy_core::ask::Answer::Yes)
+        })
     }
 }
 
@@ -510,9 +511,12 @@ impl<B: Acts + 'static> Server<B> {
         let sites = addresses(urls)?;
         let added = not_allowed(&control.allow()?, &sites);
         if !added.is_empty() {
-            let yes = match answered {
-                Some(yes) => yes,
+            let said = match answered {
+                Some(yes) => Some(yes),
                 None => self.ask_access(&control, &added).await?,
+            };
+            let Some(yes) = said else {
+                return Err(unanswered(&added));
             };
             if !yes {
                 let message = format!(
@@ -536,18 +540,28 @@ impl<B: Acts + 'static> Server<B> {
         Ok(Access { hosts, added })
     }
 
-    /// The user's answer: through the MCP host when it can ask, else in ssoxy's dialog. With
-    /// neither, the failure says what the user can run.
-    async fn ask_access(&self, control: &Arc<Control>, hosts: &[String]) -> Result<bool> {
+    /// The user's answer: through the MCP host when it can ask, else in ssoxy's dialog. `None`
+    /// when none came in the call's time (ADR 0091), which is no "no". With neither way to ask,
+    /// the failure says what the user can run.
+    async fn ask_access(&self, control: &Arc<Control>, hosts: &[String]) -> Result<Option<bool>> {
         let (heading, text) = (heading(hosts), explain(hosts));
+        let _pending = Pending::new(Code::SiteNotAllowed);
         if let Ok(ask) = ASK.try_with(Arc::clone) {
-            return Ok(ask.allow_always(&format!("{heading} {text}")).await);
+            let question = format!("{heading} {text}");
+            let said = ask.allow_always(&question);
+            return Ok(match answer_by() {
+                Some(at) => tokio::time::timeout_at(at, said).await.ok(),
+                None => Some(said.await),
+            });
         }
         let machine = control.machine.clone();
-        let said = tokio::task::spawn_blocking(move || machine.dialog(&heading, &text))
+        let wait = answer_by().map_or(ANSWER_WITHIN, |at| {
+            at.saturating_duration_since(tokio::time::Instant::now())
+        });
+        let said = tokio::task::spawn_blocking(move || machine.dialog(&heading, &text, wait))
             .await
             .context("asking in a dialog")?;
-        said.ok_or_else(|| {
+        let said = said.ok_or_else(|| -> anyhow::Error {
             let (list, file) = (hosts.join(", "), control.config.display());
             let message =
                 format!("{list} {NOT_IN_ALLOW} {file}, so ssoxy won't use your session there");
@@ -560,6 +574,11 @@ impl<B: Acts + 'static> Server<B> {
                     hosts.join(" ")
                 ))
                 .into()
+        })?;
+        Ok(match said {
+            Answer::Yes => Some(true),
+            Answer::No => Some(false),
+            Answer::Unanswered => None,
         })
     }
 
@@ -601,7 +620,10 @@ impl<B: Acts + 'static> Server<B> {
                 &pending,
             ));
         }
-        let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+        // The call answers before its host gives it up (ADR 0091).
+        let full = tokio::time::Instant::now() + ANSWER_WITHIN;
+        let deadline = answer_by().map_or(full, |at| full.min(at));
+        let _pending = Pending::new(Code::SiteNotAllowed);
         let _wait = ssoxy_core::log::wait(ssoxy_core::log::WaitFor::Allow, &host);
         while tokio::time::Instant::now() < deadline {
             let _ = PROGRESS.try_with(|p| {
@@ -622,8 +644,27 @@ impl<B: Acts + 'static> Server<B> {
                 return Ok(());
             }
         }
-        Err(cant("wasn't allowed there in time", &pending))
+        let why = match deadline < full {
+            true => "isn't allowed there yet",
+            false => "wasn't allowed there in time",
+        };
+        Err(cant(why, &pending))
     }
+}
+
+/// Nobody answered in the call's time. The question is gone, and the next call asks again.
+fn unanswered(hosts: &[String]) -> anyhow::Error {
+    let list = hosts.join(", ");
+    let message = format!("the user hasn't answered about {list} yet, so nothing changed");
+    Failure::new(Code::SiteNotAllowed, message)
+        .host(&hosts[0])
+        .agent("Tell the user, then call `request_access` again: it asks them again.")
+        .user(format!(
+            "ssoxy will ask whether it may use your session for {list}: answer it, or run `ssoxy \
+             allow add {}`",
+            hosts.join(" ")
+        ))
+        .into()
 }
 
 /// [`Machine::may_read`] off the async runtime.
@@ -757,6 +798,7 @@ pub(super) mod tests {
     use super::*;
     use crate::mcp::tests::TestHost;
     use crate::tools::actions::Acting;
+    use crate::tools::{CALL, Call};
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -767,6 +809,8 @@ pub(super) mod tests {
         clicks: bool,
         clicked: AtomicBool,
         looks: Mutex<Vec<bool>>,
+        /// What its dialog answers; `None`: no dialog can show.
+        dialog: Option<Answer>,
     }
 
     impl Machine for Browser {
@@ -787,8 +831,9 @@ pub(super) mod tests {
             Ok(found)
         }
 
-        fn dialog(&self, _: &str, _: &str) -> Option<bool> {
-            None
+        fn dialog(&self, _: &str, _: &str, wait: Duration) -> Option<Answer> {
+            assert!(wait <= ssoxy_core::allow::CALL_WITHIN, "{wait:?}");
+            self.dialog
         }
     }
 
@@ -949,6 +994,46 @@ pub(super) mod tests {
         let call = json!({ "name": "status", "arguments": { "url": "https://new.test/" } });
         s.host.ask("tools/call", call).await;
         assert!(browser.looks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_dialog_is_no_no() {
+        for (answer, code) in [
+            (Answer::Unanswered, "site_not_allowed"),
+            (Answer::No, "declined"),
+        ] {
+            let browser = Arc::new(Browser {
+                dialog: Some(answer),
+                ..Browser::default()
+            });
+            let mut s = setup(Method::Cookies, browser, json!({}));
+            let call = access(&["https://new.test/"]);
+            let got = s.host.ask("tools/call", call).await;
+            assert_eq!(got["structuredContent"]["error"]["code"], code, "{got}");
+            assert!(s.saved.lock().unwrap().is_empty());
+        }
+    }
+
+    /// The call answers before its host gives it up, with the click still to make (ADR 0091).
+    /// Without [`TestHost`], which gives any call ten seconds.
+    #[tokio::test(start_paused = true)]
+    async fn a_click_that_never_comes_is_left_before_the_host_gives_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.jsonc");
+        std::fs::write(&config, r#"{ "allow": ["a.test"] }"#).unwrap();
+        let control = Control::new(config, Method::Extension, Arc::<Browser>::default(), true);
+        let web = crate::tools::tests::web(Vec::new());
+        let server = Server::new(web, Acting::new(dir.path().join("log.jsonl")));
+        let server = server.with_control(control);
+        let urls = ["https://a.test/".to_owned()];
+        let call = Call::answering_within(Some(ssoxy_core::allow::CALL_WITHIN));
+        let started = tokio::time::Instant::now();
+        let got = CALL.scope(call, server.access(&urls, None)).await;
+        let waited = started.elapsed();
+        assert!(waited >= ssoxy_core::allow::CALL_WITHIN, "{waited:?}");
+        assert!(waited < Duration::from_secs(60), "{waited:?}");
+        let e = format!("{:#}", got.expect_err("refused"));
+        assert!(e.contains("isn't allowed there yet"), "{e}");
     }
 
     #[tokio::test]

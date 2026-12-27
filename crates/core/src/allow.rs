@@ -259,7 +259,7 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 /// where the user left off (ADR 0091).
 pub const CALL_WITHIN: Duration = Duration::from_secs(45);
 
-/// Set by `ssoxy web mcp` on the `ssoxy request` it starts: the whole seconds its own tool call
+/// Set by `ssoxy mcp` on the `ssoxy request` it starts: the whole seconds its own tool call
 /// has left to wait, in place of [`ANSWER_WITHIN`].
 pub const WAIT_ENV: &str = "SSOXY_WAIT_S";
 
@@ -759,7 +759,7 @@ mod tests {
         assert_eq!((looks, took), (151, ANSWER_WITHIN));
     }
 
-    /// `ssoxy web mcp` gives the `ssoxy request` it starts only the time its own call has left.
+    /// `ssoxy mcp` gives the `ssoxy request` it starts only the time its own call has left.
     #[tokio::test(start_paused = true)]
     async fn a_read_with_less_time_ends_in_it_and_says_how_long() {
         let dynamic: Arc<dyn CookieSource> = Arc::new(Refusing {

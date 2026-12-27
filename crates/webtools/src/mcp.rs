@@ -1484,6 +1484,17 @@ mod tests {
     async fn fetch_unallowed(host: Asking) -> CallToolResult {
         let web = crate::tools::tests::web_until_allowed(host.allowed.clone());
         let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let args = serde_json::json!({ "url": "https://gated.example/" });
+        legacy_call(server, host, "fetch", args).await
+    }
+
+    /// One call of `tool` on `server` by a 2025-11-25 host, which is asked by the server.
+    async fn legacy_call<B: Acts + 'static>(
+        server: Server<B>,
+        host: Asking,
+        tool: &'static str,
+        args: serde_json::Value,
+    ) -> CallToolResult {
         let info = rmcp::ClientHandler::get_info(&host);
         let mut seen = rmcp::model::InitializeResult::new(
             rmcp::model::ServerCapabilities::builder()
@@ -1502,12 +1513,30 @@ mod tests {
             b,
             Some(seen.into()),
         );
-        let args = serde_json::json!({ "url": "https://gated.example/" });
-        let call = rmcp::model::CallToolRequestParams::new("fetch")
+        let call = rmcp::model::CallToolRequestParams::new(tool)
             .with_arguments(serde_json::from_value(args).unwrap());
         let got = client.call_tool(call).await.unwrap();
         s.abort();
         got
+    }
+
+    /// The question for access is taken back like any other: unanswered is no "no" (ADR 0091).
+    #[tokio::test(start_paused = true)]
+    async fn request_access_left_unanswered_answers_before_the_host_gives_up() {
+        let host = asking(true, None);
+        let web = crate::tools::tests::web(Vec::new());
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")))
+            .with_control(control::tests::unused());
+        let started = tokio::time::Instant::now();
+        let args = serde_json::json!({ "urls": ["https://new.test/"] });
+        let got = legacy_call(server, host.clone(), "request_access", args).await;
+        let waited = started.elapsed();
+        assert!(waited < std::time::Duration::from_secs(60), "{waited:?}");
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("hasn't answered"), "{message}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
     }
 
     fn asking(can: bool, action: Option<ElicitationAction>) -> Asking {

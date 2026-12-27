@@ -465,7 +465,7 @@ tokio::task_local! {
     static ANONYMOUS: std::cell::Cell<bool>;
 }
 
-/// What one tool call of `ssoxy web mcp` knows of its own time (ADR 0091): an MCP host gives a
+/// What one tool call of `ssoxy mcp` knows of its own time (ADR 0091): an MCP host gives a
 /// call up after a minute or two, and the call answers first.
 pub struct Call {
     /// When the call stops waiting for the user and answers. None when the host runs it as a
@@ -500,10 +500,10 @@ pub(crate) fn answer_by() -> Option<tokio::time::Instant> {
 }
 
 /// The running call waits for the user, until this drops.
-struct Pending(Option<Arc<Call>>, Code);
+pub(crate) struct Pending(Option<Arc<Call>>, Code);
 
 impl Pending {
-    fn new(code: Code) -> Self {
+    pub(crate) fn new(code: Code) -> Self {
         let call = CALL.try_with(Arc::clone).ok();
         if let Some(call) = &call {
             lock(&call.waiting).push(code);
@@ -7382,7 +7382,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A call of `ssoxy web mcp` that is no task (ADR 0091).
+    /// A call of `ssoxy mcp` that is no task (ADR 0091).
     fn a_call() -> Arc<Call> {
         Call::answering_within(Some(ssoxy_core::allow::CALL_WITHIN))
     }

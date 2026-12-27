@@ -67,8 +67,10 @@ Three tools join the web and API ones. They are separate tools because their ann
   tools already did. There is no "once": it would die with the next reload of the server
   ([ADR 0084](0084-reload-a-running-mcp-server.md)).
 - Under the `extension` method the browser also has a permission that only a click gives. ssoxy opens
-  the popup ([ADR 0061](0061-open-the-popup-for-the-allow.md)) and waits up to 5 minutes, with progress, then says
-  what to click.
+  the popup ([ADR 0061](0061-open-the-popup-for-the-allow.md)) and waits, with progress, then says what to click.
+- Every wait, for the form, the dialog or the click, ends when the call's time does
+  ([ADR 0091](0091-a-call-answers-before-its-host-gives-up.md)): 45 seconds, or 5 minutes in a task.
+  No answer in that time is no "no": the answer says so, and the next call asks again.
 
 What this trusts is the MCP host to show the question to a person. A host that fills in a required
 choice by itself grants by itself, which was already true of the web tools' question. An agent with a shell
@@ -78,11 +80,14 @@ way past that.
 ### No `request` tool
 
 A first version had one: a `GET` with the user's session that returned the raw body. `fetch`
-already reads an API's address with that session (the quiet client leaves what isn't HTML to the
-browser, which shows it as text), so the tool added two risks for nothing: a `GET` can change
-something, as a one-click link does, so it could not honestly be read-only, and a raw body hands the
-model whatever tokens it holds. `ssoxy request` in a terminal and the API tools a recipe declares
-stay.
+already reads an API's address: what isn't HTML loads in a browser, which shows it as text. Under
+`extension`, the default, that is the user's browser, with their session. Under `cookies`, ssoxy
+loads it without one and brings the session in when the answer is a `401` or `403` with a short
+body. An API that answers a signed-out caller `200` with less data is read signed out there, and
+under `capture` a bare `401` never brings the session in; `ssoxy request` covers both. So the tool
+added two risks for little: a `GET` can change something, as a one-click link does, so it could not
+honestly be read-only, and a raw body hands the model whatever tokens it holds. `ssoxy request` in
+a terminal and the API tools a recipe declares stay.
 
 ### `status`
 
