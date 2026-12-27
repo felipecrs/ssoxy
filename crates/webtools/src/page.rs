@@ -342,6 +342,15 @@ fn own_characters(doc: &dom_query::Document) -> usize {
          [role=navigation], a, button, select, textarea, [role=banner], [role=contentinfo]",
     )
     .remove();
+    remove_page_header_footer(doc);
+    (doc.select("body").text().split_whitespace())
+        .map(|w| w.chars().count())
+        .sum()
+}
+
+/// Removes the page's own `header` and `footer`: those outside its parts. A section's header is
+/// the section's, as ARIA has it.
+pub(crate) fn remove_page_header_footer(doc: &dom_query::Document) {
     let parts = dom_query::Matcher::new(
         "main, article, section, aside, [role=main], [role=region], [role=article], \
          [role=complementary]",
@@ -352,9 +361,6 @@ fn own_characters(doc: &dom_query::Document) -> usize {
             n.remove_from_parent();
         }
     }
-    (doc.select("body").text().split_whitespace())
-        .map(|w| w.chars().count())
-        .sum()
 }
 
 /// [`characters`] of `html`: how much main or article text the captcha test sees.

@@ -32,9 +32,10 @@ pub struct Doc {
 const NOISE: &str = "script, style, noscript, template, svg, canvas, iframe, link, meta, img, \
                      picture, video, audio, source, object, embed, [hidden], \
                      [style*='display:none'], [style*='display: none']";
-/// Page furniture, dropped from the whole-page fallback.
-const FURNITURE: &str = "nav, header, footer, aside, form, button, dialog, [role=navigation], \
-                         [role=banner], [role=contentinfo], [aria-hidden=true]";
+/// Page furniture, dropped from the whole-page fallback, with the page's own `header` and
+/// `footer`. Of a form only its controls go: some pages are one form (ASP.NET).
+const FURNITURE: &str = "nav, aside, input, select, textarea, datalist, button, dialog, \
+                         [role=navigation], [role=banner], [role=contentinfo], [aria-hidden=true]";
 
 /// The extract must hold this much of the cleaned page's text, and at least [`MIN_ARTICLE`]
 /// characters, or the cleaned page is the answer.
@@ -54,12 +55,16 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
         }
     }
     cap_depth(&doc);
+    // An app's root is marked hidden while a modal is open, and it still is the page.
+    doc.select("[aria-hidden=true]:has(main, [role=main], h1)")
+        .remove_attr("aria-hidden");
     absolutize(&doc, url);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
         .then(|| article(&doc, url))
         .flatten();
     doc.select(FURNITURE).remove();
+    crate::page::remove_page_header_footer(&doc);
     let page_html = doc.select("body").html().to_string();
     let page_text_len = doc.select("body").text().trim().chars().count();
     let html = match article {
@@ -356,6 +361,45 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// What a reader sees as content, inside what is usually furniture.
+    #[test]
+    fn keeps_content_that_looks_like_furniture() {
+        // A listing whose titles are each article's `header`.
+        let md = convert(
+            "<body><header>Blog name</header><article><header><h2><a href='/p/1'>First</a></h2>\
+             </header><p>Short.</p><footer>Filed in Rust</footer></article>\
+             <footer>Copyright</footer></body>",
+            &url(),
+            Extract::Auto,
+            &[],
+        )
+        .markdown;
+        assert_eq!(
+            md,
+            "## [First](https://blog.test/p/1)\n\nShort.\n\nFiled in Rust"
+        );
+        // ASP.NET: the whole page is one form.
+        let md = convert(
+            "<body><form><h1>Prices</h1><p>Shoe: 90</p><select><option>Brazil</option></select>\
+             <textarea>draft</textarea><button>Buy</button></form></body>",
+            &url(),
+            Extract::Auto,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "# Prices\n\nShoe: 90");
+        // The app's root is marked hidden while a modal is open.
+        let md = convert(
+            "<body><div aria-hidden='true'><main><h1>Orders</h1><p>Order 7 shipped</p></main></div>\
+             <div>Subscribe?</div><span aria-hidden='true'>icon</span></body>",
+            &url(),
+            Extract::Auto,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "# Orders\n\nOrder 7 shipped\n\nSubscribe?");
     }
 
     #[test]
