@@ -97,7 +97,7 @@ and paste it into the file it names:
 ssoxy mcp config https://app.example.org/mcp --host claude-code
 ```
 
-`--host` is `claude-code`, `vscode`, `cursor` or `claude-desktop`. Add `--name` for another entry
+`--host` is `claude-code`, `vscode`, `cursor`, `claude-desktop` or `hermes`. Add `--name` for another entry
 name, and `--absolute` for a host that starts programs without the user's `PATH` (a macOS desktop
 app). For a local MCP server, copy the recipe's JSON entry. For a CLI, run the recipe's
 `ssoxy shim add` line, then add the shim directory it prints to the `PATH`, ahead of the real tool.
