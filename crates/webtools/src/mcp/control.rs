@@ -426,10 +426,7 @@ impl<B: Acts + 'static> Server<B> {
 /// A host that can be asked about: one exact name, never a pattern, and nothing a shell reads in
 /// the `ssoxy allow add` line the user may paste (a URL's host may hold `;`, `$` or `&`).
 fn askable(host: &str) -> bool {
-    // `url` writes only an IPv6 address in brackets.
-    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c);
-    ((host.starts_with('[') && host.ends_with(']')) || host.bytes().all(plain))
-        && ssoxy_core::allow::check_pattern(host).is_ok()
+    ssoxy_core::allow::pasteable(host) && ssoxy_core::allow::check_pattern(host).is_ok()
 }
 
 /// The addresses of one question, one per host.

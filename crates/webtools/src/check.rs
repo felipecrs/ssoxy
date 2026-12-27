@@ -235,9 +235,10 @@ impl Checked {
         }
         match failure.via.as_ref().map(|via| via.started_by) {
             Some(StartedBy::User) => format!("allow {host} in the ssoxy extension's popup"),
-            Some(StartedBy::Ssoxy) => format!("run `ssoxy allow add {host}`"),
+            Some(StartedBy::Ssoxy) => format!("run `{}`", ssoxy_core::allow::add_command(host)),
             None => format!(
-                "allow {host} in the ssoxy extension's popup, or run `ssoxy allow add {host}`"
+                "allow {host} in the ssoxy extension's popup, or run `{}`",
+                ssoxy_core::allow::add_command(host)
             ),
         }
     }

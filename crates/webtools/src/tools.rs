@@ -2017,8 +2017,9 @@ impl<B: Browse> Web<B> {
         f.user = session_helps.then(|| {
             format!(
                 "should ssoxy load {host} with your browser session? If so, add it to \
-                 `allow` in ssoxy's config file (`ssoxy allow add {host}`), which also lets \
-                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for it."
+                 `allow` in ssoxy's config file (`{}`), which also lets \
+                 `ssoxy run`, `mcp`, `request` and `cookies` read your cookies for it.",
+                ssoxy_core::allow::add_command(host)
             )
         });
         // The page needs the user's session and the user's list doesn't have the host: that is

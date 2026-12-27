@@ -237,7 +237,8 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
                 .host(host)
                 .agent("Ask the user (see `user`); don't change ssoxy's config yourself. Or use another source.")
                 .user(format!(
-                    "should ssoxy use your browser session for {host}? If so, run `ssoxy allow add {host}`"
+                    "should ssoxy use your browser session for {host}? If so, run `{}`",
+                    ssoxy_core::allow::add_command(host)
                 )),
         );
     }

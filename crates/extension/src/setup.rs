@@ -575,8 +575,8 @@ pub(crate) fn report(facts: &Facts, registering: bool) -> (String, Vec<String>, 
                 Allowed::NotInAllow(host) => {
                     let _ = writeln!(out, "  {name}: not in `allow`");
                     missing.push(format!(
-                        "{name}: ssoxy uses your session only for a host in `allow`: run \
-                         `ssoxy allow add {host}`"
+                        "{name}: ssoxy uses your session only for a host in `allow`: run `{}`",
+                        ssoxy_core::allow::add_command(host)
                     ));
                 }
                 Allowed::Yes(b, n) => {
