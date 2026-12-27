@@ -159,6 +159,8 @@ pub fn quick(
 /// What `ssoxy setup --json` answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// The envelope's `warnings`, such as a packaged app's: said even when nothing is missing.
+    pub warnings: Vec<String>,
     /// What is missing, in the order to fix it. Empty when everything works.
     pub missing: Vec<String>,
     /// The check as a person reads it.
@@ -182,6 +184,7 @@ pub fn parse(stdout: &str) -> Result<Report, String> {
     };
     match v.get("data") {
         Some(d) if d.is_object() => Ok(Report {
+            warnings: strings(&v["warnings"]),
             missing: strings(&d["missing"]),
             report: d["report"].as_str().unwrap_or_default().to_owned(),
         }),
@@ -285,38 +288,35 @@ pub fn checks(app: &App) -> Vec<&Check> {
         .collect()
 }
 
-/// The lines of the report of `ssoxy setup` the filter lets through, and what it says is missing.
-fn report_lines(app: &App) -> (Vec<&str>, Vec<&str>) {
+/// Of what `ssoxy setup` answered, what the filter lets through: its warnings, what it says is
+/// missing, and the lines of its report.
+fn report_lines(app: &App) -> [Vec<&str>; 3] {
     let words = words(app);
+    let pass = |l: &&str| passes(&words, l);
     match &app.health.report {
-        Some(Ok(r)) => (
-            r.missing
-                .iter()
-                .map(String::as_str)
-                .filter(|m| passes(&words, m))
-                .collect(),
-            r.report.lines().filter(|l| passes(&words, l)).collect(),
-        ),
-        _ => (Vec::new(), Vec::new()),
+        Some(Ok(r)) => [
+            r.warnings.iter().map(String::as_str).filter(pass).collect(),
+            r.missing.iter().map(String::as_str).filter(pass).collect(),
+            r.report.lines().filter(pass).collect(),
+        ],
+        _ => Default::default(),
     }
 }
 
 /// How many lines of the checks and the report the filter lets through, and how many there are.
 pub fn counts(app: &App) -> (usize, usize) {
-    let (missing, report) = report_lines(app);
+    let shown: usize = report_lines(app).iter().map(Vec::len).sum();
     let all = match &app.health.report {
-        Some(Ok(r)) => r.missing.len() + r.report.lines().count(),
+        Some(Ok(r)) => r.warnings.len() + r.missing.len() + r.report.lines().count(),
         _ => 0,
     };
-    (
-        checks(app).len() + missing.len() + report.len(),
-        app.snap.checks.len() + all,
-    )
+    (checks(app).len() + shown, app.snap.checks.len() + all)
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
     if let Some(nav) = Nav::of(&k) {
-        let len = report_lines(app).1.len();
+        let [_, _, report] = report_lines(app);
+        let len = report.len();
         app.health.scroll = nav.apply(app.health.scroll, len);
         return;
     }
@@ -369,13 +369,16 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     };
     f.render_widget(Paragraph::new(lines).block(t.block(files)), top);
     let title = " ssoxy setup: the extension and the sites it may read ";
-    let (missing, report) = report_lines(app);
+    let [warnings, missing, report] = report_lines(app);
     let body: Vec<Line> = match (&app.health.report, app.health.running) {
         (_, true) => vec![Line::styled("Running `ssoxy setup --json` …", t.accent())],
         (None, false) => vec![Line::styled("Not run yet. `r` runs it.", t.faint())],
         (Some(Err(e)), false) => vec![Line::styled(clean(e), t.err())],
         (Some(Ok(r)), false) => {
-            let mut v = Vec::new();
+            let mut v: Vec<Line> = warnings
+                .iter()
+                .map(|w| Line::styled(format!("! {}", clean(w)), t.warn()))
+                .collect();
             match (r.missing.is_empty(), missing.is_empty()) {
                 (true, _) => v.push(Line::styled("✓ Everything is in place.", t.ok())),
                 (false, true) => {}
@@ -421,6 +424,18 @@ mod tests {
             .unwrap_err();
         assert_eq!(e, "no home directory");
         assert!(parse("not json").unwrap_err().contains("no JSON"));
+    }
+
+    /// Such as `setup`'s warning inside a packaged app, which reads that app's own copies.
+    #[test]
+    fn the_warnings_of_the_check_are_shown() {
+        let (_d, mut a) = app();
+        a.key(press(KeyCode::Char('4')));
+        a.msg(Msg::Health(parse(
+            r#"{"ok":true,"data":{"missing":[],"report":"Brave: yes\n"},"warnings":["ssoxy is running inside a packaged app."]}"#,
+        )));
+        let shown = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
+        assert!(shown.contains("inside a packaged app"), "{shown}");
     }
 
     #[test]
@@ -469,6 +484,7 @@ mod tests {
         assert!(a.health.ran && !a.health.running);
         assert!(matches!(a.health.report, Some(Err(_))));
         a.msg(Msg::Health(Ok(Report {
+            warnings: vec![],
             missing: vec![],
             report: "all good".into(),
         })));
