@@ -64,6 +64,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     }
     cap_depth(&doc);
     cap_columns(&doc);
+    keep_table_cells(&doc);
     // An app's root is marked hidden while a modal is open, and it still is the page.
     doc.select("[aria-hidden=true]:has(main, [role=main], h1)")
         .remove_attr("aria-hidden");
@@ -122,6 +123,37 @@ fn cap_columns(doc: &Document) {
                 .collect();
             last.set_text(texts.join(" "));
             rest.iter().for_each(|c| c.remove_from_parent());
+        }
+    }
+}
+
+/// htmd writes a header row's `<th>` and any other row's `<td>`, and only the first row of a
+/// `<thead>`: a row loses its name or shifts left. So the first row of a table with headers is
+/// its one header row, and every cell after it is data.
+// TODO: remove once https://github.com/letmutex/htmd/pull/183 and
+// https://github.com/letmutex/htmd/pull/185 are released and htmd is upgraded.
+fn keep_table_cells(doc: &Document) {
+    for table in doc.select("table").nodes() {
+        let parts = table.element_children();
+        let rows: Vec<_> = parts
+            .iter()
+            .flat_map(|p| match p.has_name("tr") {
+                true => vec![*p],
+                false => p.element_children(),
+            })
+            .filter(|row| row.has_name("tr") && row.first_element_child().is_some())
+            .collect();
+        let headed = parts.iter().any(|p| p.has_name("thead"))
+            || (rows.iter()).any(|row| row.element_children().iter().any(|c| c.has_name("th")));
+        if !headed {
+            continue;
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let kind = if i == 0 { "th" } else { "td" };
+            row.element_children().iter().for_each(|c| c.rename(kind));
+        }
+        for thead in parts.iter().filter(|p| p.has_name("thead")) {
+            thead.rename("tbody");
         }
     }
 }
@@ -473,6 +505,20 @@ mod tests {
         let md = convert(&html, &url(), Extract::Page, &[]).markdown;
         assert!(md.len() < 500_000, "{}", md.len());
         assert_eq!(md.matches('h').count(), 3000);
+    }
+
+    #[test]
+    fn a_table_keeps_row_headers_and_header_rows() {
+        let html = "<table><thead><tr><td></td><th colspan=2>Change</th></tr>\
+            <tr><th>Memory</th><th>Week</th><th>Month</th></tr></thead>\
+            <tbody><tr><th scope=row>8 GB</th><td>+16%</td><td>+30%</td></tr></tbody></table>\
+            <table><tr></tr><tr><th>Name</th><td>Ada</td></tr><tr><th>Born</th><td>1815</td></tr></table>";
+        let md = convert(html, &url(), Extract::Page, &[]).markdown;
+        assert_eq!(
+            md,
+            "|  | Change |  |\n| - | - | - |\n| Memory | Week | Month |\n| 8 GB | +16% | +30% |\n\n\
+             | Name | Ada |\n| - | - |\n| Born | 1815 |"
+        );
     }
 
     #[test]
