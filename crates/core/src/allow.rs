@@ -298,6 +298,11 @@ pub fn how_long(d: Duration) -> String {
 /// How often a waiting call asks the extension again. A refusal costs it one message.
 pub const POLL: Duration = Duration::from_secs(2);
 
+/// How long an MCP tool call that isn't a task may go on loading pages, from when it began: a load
+/// still running then is `timed_out`, and what did load is the answer. Under mcpproxy's 2 minutes
+/// (ADR 0091).
+pub const READ_WITHIN: Duration = Duration::from_secs(100);
+
 /// Reads the session for `target` from `source`. When the extension refuses the site until the
 /// user allows it ([`CookieSource::refused_until_allowed`]) and `attended` (somebody can be asked:
 /// see [`crate::ask::attended`], and not under `--ask never`), the call waits as `ssoxy web` does:

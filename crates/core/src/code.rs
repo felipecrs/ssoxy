@@ -145,7 +145,7 @@ impl Code {
                 "The page didn't finish loading what ssoxy waits for, a chain of redirects through other sites ran for five minutes, or the user's answer to a confirmation never came."
             }
             Code::TimedOut => {
-                "A page read in the user's browser got no answer in time: the tab stayed busy or frozen, or the extension said nothing. ssoxy doesn't read it again by itself."
+                "A page read got no answer in time: the tab stayed busy or frozen, the extension said nothing, or an MCP tool call ran out of time. ssoxy doesn't read it again by itself."
             }
             Code::EmptyPage => {
                 "The page loaded and showed no text: it may not have finished, or be a bot check ssoxy doesn't know."

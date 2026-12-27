@@ -85,6 +85,17 @@ others as it does for Brave and Chrome. Linux (user): Brave Origin's own data fo
 entry is the Chrome Web Store's, under the same `Google\Chrome` key as Brave's. That Brave Origin
 reads that key is from the source and was not run.
 
+**A browser has the host when it can read one, whoever set it up.** On Windows the `setup` check and
+the dashboard count a manifest written for another browser whose key this one looks in: Chromium's
+then Chrome's for Brave, Brave Origin and Chromium
+([`launch_context_win.cc`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/extensions/api/messaging/launch_context_win.cc#L65-L83)),
+and Edge's own before those two
+([Microsoft](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
+Before, Brave Origin connected through Brave's registration was "not registered" and listed as
+missing. Such a browser isn't taken as set up, so nothing is missing for it unless `ssoxy web` uses
+it. `uninstall` names the installed ones that no longer find the host; it doesn't keep a key for
+them, which is the registration it was asked to remove.
+
 **The cookies method reads Brave Origin with a small module of its own, in `crates/cookies`**, which
 lists the profiles in `Local State`, keeps those with a `Network/Cookies` database, and reads each
 through rookie-cookies's direct-path API with Brave's key (`brave` on macOS and Linux, `Local State`

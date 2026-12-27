@@ -36,6 +36,8 @@ pub struct Manifest {
     pub program_exists: bool,
     pub shared_with: Vec<String>,
     pub note: Option<String>,
+    /// Whose `setup` wrote it, when this browser only reads it too.
+    pub by: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub struct BrowserRow {
     pub present: bool,
     pub manifests: Vec<Manifest>,
     pub copy: Option<String>,
+    /// The other browsers that would lose the host with `u`.
+    pub stranded_by_uninstall: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -62,6 +66,11 @@ pub fn load(env: &Env) -> Data {
             name: b.browser.kind().name().to_owned(),
             present: b.present,
             copy: b.copy.map(|c| clean(&c)),
+            stranded_by_uninstall: b
+                .stranded_by_uninstall
+                .iter()
+                .map(|s| s.kind().name().to_owned())
+                .collect(),
             manifests: b
                 .manifests
                 .into_iter()
@@ -76,6 +85,7 @@ pub fn load(env: &Env) -> Data {
                         .map(|s| s.kind().name().to_owned())
                         .collect(),
                     note: m.note.map(str::to_owned),
+                    by: m.by.map(|b| b.kind().name().to_owned()),
                 })
                 .collect(),
         })
@@ -99,9 +109,16 @@ fn connected<'a>(ext: &'a [Ext], row: &BrowserRow) -> Option<&'a Ext> {
         .find(|e| e.browser.as_deref() == Some(row.name.as_str()))
 }
 
+/// Whose `setup` wrote the host `row`'s browser reads, when it has none of its own.
+fn borrowed(row: &BrowserRow) -> Option<&str> {
+    let own = row.manifests.iter().any(|m| m.by.is_none());
+    row.manifests.first().filter(|_| !own)?.by.as_deref()
+}
+
 /// How far `row` is from working, in words.
 fn verdict(ext: &[Ext], row: &BrowserRow) -> &'static str {
-    match (connected(ext, row), row.manifests.is_empty(), row.present) {
+    let own = row.manifests.iter().any(|m| m.by.is_none());
+    match (connected(ext, row), own, row.present) {
         (Some(e), _, _)
             if e.speaks && ssoxy_extension::protocol::update_to(e.version.as_deref()).is_some() =>
         {
@@ -109,11 +126,16 @@ fn verdict(ext: &[Ext], row: &BrowserRow) -> &'static str {
         }
         (Some(e), _, _) if e.speaks => "ready",
         (Some(_), _, _) => "connected, speaks another protocol: update ssoxy or the extension",
-        (None, false, _) => {
+        (None, true, _) => {
             "host registered; the extension is not connected (browser closed, or no extension)"
         }
-        (None, true, true) => "installed, host not registered: `i` sets it up",
-        (None, true, false) => "not installed here",
+        (None, false, true) if row.manifests.is_empty() => {
+            "installed, host not registered: `i` sets it up"
+        }
+        (None, false, true) => {
+            "installed, reads another browser's host; the extension is not connected (`i` sets it up)"
+        }
+        (None, false, false) => "not installed here",
     }
 }
 
@@ -168,6 +190,14 @@ pub fn key(app: &mut App, k: KeyEvent) {
                 .iter()
                 .flat_map(|m| m.shared_with.iter().cloned())
                 .collect();
+            if c == 'u' {
+                // Nothing of its own to remove: `uninstall` would say "Removed", and the row stay.
+                if let Some(by) = borrowed(b) {
+                    let why = format!("{} reads {by}'s setup: `u` on {by} removes it", b.name);
+                    return app.say(why, true);
+                }
+                also.extend(b.stranded_by_uninstall.iter().cloned());
+            }
             also.sort();
             also.dedup();
             if app.ext.running.is_some() {
@@ -308,12 +338,14 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             ),
             None => "not connected".to_owned(),
         };
-        let host = match b.manifests.len() {
-            0 => "host not registered".to_owned(),
-            _ => format!(
+        let host = match borrowed(b) {
+            Some(by) => format!("registered by {by}'s setup"),
+            None if b.manifests.is_empty() => "host not registered".to_owned(),
+            None => format!(
                 "host registered ({})",
                 b.manifests
                     .iter()
+                    .filter(|m| m.by.is_none())
                     .map(|m| m.who)
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -384,8 +416,9 @@ fn detail_lines<'a>(app: &'a App, t: &Theme) -> Vec<Line<'a>> {
     ];
     for m in &b.manifests {
         lines.push(Line::raw(""));
+        let by = m.by.as_ref().map(|b| format!(" by {b}'s setup"));
         lines.push(Line::styled(
-            format!("Host registered for {}", m.who),
+            format!("Host registered for {}{}", m.who, by.unwrap_or_default()),
             t.accent(),
         ));
         lines.push(Line::raw(m.path.clone()));
@@ -473,6 +506,40 @@ mod tests {
         assert!(verdict(&[], &b[0]).contains("not connected"));
         assert!(verdict(&[], &b[1]).contains("not installed"));
         assert!(verdict(&[], &b[3]).contains("`i` sets it up"));
+    }
+
+    /// Windows: a browser that reads another's registry key is shown as that, not as set up, and
+    /// `u` on the writer names it.
+    #[test]
+    fn a_borrowed_host_is_shown_as_its_writer_s() {
+        let (_d, mut a) = open();
+        let browsers = &mut a.snap.extension.browsers;
+        let theirs = Manifest {
+            by: Some("Chrome".into()),
+            shared_with: Vec::new(),
+            ..browsers[0].manifests[0].clone()
+        };
+        browsers[1].manifests = vec![theirs.clone()];
+        browsers[3].manifests = vec![theirs];
+        browsers[0].stranded_by_uninstall = vec!["Chromium".into()];
+        assert_eq!(verdict(&[], &browsers[1]), "not installed here");
+        assert!(verdict(&[], &browsers[3]).contains("`i` sets it up"));
+        let screen = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, false));
+        assert!(screen.contains("registered by Chrome's setup"), "{screen}");
+        a.key(press(KeyCode::Char('u')));
+        assert_eq!(
+            a.confirm,
+            Some(Confirm::Uninstall {
+                id: "chrome".into(),
+                also: vec!["Brave".into(), "Chromium".into()]
+            })
+        );
+        a.key(press(KeyCode::Char('n')));
+        a.key(press(KeyCode::Down));
+        a.key(press(KeyCode::Char('u')));
+        assert!(a.confirm.is_none());
+        let said = &a.toast().unwrap().text;
+        assert!(said.contains("`u` on Chrome removes it"), "{said}");
     }
 
     #[test]
