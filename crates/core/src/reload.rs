@@ -348,6 +348,17 @@ impl Launch for Process {
                         killed = true;
                         let _ = child.start_kill();
                     }
+                    // A process the worker started may hold its stdout, so the end of the pipe may
+                    // never come. What the worker wrote is in it already.
+                    _ = child.wait() => {
+                        let rest = async {
+                            while let Ok(Some(line)) = lines.next_line().await {
+                                let _ = tx.send(Event::Line(line));
+                            }
+                        };
+                        let _ = tokio::time::timeout(Duration::from_secs(1), rest).await;
+                        break;
+                    }
                 }
             }
             let code = match child.wait().await {
@@ -1760,5 +1771,35 @@ mod tests {
         // The program replaced in place.
         std::fs::write(&exe, "version two").unwrap();
         assert_ne!(look().print.exe, before.exe);
+    }
+
+    /// A worker that ends while a process it started still holds its stdout has ended all the same:
+    /// the host's requests wait for the exit.
+    #[tokio::test]
+    async fn a_worker_s_exit_does_not_wait_for_what_holds_its_stdout() {
+        // Says a line, leaves behind a process that reads its stdin and keeps its stdout, and ends.
+        let (exe, script) = if cfg!(windows) {
+            ("cmd", ["/c", "echo said& start /b sort"])
+        } else {
+            ("sh", ["-c", "echo said; exec 3<&0; cat <&3 2>/dev/null &"])
+        };
+        let process = Process {
+            exe: exe.into(),
+            args: script.map(Into::into).to_vec(),
+        };
+        let (worker, mut events) = process.launch(true).unwrap();
+        let heard = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut said = Vec::new();
+            loop {
+                match events.recv().await {
+                    Some(Event::Line(line)) => said.push(line),
+                    end => return (said, matches!(end, Some(Event::Exit(0)))),
+                }
+            }
+        });
+        let heard = heard.await.expect("no exit while its stdout is held");
+        assert_eq!(heard, (vec!["said".to_owned()], true));
+        // Closes its stdin, which ends the process left behind.
+        drop(worker);
     }
 }
