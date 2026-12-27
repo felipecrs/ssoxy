@@ -68,6 +68,11 @@ impl Handoff {
         }
     }
 
+    /// Whether the call has turned into a task.
+    pub(super) fn is_task(&self) -> bool {
+        self.task.borrow().is_some()
+    }
+
     /// Turns the call into a task waiting for `what`, unless it is one: whether it did.
     fn start(&self, what: &str) -> bool {
         let first = self
@@ -234,6 +239,8 @@ mod tests {
                 assert_eq!(crate::tools::tests::released(&web), [1]);
                 continue;
             }
+            // Past the time a call gives a page load: a task's isn't cut.
+            tokio::time::sleep(ssoxy_core::allow::READ_WITHIN * 2).await;
             let accept = json!({ key: { "action": "accept", "content": {} } });
             let update = json!({ "taskId": id, "inputResponses": accept });
             host.ask("tasks/update", update).await;
@@ -244,6 +251,27 @@ mod tests {
             assert_eq!(results.len(), 10);
             assert_eq!(crate::tools::tests::released(&web), [1]);
         }
+    }
+
+    /// #392: a page that just hangs makes no task, so the call ends its load as any other.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_that_hangs_before_there_is_a_task_is_timed_out() {
+        let server = Server::new(
+            crate::tools::tests::stalled_web(),
+            crate::tools::actions::Acting::new(
+                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
+            ),
+        );
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+        let call = json!({ "name": "fetch", "arguments": { "url": "https://slow.example/" } });
+        let id = host.send("tools/call", call).await;
+        // The host hears for 10 seconds: by then the call has had its time.
+        tokio::time::sleep(ssoxy_core::allow::READ_WITHIN).await;
+        let got = host.hear(|v| v["id"] == id).await;
+        assert_eq!(
+            got["result"]["structuredContent"]["error"]["code"], "timed_out",
+            "{got}"
+        );
     }
 
     /// A question left open or closed is no "no"; a "no" is one, and isn't asked about again.

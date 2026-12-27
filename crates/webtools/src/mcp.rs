@@ -450,7 +450,10 @@ async fn run_with<T: serde::Serialize>(
     // An MCP host gives a call up after a minute or two, so it answers first, unless it is a
     // task, which the host waits for as long as it takes (ADR 0091).
     let limit = ssoxy_core::allow::CALL_WITHIN;
-    let spent = Call::answering_within(task.is_none().then_some(limit));
+    let spent = match task.clone() {
+        None => Call::answering_within(Some(limit)),
+        Some(task) => Call::until_a_task(move || task.is_task()),
+    };
     let call = async {
         if task.is_some() {
             return call.await;
@@ -661,7 +664,7 @@ impl<B: Acts + 'static> Server<B> {
                      search (OpenSearch), such as most wikis, or a defined site ({}) by its id or domain. \
                      Returns its results, its products when it is a store, or else \
                      the start of the results page as Markdown. The stores of `search_products` \
-                     ({}) are searched there, and the engines of `search` ({}) there.",
+                     ({}) and the engines of `search` ({}) take those tools, not this one.",
                     sites.ids(Kind::Site),
                     sites.ids(Kind::Shop),
                     sites.ids(Kind::Search)
@@ -1034,7 +1037,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     product page's `products`. Compare a product's prices across stores with `search_products`, \
     not `search`, hotels for a trip's dates with `search_stays`, and flights with \
     `search_flights`. Search inside one website \
-    with `search_website`: the stores and engines of the other tools are searched there instead. \
+    with `search_website`; a store or engine that another tool names is searched with that tool. \
     Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
     with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. To act for the user on a site (activate coupons, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
@@ -1775,7 +1778,7 @@ mod tests {
         }
 
         /// The first message that `is` what's awaited, within 10 s.
-        async fn hear(&mut self, is: impl Fn(&Value) -> bool) -> Value {
+        pub(super) async fn hear(&mut self, is: impl Fn(&Value) -> bool) -> Value {
             let wait = async {
                 loop {
                     let line = self
