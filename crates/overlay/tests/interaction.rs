@@ -96,3 +96,26 @@ fn esc_dismisses_the_front_card() {
     );
     assert_eq!(s.escape(MS(1110)), None);
 }
+
+/// ADR 0095: a click already on its way when a card appears or moves must not allow a host.
+#[test]
+fn allow_takes_a_press_only_once_its_card_has_stood_for_a_second() {
+    const ALLOW: (f32, f32) = (92.0, 127.0);
+    let card = |id| Card::new(id, "grafana.example.com", "", Phase::NotInAllow);
+    let allowed = [Action::Click {
+        id: "a".into(),
+        button: ButtonKind::Allow,
+    }];
+    let mut s = Scene::new();
+    s.show(card("a"), MS(0));
+    s.frame(MS(0), &OPTS);
+    s.frame(MS(16), &OPTS);
+    assert_eq!(click(&mut s, ALLOW, 900), []);
+    assert_eq!(click(&mut s, ALLOW, 1100), allowed);
+    // A second card joins below: the first moves up the screen, so it waits again.
+    s.show(card("b"), MS(2000));
+    s.frame(MS(2000), &OPTS);
+    s.frame(MS(2016), &OPTS);
+    assert_eq!(click(&mut s, ALLOW, 2500), []);
+    assert_eq!(click(&mut s, ALLOW, 3100), allowed);
+}

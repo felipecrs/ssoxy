@@ -1866,6 +1866,13 @@ fn build(
     .attended(attended)
     .ask_never(b.ask == ssoxy_core::ask::Ask::Never)
     .saving_allow(Arc::new(save_allow))
+    .reading_allow(Arc::new(|host| {
+        let config = Config::load(&Paths::get().ok()?.config).ok()?;
+        let allow = ssoxy_core::allow::Allow::of(&config).ok()?;
+        allow
+            .allows(host)
+            .then(|| ssoxy_core::limits::Limits::of(&config))
+    }))
     .with_points_value(config.points_value.clone())
     .with_limits(ssoxy_core::limits::Limits::of(config));
     let web = match cookies {

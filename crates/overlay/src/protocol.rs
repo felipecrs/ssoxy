@@ -3,7 +3,7 @@
 //!
 //! `ssoxy` says what to show (`show`, `close`) and the overlay says what happened (`click`,
 //! `dismissed`, `gone`). A click is only a report: the ssoxy process that showed the card does what
-//! it means, so the overlay never opens a page or runs anything, and has no message that approves.
+//! it means, so the overlay never opens a page, runs anything or writes `allow` itself.
 use crate::{ButtonKind, Card};
 use serde::{Deserialize, Serialize};
 
@@ -164,8 +164,8 @@ mod tests {
 
     #[test]
     fn there_is_no_message_that_approves() {
-        // The buttons a card can have are a closed list of navigation and stopping: a line that names
-        // another button does not parse.
+        // The buttons a card can have are a closed list: a line that names another one does not
+        // parse.
         let line = r#"{"op":"show","card":{"id":"a","host":"h","browser":"b","phase":{"kind":"opening"},"buttons":["approve"]}}"#;
         assert!(decode::<ToOverlay>(line).is_err());
     }

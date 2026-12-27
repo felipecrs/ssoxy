@@ -6,7 +6,8 @@ dialog; every question that needs a yes stays a dialog). Builds on
 [ADR 0049](0049-wait-for-the-allow.md) (the wait for the extension's allow),
 [ADR 0053](0053-say-when-no-cookie-looks-like-a-login.md) (the "no cookie looks like a login" hint),
 [ADR 0051](0051-terminal-dashboard.md) (an agent gets no screen to drive) and
-[ADR 0029](0029-cheap-to-maintain.md).
+[ADR 0029](0029-cheap-to-maintain.md). Amended by [ADR 0095](0095-allow-from-the-card.md): the card
+for a host outside `allow` has an **Allow** button.
 
 ## Context
 

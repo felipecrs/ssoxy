@@ -28,6 +28,8 @@ pub(crate) struct Entry {
     pub leaving: Option<Duration>,
     /// When a finished card starts to leave.
     pub leaves_at: Option<Duration>,
+    /// Where it was last drawn, its top and the window's height, and since when.
+    pub placed: Option<((f32, f32), Duration)>,
     /// Whether its leaving is the user's (reported as [`Action::Dismissed`] already) or the
     /// sender's: neither is reported again when it is gone.
     pub reported: bool,
@@ -54,6 +56,10 @@ impl Scene {
         let card = card.sanitized();
         let leaves_at = card.stays().map(|d| now + d);
         if let Some(e) = self.entries.iter_mut().find(|e| e.card.id == card.id) {
+            // Another phase, or a card coming back, is new to whoever looks at it.
+            if e.card.phase != card.phase || e.leaving.is_some() {
+                e.placed = None;
+            }
             if e.card.phase != card.phase {
                 e.phase_since = now;
             }
@@ -70,6 +76,7 @@ impl Scene {
                 waited_before,
                 leaving: None,
                 leaves_at,
+                placed: None,
                 reported: false,
             });
         }
@@ -179,7 +186,7 @@ impl Scene {
                 Phase::Opening | Phase::AllowInExtension | Phase::Renewing => (true, false),
                 Phase::Notice { .. } => (false, false),
                 Phase::WaitingSignIn | Phase::NoCookie { .. } => (true, true),
-                Phase::NeedsYou { .. } => (true, false),
+                Phase::NeedsYou { .. } | Phase::NotInAllow => (true, false),
                 Phase::Done { .. } => (
                     since < anim::CHECK + Duration::from_millis(300) || since < anim::RING,
                     false,
