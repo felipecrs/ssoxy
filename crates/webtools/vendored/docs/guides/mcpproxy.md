@@ -281,4 +281,5 @@ that explains it, such as `command not found`, so read the log too.
 
 Restart a server from the tray or the Web UI, or with `mcpproxy upstream restart grafana`. mcpproxy
 gives a server 30 seconds to start, which `init_timeout` in the server's entry can raise, and a tool
-call 2 minutes, which only the top-level `call_tool_timeout` sets.
+call 2 minutes, which only the top-level `call_tool_timeout` sets. A call of `ssoxy web mcp` that
+waits for you answers after 45 seconds, so that limit doesn't cut it.

@@ -44,7 +44,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
 | `unfinished` | The page didn't finish loading what ssoxy waits for, or a chain of redirects through other sites ran for five minutes. | Try again in a moment. |
 | `empty_page` | A web page loaded and showed no text. It may not have finished loading, or be a bot check ssoxy doesn't know. | Try again after `retry_after_s`, or ask the user to open it in their browser. |
-| `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it, and the page needed more than a request with no session could give (a sign-in, a check, an error status, a blank page or its scripts: [the quiet fetch](/web/browsers/#sites-you-havent-allowed-in-the-extension) tries first) (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `request` and `cookies` check for every method (`message` says which, `host` the host, and `user` the command to fix it). A command exits `1` for it, as for `needs_user`: it is the user's to fix. `ssoxy web` waits for the extension's permission when somebody can be told (see below), so there this is what is left when they said no, or didn't allow it within five minutes; `run` and `request` wait the same way, and stop at once only when nobody can be told. | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
+| `site_not_allowed` | The user hasn't allowed the site: in the ssoxy extension, so the browser won't let ssoxy read it, and the page needed more than a request with no session could give (a sign-in, a check, an error status, a blank page or its scripts: [the quiet fetch](/web/browsers/#sites-you-havent-allowed-in-the-extension) tries first) (`message` names the host, and `user` the click), or in `allow` in ssoxy's config file, which `run`, `mcp`, `request` and `cookies` check for every method (`message` says which, `host` the host, and `user` the command to fix it). A command exits `1` for it, as for `needs_user`: it is the user's to fix. `ssoxy web` waits for the extension's permission when somebody can be told (see below), so there this is what is left when they said no, or didn't allow it in time (five minutes; 45 seconds for a tool call of `ssoxy web mcp` that is no task); `run` and `request` wait the same way, and stop at once only when nobody can be told. | Ask the user to click the extension's icon on that site and "Allow", or to run `ssoxy allow add <host>`, then call again. |
 | `extension_not_connected` | ssoxy can't reach the extension in the user's browser, or an action's step got no answer from it (then `message` says so). `user` says why and lists what ssoxy sees: the browsers it is connected in with their extension versions, and where its native messaging host is registered, so the user can tell the browser being closed from an old extension or the wrong browser. | Ask the user to start the browser, or to name the right one with `--browser` or, for an MCP server, the `browser` key in ssoxy's config file. |
 | `extension_required` | The site loads only in the user's own browser (its catalog entry says `"browser": "user"`), whether its host is in `allow` or not, or the command (`web probe`) reads only there, and the config has ssoxy's own browser load pages (`method` is `cookies` or `capture`, or `render` is set). | Use another source, or ask the user to use the `extension` method with no `render`: `--method extension` or `web.method` (or `method`) set to `extension`, and neither `--render` nor `web.render`. |
 | `wrong_tool` | Another tool reads this site; `agent` names the call. | Make that call. |
@@ -58,7 +58,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 
 | Reason | What the user does |
 |--------|--------------------|
-| `captcha` | Answers the site's captcha or bot check, in its tab of their own browser. When ssoxy's own browser met it (`cookies`, `capture`, or `extension` with `render`), no tab of theirs has it: they switch to the extension method, or drop `render`, or the agent uses another source. |
+| `captcha` | Answers the site's captcha or bot check, in the tab ssoxy keeps for it in their own browser, or else by opening the site there. When ssoxy's own browser met it (`cookies`, `capture`, or `extension` with `render`), no tab of theirs has it: they switch to the extension method, or drop `render`, or the agent uses another source. |
 | `sign_in` | Signs in to the site, in their own browser. |
 | `consent` | Answers the site's cookie consent page. |
 | `subscription` | Has the site's paid plan, or signs in there with the account that has it, in their own browser. |
@@ -129,7 +129,11 @@ this order:
 4. Once the page is past the check, ssoxy reads it there, going back to the page it asked for if
    your answer led elsewhere, and the tool answers as usual.
 
-All of it, the question included, takes at most five minutes.
+All of it, the question included, takes at most five minutes. A tool call of `ssoxy web mcp`
+that is no task (see below) waits until 45 seconds after it started, then answers `needs_user`
+and leaves the tab open, so that the answer reaches your agent before its host gives the call up
+([ADR 0090](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0090-a-call-answers-before-its-host-gives-up.md)). Answer the check and have the agent call again: the next call takes the
+same tab up.
 
 When nobody can be asked (a host that can't ask, no terminal, `--ask never` and `--notify never`),
 or after the five minutes, or when you say no, the call stops with `needs_user`, naming the site
@@ -170,7 +174,10 @@ same call goes on and loads the page: nobody has to say "try again".
 3. ssoxy sees the permission and goes on with the call.
 
 It waits up to five minutes, the question included. After that, or when you decline, the call ends
-with `site_not_allowed` and ssoxy doesn't wait on that site again in this run. When nobody can be
+with `site_not_allowed` and ssoxy doesn't wait on that site again in this run. A tool call of
+`ssoxy web mcp` that is no task waits until 45 seconds after it started, then answers
+`site_not_allowed`, so that your agent can tell you before its host gives the call up
+([ADR 0090](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0090-a-call-answers-before-its-host-gives-up.md)). The next call waits for you again. When nobody can be
 told, the call fails at once with `site_not_allowed`, with the click in `user`; nothing is loaded
 again by ssoxy. That is the case with no host that asks and either `--ask never` (whatever the
 terminal), or no terminal and `--notify never` (`CI` turns the card off too). A command run
