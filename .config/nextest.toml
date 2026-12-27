@@ -4,7 +4,7 @@
 [profile.default]
 # A hung test is ended here, not by the CI job's time limit, and counts as failed. The slowest tests
 # that pass take 4 to 5 minutes, on hosted macOS runners (31 CI runs, 2026-12-27). Three tries (below)
-# of a test that hangs still end inside the job's 45 minutes.
+# of a test that hangs still end inside the ci job's 70 minutes (.github/workflows/ci.yaml).
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 [profile.ci]
