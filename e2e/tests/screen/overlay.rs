@@ -117,10 +117,6 @@ fn only_a_late_press_allows(
     }
     // A runner that stalled may have sent the first press after the second was up.
     let in_time = shown.elapsed() < ARM;
-    say(&format!(
-        "DBG pressed {id} at {at:?}; focus {}",
-        platform::focus()
-    ));
     let early = next_click(rx, Duration::from_millis(500));
     assert!(
         early.is_none() || !in_time,

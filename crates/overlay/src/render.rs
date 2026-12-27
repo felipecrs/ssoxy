@@ -195,8 +195,7 @@ impl Scene {
         gui.ctx.set_pixels_per_point(opts.scale);
         let pressed =
             |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, .. });
-        let pressed_now = gui.events.iter().any(pressed);
-        if pressed_now {
+        if gui.events.iter().any(pressed) {
             gui.pressed_at = now;
         }
         let mut tops = Vec::new();
@@ -294,14 +293,6 @@ impl Scene {
             if e.placed.is_none_or(|(at, _)| at != (top, used)) {
                 e.placed = Some(((top, used), now));
             }
-        }
-        if pressed_now || !clicks.is_empty() {
-            eprintln!(
-                "DBG frame now={now:?} pressed_at={:?} press={pressed_now} clicks={clicks:?} placed={:?} pointer={:?}",
-                gui.pressed_at,
-                entries.iter().map(|e| e.placed).collect::<Vec<_>>(),
-                gui.pointer
-            );
         }
         clicks.retain(|&(i, what)| {
             what != Some(ButtonKind::Allow)
