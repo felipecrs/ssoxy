@@ -42,7 +42,8 @@ pub struct FlightSite {
     /// ("Os preços estão baixos no momento…").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price_level: Option<String>,
-    /// Where its prices may not be for the journey asked, such as for other passengers.
+    /// Where its prices may not be for the journey asked, such as for other passengers, or why
+    /// it may have listed none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<String>,
     /// Why the site gave no answer, and what to do about it.
@@ -240,6 +241,25 @@ fn off_asked(
     })
 }
 
+/// Why a site listed no flights, as a caveat, so that none doesn't read as "there are none".
+/// `route` is what its page says it searched: a site may show no search at all for a code it
+/// doesn't know.
+fn none_listed(route: Option<&str>, journey: &Journey) -> String {
+    let Journey {
+        from, to, depart, ..
+    } = journey;
+    match route {
+        Some(route) => format!(
+            "it listed no flights for its route, {route}: there may be none on {depart}, or they \
+             had not loaded; open its url to check"
+        ),
+        None => format!(
+            "it listed no flights and its page named no route: it may not know {from} or {to} as \
+             an airport (check the codes), have none on {depart}, or not have loaded them"
+        ),
+    }
+}
+
 impl<B: Browse + 'static> Web<B> {
     /// Searches `sites` (every default flight search site when empty) side by side for
     /// `journey`. `adults_named` says the agent asked for a number of adults, which a site whose
@@ -315,11 +335,13 @@ impl<B: Browse + 'static> Web<B> {
                             f.date.map(|d| d.to_string())
                         }));
                         found.truncate(per_site);
-                        {
-                            let level = about.remove("price_level");
-                            let level = level.map(|l| crate::page::line(&l, super::TITLE_MAX));
-                            (found, total, level, None)
+                        let mut said = |k: &str| {
+                            (about.remove(k)).map(|v| crate::page::line(&v, super::TITLE_MAX))
+                        };
+                        if total == 0 {
+                            caveats.push(none_listed(said("route").as_deref(), journey));
                         }
+                        (found, total, said("price_level"), None)
                     }
                     Err(e) => (Vec::new(), 0, None, Some(Failure::of(&e).without_via())),
                 };
@@ -448,6 +470,35 @@ mod tests {
             ]
         );
         assert!(got.markdown().contains("BUD–GRU"), "{}", got.markdown());
+    }
+
+    /// Google shows its home page, with no search, for a code it finds no airport by.
+    #[tokio::test]
+    async fn no_flights_say_why() {
+        let why = async |title: &str| {
+            let html = format!("<title>{title}</title><main>Voos</main>");
+            let w = web(vec![(
+                "www.google.com",
+                Page::from_html("about:blank", html),
+            )]);
+            let trip = journey("GRU", "ZZZ", "2099-01-26", None, 1).unwrap();
+            let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+                .await
+                .unwrap();
+            assert_eq!(got.sites[0].flights_total, 0);
+            got.sites[0].caveats.join("\n")
+        };
+        let home =
+            why("Encontre voos baratos em todo o mundo e reserve sua passagem – Google Voos").await;
+        assert!(
+            home.contains("named no route") && home.contains("GRU or ZZZ"),
+            "{home}"
+        );
+        let searched = why("de São Paulo a Lisboa | Google Voos").await;
+        assert!(
+            searched.starts_with("it listed no flights for its route, de São Paulo a Lisboa: "),
+            "{searched}"
+        );
     }
 
     #[tokio::test]

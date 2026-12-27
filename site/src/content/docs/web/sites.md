@@ -105,7 +105,7 @@ come along); `shop` reads `title`, `url`, `price`, `card_price`, `was_price`, `c
 nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
 `reviews`, `sponsored` and `id`; `flight` reads `title` (the airline), `url` (the results page
 when it has none), `price`, `points`, `program`, `taxes`, `currency`, `depart`, `arrive`,
-`duration`, `stops`, `from` and `to` (the airports' IATA codes) and `date` (the day it leaves, as `2026-12-30` or `20261230`), the three compared with what was asked, `provider`, `sponsored` and `id`, and `price_level` from `page`; `promo`
+`duration`, `stops`, `from` and `to` (the airports' IATA codes) and `date` (the day it leaves, as `2026-12-30` or `20261230`), the three compared with what was asked, `provider`, `sponsored` and `id`, and from `page` `price_level` and `route` (what its page says it searched, named when it lists no flights); `promo`
 reads `title`, `url`, `kind`, `from`, `to`, `bonus` and `until`; `cashback` reads `program` and
 `rate` per row and `store` from `page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
 one. A product without a price says why in `no_price`: `out_of_stock` when schema.org's
