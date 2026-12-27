@@ -35,6 +35,11 @@ const TEXT_W: f32 = CARD_W - TEXT_X - PAD - CLOSE;
 const BUTTON_H: f32 = 26.0;
 /// The most cards drawn at once; the rest are counted on a pill.
 pub const MAX_CARDS: usize = 4;
+/// The lowest a card after the first may end. With the pill under it the window is then at most
+/// 672 px high, a 1080p screen at 150% without its taskbar: a taller one loses the top of its
+/// oldest card, where the host it asks about is (ADR 0095).
+// shortcut: a fixed height, the screen is not asked; pass the work area in if a lower screen matters.
+const STACK_H: f32 = 630.0;
 const PILL_H: f32 = 26.0;
 /// How long **Allow** ignores a press after its card appears or moves: a click already on its way
 /// must not land on a host nobody read (ADR 0095).
@@ -184,7 +189,6 @@ impl Scene {
                 pointing: false,
             };
         }
-        let hidden = entries.len().saturating_sub(MAX_CARDS);
         let mut clicks: Vec<(usize, Option<ButtonKind>)> = Vec::new();
         let mut used = 0.0;
         let mut pointing = false;
@@ -208,6 +212,9 @@ impl Scene {
             let mut top = MARGIN;
             for (i, e) in entries.iter().take(MAX_CARDS).enumerate() {
                 let laid = lay_out(ui, &e.card, Scene::waited(e, now), &pal);
+                if i > 0 && top + laid.height > STACK_H {
+                    break;
+                }
                 let entered = anim::ease_out_cubic(anim::progress(
                     now.saturating_sub(e.appeared),
                     Duration::ZERO,
@@ -241,6 +248,7 @@ impl Scene {
                 tops.push(top);
                 top += laid.height + GAP;
             }
+            let hidden = entries.len().saturating_sub(tops.len());
             if hidden > 0 {
                 let rect = Rect::from_min_size(Pos2::new(MARGIN, top), Vec2::new(CARD_W, PILL_H));
                 let p = ui.painter();
@@ -275,6 +283,10 @@ impl Scene {
             &out.textures_delta,
             out.pixels_per_point,
         );
+        // A card behind the pill arms again when it shows.
+        for e in entries.iter_mut().skip(tops.len()) {
+            e.placed = None;
+        }
         // The window holds to a corner of the screen, so a card has moved when its top or the
         // window's height has.
         for (e, top) in entries.iter_mut().zip(tops) {
