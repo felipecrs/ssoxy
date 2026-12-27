@@ -1,7 +1,7 @@
 [tools]
 rust = { version = "1.100.1", components = ["rustfmt", "clippy"], profile = "minimal", mr_boxington = true }
 # An exact version without the "v": mise installs it at once, but holds a "v"-prefixed one back for 24 hours after its release.
-mr-boxington = "2.0.1"
+mr-boxington = "2.2.0"
 # Runs the tests as one process each, and in CI runs a failed one again before it fails the job (docs/adr/0070-retry-failed-tests-in-ci.md). Its docs: https://nexte.st
 cargo-nextest = "0.9.152"
 # The deny job's: the cargo-deny-action builds its own image from Docker Hub on every run, which refuses anonymous pulls from a runner often enough to fail the job.
