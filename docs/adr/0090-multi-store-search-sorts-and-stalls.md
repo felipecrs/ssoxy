@@ -45,12 +45,22 @@ ssoxy does not read the page again by itself:
 
 - A stalled read takes about 35 s to fail (25 s for the page to settle, then 10 s for the
   snapshot, `background.js`), and a silent extension 45 s (`host.rs`). A second attempt inside the
-  same call adds that again, and
-  [MCPProxy cuts a call at two minutes](0023-long-calls-as-tasks.md) by default: several stalls
-  could then lose the whole answer, the stores that worked included.
+  same call adds that again: two such reads take 70 to 90 s, within
+  [the 100 s a call's loads get](0091-a-call-answers-before-its-host-gives-up.md) but past the
+  60 s some hosts give a call.
 - The agent can retry only what failed (`sources`), with fewer tabs loading at once.
 - There is already a limit on tabs at once (four, `TABS` in `browser.rs`). Nothing measured says a
   lower one would help, and it would slow every search. The stalls did not reproduce in two later
   live runs.
 
-Revisit if a run shows that a second read, alone, succeeds where the first stalled.
+One cause did reproduce in a lab (headless Chrome 159 on Windows, 16 logical cores, the
+extension's `readPage` on a local 320 KB page, 2026-12-27). Chrome runs a background tab at the
+`Idle` priority class, so it gets almost no CPU while every core is busy. The page read in under
+1 s on a free machine. With 16 busy processes, two of four reads at once stalled, in each of three
+runs. In two of those runs the stalled ones were read again with the cores still busy: read
+together, both stalled again; read one at a time, one stalled again and the other was served after
+33 s.
+
+So a second read can succeed under the same load: here one of four did, after 33 s more. ssoxy
+still leaves it to the agent. One success in two reads alone is too few to decide on: revisit with
+more runs, or runs in a real browser.

@@ -1183,20 +1183,26 @@ impl std::error::Error for Unread {}
 fn hop_not_allowed(url: &Url, to: Option<&Url>) -> Failure {
     let host = url.host_str().unwrap_or_default();
     let asked = crate::page::short(url.as_str());
-    let (went, user) = match to {
+    let (went, agent, user) = match to {
         Some(to) => (
             format!(
                 ". With no session, it redirects to {}",
                 to.host_str().unwrap_or_default()
             ),
+            "Ask the user (see `user`) to allow it, then call again, or use another source.",
             format!(
                 "open {} in your browser, click the ssoxy extension icon and click \"Allow\" for \
                  it. If the call still fails, open {asked} and see which site it ends on",
                 to.origin().ascii_serialization()
             ),
         ),
+        // With no site to name, it may be no redirect at all: a tab also shows no address while a
+        // slow page loads, to an extension before 0.18.0, and for some pages that fail (#394).
         None => (
             ", which the browser doesn't name".to_owned(),
+            "Call again once first: a page that is slow or fails to load can look like this. If \
+             it is refused again, ask the user (see `user`) to allow the site, or use another \
+             source.",
             format!(
                 "open {asked} in your browser, see which site it ends on, open that site, click \
                  the ssoxy extension icon and click \"Allow\" for it"
@@ -1212,7 +1218,7 @@ fn hop_not_allowed(url: &Url, to: Option<&Url>) -> Failure {
     )
     .host(host)
     .hop()
-    .agent("Ask the user (see `user`) to allow it, then call again, or use another source.")
+    .agent(agent)
     .user(user)
 }
 
@@ -2984,8 +2990,16 @@ pub(crate) mod tests {
         assert_eq!(f.code, Code::SiteNotAllowed);
         assert_eq!(f.host.as_deref(), Some("bugs.kde.org"));
         assert!(f.hop);
+        // With no site to name, the refusal may be wrong: another call comes before the user (#394).
+        assert!(
+            (f.agent.as_deref()).is_some_and(|a| a.starts_with("Call again once")),
+            "{f}"
+        );
         assert!(f.agent.is_some_and(|a| a.contains("`user`")));
         assert!(f.user.is_some_and(|u| u.contains("click \"Allow\"")));
+        let to = Url::parse("https://b.example/").unwrap();
+        let named = hop_not_allowed(&Url::parse("https://a.example/").unwrap(), Some(&to));
+        assert!((named.agent).is_some_and(|a| a.starts_with("Ask the user")));
     }
 
     /// #394: a tab closed at a hidden address says where it went, from a look with no session,
