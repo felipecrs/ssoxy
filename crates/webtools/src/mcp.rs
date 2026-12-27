@@ -167,7 +167,8 @@ pub struct ProductArgs {
     #[serde(default)]
     pub sources: Vec<String>,
     /// `relevance` (each store's order, taking turns) or `price` (cheapest first, by the PIX
-    /// price where a store shows one).
+    /// price where a store shows one; titles that lack a word of the query come after the
+    /// others, and `related` products last).
     #[serde(default)]
     pub sort: Sort,
     /// The most products from each store, of its first results page.
