@@ -1041,6 +1041,8 @@ async fn a_tab_that_leaves_while_it_is_read_is_a_hop() {
   chrome.scripting.executeScript = async (spec) => {
     if (spec.func.name !== "snapshot") return exec.call(chrome.scripting, spec);
     await chrome.tabs.update(spec.target.tabId, { url: "OTHER/heavy?30000" });
+    // The script fails once the next page commits, which hides the tab's address.
+    while ((await chrome.tabs.get(spec.target.tabId)).url !== undefined) await sleep(20);
     throw new Error("Frame with ID 0 was removed.");
   };
   const r = await readPage("BASE/page", { scope: ["127.0.0.1", "localhost"] });
