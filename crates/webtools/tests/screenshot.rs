@@ -130,6 +130,17 @@ fn answer(mut conn: TcpStream) {
              section>div{height:1900px}section>p{margin:0;height:100px;background:#0f0}</style>\
              <section id=left><div>List</div><p></section><section><div>Reader</div><p></section>"
             .to_owned(),
+        // A box that holds 5000 pixels and doesn't grow with the window: of a fixed height, or
+        // one the window's up to 900.
+        "/fixed" | "/capped" => format!(
+            "<title>fixed</title><style>body{{margin:0}}main{{overflow:auto;{}}}</style>\
+             <main><div style='height:5000px'>Fixed.</div></main>",
+            if path == "/fixed" {
+                "height:600px"
+            } else {
+                "height:100vh;max-height:900px"
+            }
+        ),
         // An app whose box adds 1000 pixels each time its end is seen, without end.
         "/feed" => "<title>feed</title><style>body{margin:0}#main{height:100vh;overflow:auto}\
              .more{height:1000px}</style><div id=main><div class=more>Feed</div>\
@@ -353,6 +364,15 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     let got = shot(&page);
     assert_eq!((got.width, got.height, got.left_out), (640, 2000, None));
     assert_eq!(at(&pixels(&got.data), 300, 1950), green);
+
+    // A box that stays as it is in a taller window leaves the window as asked for, not a picture
+    // that is mostly blank, and says so.
+    for path in ["/fixed", "/capped"] {
+        let page = take(path, whole(None)).await;
+        let got = shot(&page);
+        assert_eq!((got.width, got.height), (1280, 800), "{path}");
+        assert!(got.left_out.is_some(), "{path}");
+    }
 
     // Lists that never end stop, in a box of the page or in its document, and say so.
     let page = take("/feed", whole(None)).await;

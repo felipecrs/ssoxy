@@ -52,7 +52,8 @@ such element, as with a list and a reader side by side, the picture is of what t
 ssoxy web screenshot "https://mail.example/inbox" --selector "#messages" --full-page --output list.png
 ```
 
-The window grows once. `warnings` says when the chosen element still scrolls after that: a list that
+The window grows once, and goes back to its size when the element doesn't grow with it (a fixed or
+capped height), so that the picture has no blank stretch. `warnings` says when the chosen element still scrolls after that: a list that
 loads more as it is seen, a box of a fixed height (`max-height: 400px`) or of a share of the
 window's (`70vh`), or more than 6,000 pixels. Only that element is looked at again. An element that
 scrolls inside it can be cut with no warning, and so can one that takes less than a quarter of the

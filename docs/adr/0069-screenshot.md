@@ -248,7 +248,9 @@ so an app that scrolls a box of its own gave the window, and what loads only whe
   outer one.
 - **The window grows by what the pane hides**, and the picture is the page's, as before. A box whose
   height follows the window's grows to show all it holds, what loads when seen loads, and no style
-  of the page is touched. A box of a fixed height, or of a share of the window's (`70vh`), stays cut.
+  of the page is touched. A box that gains less than half of what the window did (a fixed or capped
+  height) has the window put back, or most of the picture would be blank. One of a share of the
+  window's (`70vh`) stays partly cut.
   Lengths set from the window's height (`vh`) grow too.
 - **No pane to pick** keeps the old picture, with a warning when a container takes a quarter or more.
   `selector` with `full_page`, which ignored `full_page` before, grows the window by what the matched

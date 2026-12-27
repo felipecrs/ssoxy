@@ -60,8 +60,8 @@ const JPEG_QUALITY: u32 = 80;
 /// selector's match, or else the one scroll container that holds a page whose document is no
 /// taller than the window (a dashboard, a mail app): the only one over a quarter of the window,
 /// and over half of it. With no pane, the document is scrolled through once, at most `side` far, for what loads
-/// when seen. Gives the height the pane hides, whether to wait again, and whether the page has
-/// panes of which none was picked.
+/// when seen. Gives the height the pane hides, whether to wait again, whether the page has panes
+/// of which none was picked, and the pane's height.
 const UNROLL_JS: &str = "async (selector, side) => { \
     for (const i of document.images) i.loading = 'eager'; \
     const root = document.scrollingElement ?? document.documentElement; \
@@ -92,7 +92,8 @@ const UNROLL_JS: &str = "async (selector, side) => { \
         scrollTo({ top: 0, behavior: 'instant' }); \
     } \
     globalThis.ssoxyPane = pane; \
-    return [pane ? pane.scrollHeight - pane.clientHeight : 0, moved, unpicked]; \
+    return [pane ? pane.scrollHeight - pane.clientHeight : 0, moved, unpicked, \
+        pane?.clientHeight ?? 0]; \
 }";
 
 /// How long a window gets to answer the disguise before it is resumed to be able to.
@@ -2015,15 +2016,16 @@ impl Tab {
     }
 
     /// Makes what a `full_page` picture is of all there ([`UNROLL_JS`]): the window grows by what
-    /// the pane hides, once, so a list that loads more when seen stops there. Gives what to say
-    /// of a part that the picture still doesn't hold.
+    /// the pane hides, once, so a list that loads more when seen stops there, and goes back if the
+    /// pane didn't grow with it. Gives what to say of a part that the picture still doesn't hold.
     async fn unroll(&self, shoot: &Shoot, marks: &Marks) -> Result<Option<&'static str>> {
         let selector = json!(shoot.selector);
         let call = format!("({UNROLL_JS})({selector}, {SHOT_SIDE})");
         let got = self.eval_again(&call).await?;
-        if let Some(hidden) = got[0].as_u64().filter(|&h| h > 0) {
-            let height = (u64::from(shoot.height) + hidden).min(u64::from(SHOT_SIDE));
-            self.size(shoot.width, height as u32).await?;
+        let room = u64::from(SHOT_SIDE.saturating_sub(shoot.height));
+        let grow = got[0].as_u64().unwrap_or_default().min(room);
+        if grow > 0 {
+            self.size(shoot.width, shoot.height + grow as u32).await?;
         }
         if got[1] == true {
             self.quiet_down(marks, shoot.selector.as_deref()).await;
@@ -2034,9 +2036,16 @@ impl Tab {
                  the element that scrolls in `selector`, with `full_page`, to picture more of it.",
             ));
         }
-        let more = "!!globalThis.ssoxyPane && \
-                    ssoxyPane.scrollHeight - ssoxyPane.clientHeight > 1";
-        Ok((self.eval_again(more).await? == true)
+        let now = "globalThis.ssoxyPane ? [ssoxyPane.clientHeight, \
+                   ssoxyPane.scrollHeight - ssoxyPane.clientHeight > 1] : null";
+        let pane = self.eval_again(now).await?;
+        // A pane of a fixed or capped height doesn't follow the window, and the picture would be
+        // blank where it doesn't reach.
+        let gained = pane[0].as_u64().zip(got[3].as_u64());
+        if gained.map_or(0, |(now, was)| now.saturating_sub(was)) * 2 < grow {
+            self.size(shoot.width, shoot.height).await?;
+        }
+        Ok((pane[1] == true)
             .then_some("an element of the page scrolls on past what the picture holds."))
     }
 
