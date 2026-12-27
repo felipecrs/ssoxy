@@ -114,6 +114,12 @@ impl Spawn {
             cmd.args(["--data", "@-"]);
         }
         cmd.args(&self.flags);
+        // The call answers before its MCP host gives it up, so the child waits no longer
+        // (ADR 0091).
+        if let Some(at) = crate::tools::answer_by() {
+            let left = at.saturating_duration_since(tokio::time::Instant::now());
+            cmd.env(ssoxy_core::allow::WAIT_ENV, left.as_secs().to_string());
+        }
         let ran = drive(cmd, req.body.as_deref().map(str::as_bytes)).await?;
         let words = String::from_utf8_lossy(&ran.said);
         match ran.code {

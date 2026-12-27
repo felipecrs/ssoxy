@@ -93,7 +93,7 @@ pub fn of(tab: Tab) -> Vec<Row> {
             row("`Enter`", "Show or hide the line."),
             row(
                 "`e`",
-                "Only lines that ended in something that wants a look: `failed`, `needs_user`, `declined`, `exited`.",
+                "Only lines that ended in something that wants a look: `failed`, `needs_user`, `unknown`, `declined`, `exited`.",
             ),
             row(
                 "`t`",

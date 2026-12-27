@@ -49,6 +49,12 @@ front, asks you in the host's form, and goes on from the same item once the page
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.
 
+Each item ends `done`, `needs_user`, `failed` or `unknown`. `failed` means nothing was clicked.
+`unknown` means something was clicked, or may have been, and the item didn't end `done` or
+`needs_user`: the tab didn't answer in time, the page didn't show what the action expects, or the
+run was cancelled. The click may have taken effect, so read the page (`list_actions`, or `fetch`)
+before you run the item again.
+
 ## From the shell
 
 `run` asks you to type `yes`:

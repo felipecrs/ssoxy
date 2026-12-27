@@ -6,7 +6,7 @@
 //! What the extension itself has been allowed per site lives in the extension; nothing hands it to
 //! the binary, so this tab shows ssoxy's own `allow` list and the hosts it turned away.
 use crate::data::Env;
-use crate::fmt::{clean, clip};
+use crate::fmt::clean;
 use crate::state::{App, Confirm, Msg, Nav};
 use crate::tabs::services::Ext;
 use crate::theme::Theme;
@@ -206,11 +206,20 @@ pub fn confirmed(app: &mut App, command: &'static str, id: String) {
 pub fn parse(stdout: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(stdout).map_err(|e| format!("it answered no JSON: {e}"))?;
     if v["ok"].as_bool() == Some(true) || v["data"].is_object() && v["error"].is_null() {
-        let messages: Vec<&str> = v["data"]["messages"]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        return Ok(messages.join(" "));
+        // `setup` answers what registering said under `registered`, and `uninstall` at the top.
+        let data = &v["data"];
+        let said = [
+            &v["warnings"],
+            &data["registered"]["messages"],
+            &data["messages"],
+            &data["missing"],
+            &data["next"],
+        ];
+        let lines = said.into_iter().filter_map(Value::as_array).flatten();
+        return Ok(lines
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"));
     }
     Err(v["error"]["message"]
         .as_str()
@@ -229,18 +238,17 @@ pub fn stop(app: &mut App) {
 pub fn done(app: &mut App, what: &str, result: Result<String, String>) {
     app.ext.running = None;
     app.ext.job = None;
-    match result {
-        Ok(messages) => {
-            let text = match messages.is_empty() {
-                true => format!("ssoxy {what}: done"),
-                false => format!("ssoxy {what}: done. {}", clip(&clean(&messages), 300)),
-            };
-            app.say(text, false);
-        }
-        Err(e) => app.say(
-            format!("ssoxy {what} failed: {}", clip(&clean(&e), 300)),
-            true,
-        ),
+    let (outcome, error, answer) = match result {
+        Ok(messages) => ("done", false, messages),
+        Err(e) => ("failed", true, e),
+    };
+    let said = format!("ssoxy {what}: {outcome}");
+    app.say(said.clone(), error);
+    // The next steps and the warnings are long and come last: they stay until a key closes them.
+    if !answer.is_empty() {
+        app.notice = Some((said, answer));
+        app.help = true;
+        app.help_scroll = 0;
     }
     app.reload();
     // `setup` looks at the files this changed.
@@ -510,7 +518,7 @@ mod tests {
     #[test]
     fn the_answer_of_setup_is_read_from_its_envelope() {
         let ok = r#"{"ok":true,"data":{"browser":"brave","messages":["Reload the extension.","Done."]},"warnings":[]}"#;
-        assert_eq!(parse(ok).unwrap(), "Reload the extension. Done.");
+        assert_eq!(parse(ok).unwrap(), "Reload the extension.\nDone.");
         let bad =
             r#"{"ok":false,"error":{"code":"usage","message":"no such browser"},"warnings":[]}"#;
         assert_eq!(parse(bad).unwrap_err(), "no such browser");
@@ -525,12 +533,63 @@ mod tests {
         assert!(a.ext.running.is_none());
         let t = a.toast().unwrap();
         assert!(
-            !t.error && t.text.contains("setup chrome: done. Reload it."),
+            !t.error && t.text == "ssoxy setup chrome: done",
             "{}",
             t.text
         );
+        assert_eq!(a.notice.as_ref().unwrap().1, "Reload it.");
         done(&mut a, "setup chrome", Err("no".into()));
         assert!(a.toast().unwrap().error);
+    }
+
+    /// The answers as the commands give them, from the golden files their tests keep equal to
+    /// what they answer: a change of shape fails here.
+    fn golden(name: &str) -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ssoxy/tests/golden");
+        std::fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    #[test]
+    fn what_setup_and_uninstall_say_is_read_from_the_answers_they_give() {
+        for (name, says) in [
+            (
+                "setup_browser.json",
+                "Load the extension: chrome://extensions, Load unpacked.\n\
+                 Try a site you allowed: `ssoxy run https://<host> -- <command>`.",
+            ),
+            // The one golden file with something `missing`; `setup --browser` answers the same.
+            ("setup.json", "Allow the site in the extension's popup."),
+            (
+                "uninstall.json",
+                "Remove the extension in chrome://extensions.",
+            ),
+        ] {
+            assert_eq!(parse(&golden(name)).as_deref(), Ok(says), "{name}");
+        }
+    }
+
+    /// `setup` says what is left to do at the end of a long answer, which the footer can't hold.
+    #[test]
+    fn what_setup_says_stays_on_screen_whole_until_a_key_closes_it() {
+        let (_d, mut a) = open();
+        let mut answer: Value = serde_json::from_str(&golden("setup_browser.json")).unwrap();
+        answer["warnings"] = serde_json::json!(["Registered from a packaged app."]);
+        answer["data"]["registered"]["messages"][0] =
+            "Registered the ssoxy native messaging host. "
+                .repeat(10)
+                .into();
+        done(&mut a, "setup chrome", parse(&answer.to_string()));
+        a.toast = None; // what its few seconds do
+        let theme = crate::theme::Theme::new(true, false);
+        let screen = crate::view::screen(&a, 80, 30, &theme);
+        assert!(
+            screen.contains("Registered from a packaged app."),
+            "{screen}"
+        );
+        assert!(screen.contains("Try a site you allowed"), "{screen}");
+        a.key(press(KeyCode::Esc));
+        let screen = crate::view::screen(&a, 80, 30, &theme);
+        assert!(!screen.contains("Try a site you allowed"), "{screen}");
     }
 
     /// `setup` is what the Health tab's report is about: after a registration it runs again, if it

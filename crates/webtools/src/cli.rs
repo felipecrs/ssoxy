@@ -1463,6 +1463,9 @@ fn outcomes(ran: &Ran) -> String {
                 format!("- {}: needs you: {why} ({page})", r.title)
             }
             Outcome::Failed { why } => format!("- {}: failed: {why}", r.title),
+            Outcome::Unknown { why, page } => {
+                format!("- {}: unknown: {why} ({page})", r.title)
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
