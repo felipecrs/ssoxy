@@ -248,6 +248,25 @@ impl std::error::Error for NotAllowed {}
 /// `ssoxy web`, `request` and `run` all wait this long (ADR 0049).
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 
+/// How long an MCP tool call that isn't a task may wait for the user before it answers, from when
+/// it began: a client gives up on a call by itself (the MCP TypeScript SDK after 60 s, progress or
+/// not, and mcpproxy after 2 minutes), and then the agent learns nothing. A later call picks up
+/// where the user left off (ADR 0091).
+pub const CALL_WITHIN: Duration = Duration::from_secs(45);
+
+/// Set by `ssoxy web mcp` on the `ssoxy request` it starts: the whole seconds its own tool call
+/// has left to wait, in place of [`ANSWER_WITHIN`].
+pub const WAIT_ENV: &str = "SSOXY_WAIT_S";
+
+/// `d` as a person reads it, to the nearest second: `5 minutes`, `45 seconds`.
+pub fn how_long(d: Duration) -> String {
+    let s = d.as_secs_f64().round() as u64;
+    match s {
+        60.. if s.is_multiple_of(60) => format!("{} minutes", s / 60),
+        _ => format!("{s} seconds"),
+    }
+}
+
 /// How often a waiting call asks the extension again. A refusal costs it one message.
 pub const POLL: Duration = Duration::from_secs(2);
 
@@ -255,15 +274,26 @@ pub const POLL: Duration = Duration::from_secs(2);
 /// user allows it ([`CookieSource::refused_until_allowed`]) and `attended` (somebody can be asked:
 /// see [`crate::ask::attended`], and not under `--ask never`), the call waits as `ssoxy web` does:
 /// it tells the user once, on stderr, and reads again every [`POLL`], and goes on with the same call
-/// the moment the extension serves the site. After [`ANSWER_WITHIN`] it ends with the refusal,
-/// `site_not_allowed`. Unattended it fails at once, as before. Nothing here clicks Allow: only the
-/// user can.
+/// the moment the extension serves the site. After [`ANSWER_WITHIN`] (less, under [`WAIT_ENV`]) it
+/// ends with the refusal, `site_not_allowed`. Unattended it fails at once, as before. Nothing here
+/// clicks Allow: only the user can.
 pub async fn load_waiting(
     source: &Arc<dyn CookieSource>,
     target: &Url,
     attended: bool,
 ) -> Result<Found> {
-    let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+    let within = std::env::var(WAIT_ENV).ok().and_then(|s| s.parse().ok());
+    let within = within.map_or(ANSWER_WITHIN, |s| Duration::from_secs(s).min(ANSWER_WITHIN));
+    load_within(source, target, attended, within).await
+}
+
+async fn load_within(
+    source: &Arc<dyn CookieSource>,
+    target: &Url,
+    attended: bool,
+    within: Duration,
+) -> Result<Found> {
+    let deadline = tokio::time::Instant::now() + within;
     let mut told = false;
     loop {
         let (s, t) = (source.clone(), target.clone());
@@ -275,15 +305,15 @@ pub async fn load_waiting(
             return Err(e);
         }
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let minutes = ANSWER_WITHIN.as_secs() / 60;
         let host = target.host_str().unwrap_or("the site");
         if left.is_zero() {
             return Err(e.context(format!(
-                "the user didn't allow {host} in the extension within {minutes} minutes"
+                "the user didn't allow {host} in the extension within {}",
+                how_long(within)
             )));
         }
         if !std::mem::replace(&mut told, true) {
-            crate::notify::tell("needs you", &allow_notice(&e, minutes));
+            crate::notify::tell("needs you", &allow_notice(&e, within));
         }
         tokio::time::sleep(POLL.min(left)).await;
     }
@@ -292,12 +322,13 @@ pub async fn load_waiting(
 /// What the user is told while a call waits: the extension's own words, which name the site and the
 /// click ("the ssoxy extension is not allowed to read cookies for X. Click ..."), then that ssoxy
 /// goes on by itself.
-fn allow_notice(refused: &anyhow::Error, minutes: u64) -> String {
+fn allow_notice(refused: &anyhow::Error, within: Duration) -> String {
     let said = crate::notify::first_line(refused);
     format!(
-        "{}. ssoxy goes on by itself once you have allowed it, for up to {minutes} minutes. \
+        "{}. ssoxy goes on by itself once you have allowed it, for up to {}. \
          Only you can allow a site: ssoxy never does.",
-        said.trim_end_matches('.')
+        said.trim_end_matches('.'),
+        how_long(within)
     )
 }
 
@@ -723,6 +754,33 @@ mod tests {
         assert_eq!((looks, took), (151, ANSWER_WITHIN));
     }
 
+    /// `ssoxy web mcp` gives the `ssoxy request` it starts only the time its own call has left.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_with_less_time_ends_in_it_and_says_how_long() {
+        let dynamic: Arc<dyn CookieSource> = Arc::new(Refusing {
+            looks: 0.into(),
+            allowed_at: None,
+        });
+        let target = Url::parse("https://a.test/").unwrap();
+        let start = tokio::time::Instant::now();
+        let read = load_within(&dynamic, &target, true, CALL_WITHIN).await;
+        let e = read.err().expect("it ends refused");
+        assert!(format!("{e:#}").contains("within 45 seconds"), "{e:#}");
+        assert_eq!(start.elapsed(), CALL_WITHIN);
+    }
+
+    #[test]
+    fn a_wait_is_said_in_minutes_or_seconds() {
+        for (d, said) in [
+            (ANSWER_WITHIN, "5 minutes"),
+            (ANSWER_WITHIN - Duration::from_millis(3), "5 minutes"),
+            (CALL_WITHIN, "45 seconds"),
+            (Duration::from_secs(90), "90 seconds"),
+        ] {
+            assert_eq!(how_long(d), said);
+        }
+    }
+
     /// With nobody to ask (an agent through pipes, `--ask never`, CI) it fails at once, as before.
     #[tokio::test(start_paused = true)]
     async fn an_unattended_read_fails_at_once() {
@@ -755,13 +813,13 @@ mod tests {
                     extension icon and click \"Allow a.test\" under \"Requested by ssoxy\", or open \
                     https://a.test in the browser, click the icon and click \"Allow a.test\".";
         assert_eq!(
-            allow_notice(&anyhow::anyhow!(real), 5),
+            allow_notice(&anyhow::anyhow!(real), ANSWER_WITHIN),
             format!(
                 "{real} ssoxy goes on by itself once you have allowed it, for up to 5 minutes. \
                  Only you can allow a site: ssoxy never does."
             )
         );
-        let short = allow_notice(&anyhow::anyhow!("click Allow a.test"), 5);
+        let short = allow_notice(&anyhow::anyhow!("click Allow a.test"), ANSWER_WITHIN);
         assert!(
             short.starts_with("click Allow a.test. ssoxy goes on"),
             "{short}"

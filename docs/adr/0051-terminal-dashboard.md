@@ -245,8 +245,9 @@ underline and dimming say what color would; without 24-bit color the palette fal
 - A `run` that lasts more than a second writes two lines instead of one, so a shim that is called
   often for long commands fills the 4 MiB of the log sooner. The ending line is the one that counts
   for `ssoxy log` users; the `running` line is only for the dashboard.
-- Keys with `Ctrl` or `Alt` are ignored (`Ctrl-C` quits), so characters typed with `AltGr` on some
-  layouts do not reach a prompt. Hosts are ASCII; the filter is the only place it shows.
+- Keys with `Ctrl` or `Alt` are ignored (`Ctrl-C` quits). In a prompt and in a paste, `Ctrl` with
+  `Alt` is text: it is how the Windows console reports `AltGr`, which German and other layouts need
+  for `\ @ { |` (amended 2026-12-27: those were dropped, and a paste that held one acted as keys).
 - An agent that runs `ssoxy` inside a pseudo-terminal it controls (a tmux session, `script`) has a
   terminal and gets the dashboard. That is not a new power: such an agent can already run
   `ssoxy allow add` or edit the config file, and what stops it is the permission its host asks of
