@@ -344,7 +344,7 @@ async fn an_open_whose_answer_was_lost_ends_the_run_it_named() {
 }
 
 /// Only an action's step that got no answer is the extension being out of reach: a page read
-/// that hit the host's timeout keeps the extension's own words.
+/// that got none, or whose tab stalled, is `timed_out`, worth calling again.
 #[test]
 fn a_lost_answer_is_not_a_missing_extension_unless_it_was_an_action() {
     let lost = |what: &str| {
@@ -357,6 +357,35 @@ fn a_lost_answer_is_not_a_missing_extension_unless_it_was_an_action() {
     let f = crate::failure::Failure::of(&lost("act"));
     assert_eq!(f.code, ssoxy_core::code::Code::ExtensionNotConnected);
     let f = crate::failure::Failure::of(&lost("read the page"));
+    assert_eq!(f.code, ssoxy_core::code::Code::TimedOut, "{f}");
+    assert_eq!(f.retry_after_s, Some(crate::failure::UNFINISHED_WAIT_S));
+    assert!(f.message.contains("did not answer in time"), "{f}");
+}
+
+/// The tab that stalls (`read_failed` with the extension's own words for it) is `timed_out` too,
+/// and any other failed read stays `other`. The words are the extension's.
+#[test]
+fn a_stalled_tab_is_timed_out_and_another_failed_read_is_not() {
+    let read = |message: &str| {
+        crate::failure::Failure::of(&anyhow::Error::from(ssoxy_extension::ExtensionFailed {
+            code: "read_failed".to_owned(),
+            message: message.to_owned(),
+            what: "read the page".to_owned(),
+        }))
+    };
+    let shipped = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../extension/extension/background.js"
+    ))
+    .unwrap();
+    let stalled = "the tab didn't answer in time (frozen or busy)";
+    assert!(shipped.contains(stalled), "the extension's words changed");
+    let f = read(&format!(
+        "could not read shop.test in a background tab: {stalled}"
+    ));
+    assert_eq!(f.code, ssoxy_core::code::Code::TimedOut, "{f}");
+    let f =
+        read("could not read shop.test in a background tab: Frame with ID 0 is showing error page");
     assert_eq!(f.code, ssoxy_core::code::Code::Other, "{f}");
 }
 

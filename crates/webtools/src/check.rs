@@ -197,6 +197,11 @@ impl Checked {
             // A page that never loaded (no network, a name that doesn't resolve, a refused
             // connection, a timeout) comes back from the browser as a plain error, which is this
             // code: it says nothing of the definition either.
+            // The browser's tab or extension, not the site: nothing about the definition either.
+            Code::TimedOut => (
+                Status::Unreachable,
+                "the browser did not answer in time when asked to read the page",
+            ),
             Code::Other => (
                 Status::Unreachable,
                 "the page did not load: the network, the browser or the site's server failed",
@@ -1021,6 +1026,7 @@ mod tests {
             (Code::HttpStatus, Some(410), Status::Broken),
             (Code::HttpStatus, Some(503), Status::Unreachable),
             (Code::Other, None, Status::Unreachable),
+            (Code::TimedOut, None, Status::Unreachable),
             (Code::SiteNotAllowed, None, Status::Allow),
             (Code::ExtensionNotConnected, None, Status::Unreachable),
             (Code::ExtensionRequired, None, Status::Unreachable),

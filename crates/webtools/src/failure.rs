@@ -249,13 +249,18 @@ fn not_allowed(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     )
 }
 
-/// `cause` as a failure when the extension's answer to an action's step was lost (ADR 0043): what
-/// was asked may have been done, and the run it started has been told to end. A page read that
-/// got no answer in time is left as it is.
+/// What `background.js` says when a script in a tab ran out of time. Every released extension
+/// answers it as a plain `read_failed`, with no code of its own, so its words are the only mark.
+const TAB_STALLED: &str = "the tab didn't answer in time";
+
+/// `cause` as a failure when a step in the user's browser got no answer in time. An action's step
+/// whose answer was lost (ADR 0043) may have been done, and the run it started has been told to
+/// end. A page read, which changes nothing, is `timed_out`: the tab stalled, or nothing came back.
 fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     let lost = cause.downcast_ref::<ssoxy_extension::ExtensionFailed>()?;
-    (lost.code == ssoxy_extension::code::NO_ANSWER && lost.what == "act").then(|| {
-        Failure::new(
+    let silent = lost.code == ssoxy_extension::code::NO_ANSWER;
+    if silent && lost.what == "act" {
+        let f = Failure::new(
             Code::ExtensionNotConnected,
             format!(
                 "the ssoxy extension did not answer when asked to {} ({})",
@@ -263,7 +268,16 @@ fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
             ),
         )
         .agent("Ask the user (see `user`) to check the browser, then call again.")
-        .user("is your browser still open and responding, with the ssoxy extension on?")
+        .user("is your browser still open and responding, with the ssoxy extension on?");
+        return Some(f);
+    }
+    let stalled = lost.code == "read_failed" && lost.message.contains(TAB_STALLED);
+    (lost.what == "read the page" && (silent || stalled)).then(|| Failure {
+        retry_after_s: Some(UNFINISHED_WAIT_S),
+        ..Failure::new(Code::TimedOut, lost.to_string()).agent(
+            "Call again after `retry_after_s` for this source alone, so fewer tabs load at once, \
+             or use another source.",
+        )
     })
 }
 
@@ -312,7 +326,7 @@ pub(crate) fn sentence(text: &str) -> String {
 pub const CAPTCHA_WAIT_S: u32 = 300;
 /// After a rate limit.
 pub const RATE_LIMIT_WAIT_S: u32 = 60;
-/// After a page that didn't finish.
+/// After a page that didn't finish, or a read that got no answer in time.
 pub const UNFINISHED_WAIT_S: u32 = 10;
 
 impl From<&Refusal> for Failure {
