@@ -738,7 +738,7 @@ load this way. `web.quiet: false` turns it off.
 ## The allow list
 
 `allow` in the config file is the one answer to "may this site use my session" for `run`,
-`mcp <url>`, `request`, `cookies`, the `request` and API tools of `ssoxy mcp`, and `ssoxy web` in
+`mcp <url>`, `request`, `cookies`, the API tools of `ssoxy mcp`, and `ssoxy web` in
 its own browser, whichever method reads the session
 ([ADR 0040](docs/adr/0040-one-allow-list.md)). A host outside it fails with `site_not_allowed`
 before ssoxy reads a cookie. A site's own catalog entry or config entry can't put its host there.
@@ -752,8 +752,8 @@ What stops an agent from widening it, and what doesn't:
   after their answer to the question a web tool asks in their MCP host ("Always allow"), or to the
   one `request_access` asks there or, when the host can't ask, in ssoxy's own dialog
   ([ADR 0093](docs/adr/0093-one-mcp-server.md)). `request_access` takes exact hosts only, up to 20,
-  and its question names each one. It has no fields, so an MCP host that accepts forms on its own
-  grants by itself.
+  and its question names each one. Its answer is a required choice, so an MCP host that accepts
+  by itself a form with nothing to fill in grants nothing.
 - No wildcard covers public suffixes (`*.com.br`, `*.github.io`, `*.kawasaki.jp`): `allow` refuses it
   and says the site's own domain to write (it can't see a suffix an explicit rule names under a
   domain, such as `s3.amazonaws.com`), and the extension never asks the browser for one and ignores

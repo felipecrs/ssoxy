@@ -1551,21 +1551,16 @@ fn requests(
     Ok(crate::api::send::Spawn::new(exe, config, flags))
 }
 
-/// What `status`, `request_access`, `read_log` and `request` work with (ADR 0093).
+/// What `status`, `request_access` and `read_log` work with (ADR 0093).
 fn control(b: &BrowserArgs) -> Result<mcp::control::Control> {
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
     let method = b.method.unwrap_or_else(|| config.web_method());
-    let send: Option<Arc<dyn crate::api::send::Requests>> = match method {
-        Method::Capture => None,
-        _ => Some(Arc::new(requests(b, &paths, &config, method)?)),
-    };
     let attended = ssoxy_core::ask::attended() && b.ask != ssoxy_core::ask::Ask::Never;
     Ok(mcp::control::Control::new(
         paths.config,
         method,
         Arc::new(mcp::control::Desktop),
-        send,
         attended,
     ))
 }

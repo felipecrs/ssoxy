@@ -358,35 +358,54 @@ impl Ask for Host {
         })
     }
 
-    /// A form with one choice. Anything but an accepted "once" or "always" is a no.
     fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
         Box::pin(async move {
-            let choice = EnumSchema::builder(vec!["once".into(), "always".into(), "no".into()])
-                .enum_titles(vec![
-                    "Allow once".into(),
-                    "Always allow".into(),
-                    "No".into(),
-                ])
-                .map(|b| b.build());
-            let Ok(schema) = choice.and_then(|choice| {
-                ElicitationSchema::builder()
-                    .required_enum_schema("answer", choice)
-                    .build()
-                    .map_err(str::to_owned)
-            }) else {
+            let Some(form) = allow_form(true) else {
                 return Allow::No;
             };
-            match self.elicit(text, schema).await {
-                Some(r) if r.action == ElicitationAction::Accept => {
-                    match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
-                        Some("once") => Allow::Once,
-                        Some("always") => Allow::Always,
-                        _ => Allow::No,
-                    }
-                }
-                _ => Allow::No,
-            }
+            (self.elicit(text, form).await).map_or(Allow::No, |r| allowed(&r))
         })
+    }
+
+    fn allow_always<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(form) = allow_form(false) else {
+                return false;
+            };
+            matches!(self.elicit(text, form).await, Some(r) if allowed(&r) == Allow::Always)
+        })
+    }
+}
+
+/// The form that asks for access: one required choice. Required, so a host that accepts by itself
+/// a form with nothing to fill in (Codex does, ADR 0093) allows nothing. `once` offers "Allow
+/// once".
+fn allow_form(once: bool) -> Option<ElicitationSchema> {
+    let mut choices = vec![("always", "Always allow"), ("no", "No")];
+    if once {
+        choices.insert(0, ("once", "Allow once"));
+    }
+    let (values, titles): (Vec<String>, Vec<String>) = (choices.into_iter())
+        .map(|(value, title)| (value.to_owned(), title.to_owned()))
+        .unzip();
+    let choice = (EnumSchema::builder(values).enum_titles(titles))
+        .map(|b| b.build())
+        .ok()?;
+    ElicitationSchema::builder()
+        .required_enum_schema("answer", choice)
+        .build()
+        .ok()
+}
+
+/// What the user chose in [`allow_form`]. Anything but an accepted "once" or "always" is a no.
+fn allowed(r: &ElicitResult) -> Allow {
+    match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
+        Some("once") if r.action == ElicitationAction::Accept => Allow::Once,
+        Some("always") if r.action == ElicitationAction::Accept => Allow::Always,
+        _ => Allow::No,
     }
 }
 
@@ -652,13 +671,9 @@ impl<B: Acts + 'static> Server<B> {
         }
     }
 
-    /// Serves `status`, `request_access`, `read_log` and, when there is something to send it
-    /// with, `request` (ADR 0093).
+    /// Serves `status`, `request_access` and `read_log` (ADR 0093).
     pub fn with_control(mut self, control: control::Control) -> Self {
         let mut router = Self::control_router();
-        if !control.can_request() {
-            router.remove_route("request");
-        }
         slim(&mut router);
         self.tool_router.merge(router);
         self.control = Some(Arc::new(control));
@@ -1009,8 +1024,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
     alone for `retry_after_s` seconds. `status` says what ssoxy may do here, why a call would fail and what was refused, `read_log` \
     what it did. When sites aren't allowed, ask with one `request_access` for all of them: the \
-    user decides. `request` does a `GET` \
-    with their session on an allowed host, for an API no tool covers. To set ssoxy up in front of \
+    user decides. To set ssoxy up in front of \
     another MCP server or CLI, load the skill `skill://ssoxy-connect/SKILL.md`.";
 
 /// A call that is running, for as long as it lives.
@@ -1087,6 +1101,15 @@ impl<B: Acts + 'static> Server<B> {
             Err(_) => Some("other".into()),
             Ok(_) => return got,
         };
+        // A refusal of several hosts names no `url`: log the first one it refused.
+        // shortcut: one host per line; the others need a field of their own.
+        let host = host.or_else(|| match &got {
+            Ok(rmcp::model::CallToolResponse::Complete(r)) if tool == "request_access" => {
+                let host = r.structured_content.as_ref()?.pointer("/error/host")?;
+                host.as_str().map(str::to_owned)
+            }
+            _ => None,
+        });
         let exit = u8::from(error.is_some());
         let outcome = ssoxy_core::log::Outcome::of(exit, error.as_deref());
         // The words the answer's `via.tiers` has: what loaded its pages.
@@ -1756,7 +1779,6 @@ mod tests {
                 "list_actions",
                 "probe",
                 "read_log",
-                "request",
                 "request_access",
                 "run_action",
                 "screenshot",

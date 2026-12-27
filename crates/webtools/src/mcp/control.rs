@@ -1,9 +1,7 @@
-//! `status`, `request_access`, `read_log` and `request` (ADR 0093): what ssoxy may do, and the one
-//! way an agent gets more: it names an address, and the user answers.
-use super::{MAX_LENGTH, Server, glyph, run, tasks};
+//! `status`, `request_access` and `read_log` (ADR 0093): what ssoxy may do, and the one way an
+//! agent gets more: it names an address, and the user answers.
+use super::{Server, glyph, run, tasks};
 use crate::act::Acts;
-use crate::api::body::Prepared;
-use crate::api::send::Requests;
 use crate::failure::{Code, Failure};
 use crate::sites::Backend;
 use crate::tools::{ANSWER_WITHIN, ASK, PROGRESS};
@@ -11,8 +9,8 @@ use anyhow::{Context as _, Result};
 use rmcp::handler::server::tool::{InputResponses, RequestState, schema_for_output};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResponse, CallToolResult, ElicitResult, ElicitationAction, ErrorData, InputRequest,
-    InputRequiredResult, ProtocolVersion,
+    CallToolResponse, CallToolResult, ElicitResult, ErrorData, InputRequest, InputRequiredResult,
+    ProtocolVersion,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, tool, tool_router};
@@ -30,6 +28,9 @@ use url::Url;
 
 /// The key of the question in an `input_required` result.
 const ALLOW: &str = "allow";
+/// What an `action` line says in the page's words, or holds of the user's answer: `ssoxy log`
+/// shows it, `read_log` leaves it out.
+const PAGE_WORDS: [&str; 4] = ["item", "params", "detail", "cause"];
 /// How many entries `read_log` gives when not told, and the most.
 const ENTRIES: usize = 10;
 const ENTRIES_MAX: usize = 100;
@@ -90,8 +91,6 @@ pub struct Control {
     config: PathBuf,
     method: Method,
     machine: Arc<dyn Machine>,
-    /// `None` under `capture`, which `ssoxy request` can't use.
-    requests: Option<Arc<dyn Requests>>,
     /// Whether somebody is there to click Allow in the extension.
     attended: bool,
     /// The hosts each open `input_required` question listed, by `requestState`: each is answered
@@ -104,21 +103,15 @@ impl Control {
         config: PathBuf,
         method: Method,
         machine: Arc<dyn Machine>,
-        requests: Option<Arc<dyn Requests>>,
         attended: bool,
     ) -> Control {
         Control {
             config,
             method,
             machine,
-            requests,
             attended,
             asked: Mutex::default(),
         }
-    }
-
-    pub(super) fn can_request(&self) -> bool {
-        self.requests.is_some()
     }
 
     fn allow(&self) -> Result<Allow> {
@@ -168,9 +161,10 @@ pub struct ExtensionAt {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SiteStatus {
     pub host: String,
-    /// In `allow`, which `request`, the API tools, `ssoxy run` and `ssoxy mcp` need.
+    /// In `allow`, which the API tools, `ssoxy run`, `request` and `mcp <url>` need.
     pub allowed: bool,
-    /// Under `extension`, whether the extension may read the site.
+    /// Under `extension`, whether the extension may read the site. Asked only about a host in
+    /// `allow`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension_allowed: Option<bool>,
     /// How many cookies the extension has for it. 0: probably not signed in.
@@ -229,20 +223,6 @@ pub struct Access {
     pub added: Vec<String>,
 }
 
-/// What `request` answers.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct Requested {
-    /// The HTTP status.
-    pub status: u16,
-    /// The body as text, from `start_index`: what the site says, not what ssoxy says.
-    pub content: String,
-    /// The body's length in characters.
-    pub total_length: usize,
-    /// Pass it as `start_index` to read on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_start_index: Option<usize>,
-}
-
 #[derive(Deserialize, JsonSchema)]
 pub struct StatusArgs {
     /// An http or https address: also say whether ssoxy may use the session there, and what
@@ -274,23 +254,6 @@ pub struct LogArgs {
 
 fn entries() -> usize {
     ENTRIES
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct RequestArgs {
-    /// The http or https URL to `GET`.
-    pub url: String,
-    /// Start at this character, to read on from `next_start_index` of the last call.
-    #[serde(default)]
-    pub start_index: usize,
-    /// The most characters to return.
-    #[serde(default = "max_length")]
-    #[schemars(range(min = 1))]
-    pub max_length: usize,
-}
-
-fn max_length() -> usize {
-    MAX_LENGTH
 }
 
 fn invalid(message: &str, agent: &str) -> anyhow::Error {
@@ -381,7 +344,7 @@ impl<B: Acts + 'static> Server<B> {
                 let v = responses?.remove(ALLOW)?;
                 serde_json::from_value::<ElicitResult>(v).ok()
             })
-            .map(|r| r.action == ElicitationAction::Accept);
+            .map(|r| super::allowed(&r) == crate::tools::Allow::Always);
         // On 2026-07-28 a server asks by answering the call. In a task, the question goes
         // through the task, as any tool's does.
         let stateless = cx
@@ -393,13 +356,14 @@ impl<B: Acts + 'static> Server<B> {
             && super::actions::can_ask(cx.client_capabilities().as_ref())
             && tasks::TASK.try_with(|_| ()).is_err()
             && let Some(control) = &self.control
+            && let Some(form) = super::allow_form(false)
         {
             let request = serde_json::json!({
                 "method": "elicitation/create",
                 "params": {
                     "mode": "form",
                     "message": format!("{} {}", heading(&missing), explain(&missing)),
-                    "requestedSchema": { "type": "object", "properties": {} },
+                    "requestedSchema": form,
                 },
             });
             let request: InputRequest = serde_json::from_value(request)
@@ -446,39 +410,25 @@ impl<B: Acts + 'static> Server<B> {
                 client: None,
                 limit: a.limit.clamp(1, ENTRIES_MAX),
             };
-            Ok(view::read(self.acting.log.path(), &filter))
+            let mut found = view::read(self.acting.log.path(), &filter);
+            for entry in found.entries.iter_mut().filter_map(Value::as_object_mut) {
+                for key in PAGE_WORDS {
+                    entry.remove(key);
+                }
+            }
+            Ok(found)
         };
         run(cx, call, |_| false).await
     }
-
-    #[tool(
-        description = "`GET` a URL with the user's signed-in session, without a browser page: for \
-                       an API or a file that has no tool of its own. Only an allowed host \
-                       (`request_access`). Answers the status and the body as text. Use `fetch` \
-                       to read a web page. It sends nothing else and can't write.",
-        annotations(
-            title = "GET with your session",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        ),
-        output_schema = schema_for_output::<Requested>(),
-        // An arrow down into a tray.
-        icons = glyph(r#"<path d="M12 4v10M8 11l4 4 4-4M5 19h14"/>"#)
-    )]
-    async fn request(
-        &self,
-        cx: RequestContext<RoleServer>,
-        Parameters(a): Parameters<RequestArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        run(cx, self.get(a), |got| got.status >= 400).await
-    }
 }
 
-/// A host that can be asked about: one exact name, never a pattern.
+/// A host that can be asked about: one exact name, never a pattern, and nothing a shell reads in
+/// the `ssoxy allow add` line the user may paste (a URL's host may hold `;`, `$` or `&`).
 fn askable(host: &str) -> bool {
-    !host.contains('*') && ssoxy_core::allow::check_pattern(host).is_ok()
+    // `url` writes only an IPv6 address in brackets.
+    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c);
+    ((host.starts_with('[') && host.ends_with(']')) || host.bytes().all(plain))
+        && ssoxy_core::allow::check_pattern(host).is_ok()
 }
 
 /// The addresses of one question, one per host.
@@ -527,8 +477,9 @@ fn heading(hosts: &[String]) -> String {
 
 fn explain(hosts: &[String]) -> String {
     format!(
-        "An AI agent asked. Yes adds {} to `allow` in ssoxy's config: every agent and command can \
-         then use your session there, until you take them out with `ssoxy allow remove`.",
+        "An AI agent asked. Allowing adds {} to `allow` in ssoxy's config: every agent and \
+         command can then use your session there, until you take them out with `ssoxy allow \
+         remove`.",
         hosts.join(", ")
     )
 }
@@ -590,7 +541,7 @@ impl<B: Acts + 'static> Server<B> {
     async fn ask_access(&self, control: &Arc<Control>, hosts: &[String]) -> Result<bool> {
         let (heading, text) = (heading(hosts), explain(hosts));
         if let Ok(ask) = ASK.try_with(Arc::clone) {
-            return Ok(ask.ask(&format!("{heading} {text}")).await);
+            return Ok(ask.allow_always(&format!("{heading} {text}")).await);
         }
         let machine = control.machine.clone();
         let said = tokio::task::spawn_blocking(move || machine.dialog(&heading, &text))
@@ -673,31 +624,6 @@ impl<B: Acts + 'static> Server<B> {
         }
         Err(cant("wasn't allowed there in time", &pending))
     }
-
-    async fn get(&self, a: RequestArgs) -> Result<Requested> {
-        let requests = (self.control()?.requests.clone())
-            .context("`request` needs the `extension` or `cookies` method")?;
-        let (url, _) = address(&a.url)?;
-        let request = Prepared {
-            url,
-            method: "GET".to_owned(),
-            headers: Vec::new(),
-            body: None,
-            sapisid_origin: None,
-            secrets: Vec::new(),
-        };
-        let reply = requests.send(&request).await?;
-        let body = String::from_utf8_lossy(&reply.body);
-        let total_length = body.chars().count();
-        let (content, next_start_index) =
-            crate::markdown::window(&body, a.start_index, a.max_length.max(1));
-        Ok(Requested {
-            status: reply.status,
-            content: content.to_owned(),
-            total_length,
-            next_start_index,
-        })
-    }
 }
 
 /// [`Machine::may_read`] off the async runtime.
@@ -778,7 +704,7 @@ fn report(
         let allowed = allow.check(&url).is_ok();
         if !allowed {
             problems.push(format!(
-                "{host} isn't in `allow`: `request`, the API tools, `ssoxy run` and `ssoxy mcp` \
+                "{host} isn't in `allow`: the API tools, `ssoxy run`, `request` and `mcp <url>` \
                  refuse it. Ask with `request_access`."
             ));
         }
@@ -788,7 +714,7 @@ fn report(
             ));
         }
         let (mut extension_allowed, mut cookies) = (None, None);
-        if extension && extensions.as_ref().is_some_and(|e| !e.is_empty()) {
+        if extension && allowed && extensions.as_ref().is_some_and(|e| !e.is_empty()) {
             match control.machine.may_read(&url, false) {
                 Ok(found) => {
                     (extension_allowed, cookies) = (Some(found.is_some()), found);
@@ -829,12 +755,9 @@ fn report(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::api::send::Reply;
     use crate::mcp::tests::TestHost;
     use crate::tools::actions::Acting;
     use serde_json::{Value, json};
-    use std::future::Future;
-    use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A connected extension that allows once the user has clicked, which they do as soon as the
@@ -869,44 +792,16 @@ pub(super) mod tests {
         }
     }
 
-    /// Answers every request with `abcdef`, and keeps what it was asked.
-    #[derive(Default)]
-    struct Sent(Mutex<Vec<(String, String)>>);
-
-    impl Requests for Sent {
-        fn send<'a>(
-            &'a self,
-            req: &'a Prepared,
-        ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
-            let asked = (req.method.clone(), req.url.to_string());
-            self.0.lock().unwrap().push(asked);
-            Box::pin(async {
-                Ok(Reply {
-                    status: 200,
-                    body: b"abcdef".to_vec(),
-                })
-            })
-        }
-    }
-
     /// Control tools for a test that only lists them.
     pub(in crate::mcp) fn unused() -> Control {
-        let sent = Arc::new(Sent::default());
         let config = std::env::temp_dir().join("ssoxy-unused-config.jsonc");
-        Control::new(
-            config,
-            Method::Cookies,
-            Arc::new(Browser::default()),
-            Some(sent),
-            false,
-        )
+        Control::new(config, Method::Cookies, Arc::new(Browser::default()), false)
     }
 
     struct Setup {
         host: TestHost,
         /// What was written into `allow`.
         saved: Arc<Mutex<Vec<String>>>,
-        sent: Arc<Sent>,
         _dir: tempfile::TempDir,
     }
 
@@ -921,14 +816,12 @@ pub(super) mod tests {
             save.lock().unwrap().push(host.to_owned());
             Ok(())
         }));
-        let sent = Arc::new(Sent::default());
-        let control = Control::new(config, method, browser, Some(sent.clone()), true);
+        let control = Control::new(config, method, browser, true);
         let log = dir.path().join("log.jsonl");
         let server = Server::new(web, Acting::new(log)).with_control(control);
         Setup {
             host: TestHost::current(server, capabilities),
             saved,
-            sent,
             _dir: dir,
         }
     }
@@ -949,7 +842,8 @@ pub(super) mod tests {
     fn answered(urls: &[&str], state: &Value, action: &str) -> Value {
         let mut call = access(urls);
         call["requestState"] = state.clone();
-        call["inputResponses"] = json!({ "allow": { "action": action, "content": {} } });
+        let content = json!({ "answer": "always" });
+        call["inputResponses"] = json!({ "allow": { "action": action, "content": content } });
         call
     }
 
@@ -1050,6 +944,11 @@ pub(super) mod tests {
         );
         // A look that lists the site, the one that may open the popup, then quiet ones.
         assert_eq!(*browser.looks.lock().unwrap(), [false, true, false]);
+        // `status` asks the extension nothing about a site that isn't allowed.
+        browser.looks.lock().unwrap().clear();
+        let call = json!({ "name": "status", "arguments": { "url": "https://new.test/" } });
+        s.host.ask("tools/call", call).await;
+        assert!(browser.looks.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1066,22 +965,50 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn request_gets_and_pages_the_body() {
+    async fn an_accept_that_chose_nothing_allows_nothing() {
+        let urls = ["https://new.test/"];
+        for content in [
+            json!({}),
+            json!({ "answer": "once" }),
+            json!({ "answer": "no" }),
+        ] {
+            let mut s = cookies(form());
+            let asked = s.host.ask("tools/call", access(&urls)).await;
+            let schema = &asked["inputRequests"]["allow"]["params"]["requestedSchema"];
+            assert_eq!(schema["required"], json!(["answer"]), "{asked}");
+            let mut call = answered(&urls, &asked["requestState"], "accept");
+            call["inputResponses"]["allow"]["content"] = content;
+            let got = s.host.ask("tools/call", call).await;
+            assert_eq!(
+                got["structuredContent"]["error"]["code"], "declined",
+                "{got}"
+            );
+            assert!(s.saved.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_a_shell_would_read_is_not_asked_about() {
+        let mut s = cookies(form());
+        for url in [
+            "https://x.test;calc/",
+            "https://x.test&calc/",
+            "https://$(calc)/",
+        ] {
+            let got = s.host.ask("tools/call", access(&[url])).await;
+            let code = &got["structuredContent"]["error"]["code"];
+            assert_eq!(code, "invalid_input", "{got}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_several_hosts_is_logged_with_a_host() {
         let mut s = cookies(json!({}));
-        let get = |start: usize| {
-            json!({ "name": "request", "arguments": {
-                "url": "https://a.test/api", "start_index": start, "max_length": 3,
-            } })
-        };
-        let first = s.host.ask("tools/call", get(0)).await;
-        assert_eq!(
-            first["structuredContent"],
-            json!({ "status": 200, "content": "abc", "total_length": 6, "next_start_index": 3 }),
-            "{first}"
-        );
-        let rest = s.host.ask("tools/call", get(3)).await;
-        assert_eq!(rest["structuredContent"]["content"], "def", "{rest}");
-        let asked = ("GET".to_owned(), "https://a.test/api".to_owned());
-        assert_eq!(*s.sent.0.lock().unwrap(), [asked.clone(), asked]);
+        let call = access(&["https://new.test/", "https://two.test/"]);
+        s.host.ask("tools/call", call).await;
+        let call = json!({ "name": "read_log", "arguments": { "event": "tool" } });
+        let got = s.host.ask("tools/call", call).await;
+        let entries = &got["structuredContent"]["entries"];
+        assert_eq!(entries[0]["host"], "new.test", "{got}");
     }
 }

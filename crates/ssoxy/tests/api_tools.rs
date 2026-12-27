@@ -586,36 +586,3 @@ fn a_half_edited_config_is_said_and_not_taken_for_a_missing_setting() {
     assert!(!got.to_string().contains("AIzaHalf"), "{got}");
     assert_eq!(seen.lock().unwrap().len(), 1, "no second request was made");
 }
-
-/// `request` (ADR 0093) goes through `ssoxy request`, as the API tools do: the session goes with
-/// it, and only to a host in `allow`.
-#[test]
-fn request_gets_an_allowed_host_with_the_session() {
-    let (port, seen) = upstream(LIST);
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("config.jsonc"),
-        r#"{"allow": ["127.0.0.1"]}"#,
-    )
-    .unwrap();
-    let mut mcp = Mcp::start(dir.path());
-    let url = format!("http://127.0.0.1:{port}/rpc/Get");
-    let got = mcp.call("request", json!({ "url": url, "max_length": 3 }));
-    let v = &got["structuredContent"];
-    assert_eq!(v["status"], 200, "{got}");
-    assert_eq!(v["content"], LIST[..3], "{got}");
-    assert_eq!(v["next_start_index"], 3, "{got}");
-    {
-        let seen = seen.lock().unwrap();
-        let (line, headers, _) = &seen[0];
-        assert!(line.starts_with("GET /rpc/Get "), "{line}");
-        assert!(
-            headers.contains(&("cookie".into(), "s=1".into())),
-            "{headers:?}"
-        );
-    }
-    let other = mcp.call("request", json!({ "url": "https://example.org/" }));
-    let code = &other["structuredContent"]["error"]["code"];
-    assert_eq!(code, "site_not_allowed", "{other}");
-    assert_eq!(seen.lock().unwrap().len(), 1, "no second request was made");
-}

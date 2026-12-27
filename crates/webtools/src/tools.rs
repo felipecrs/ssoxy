@@ -421,6 +421,15 @@ pub trait Ask: Send + Sync {
         let _ = text;
         Box::pin(async { Allow::No })
     }
+    /// Asks the user whether to let something in for good, as `text` explains: `true` only when
+    /// they chose "Always allow". For `request_access` (ADR 0093).
+    fn allow_always<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        let _ = text;
+        Box::pin(async { false })
+    }
 }
 
 /// The user's answer to [`Ask::allow`].
