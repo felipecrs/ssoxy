@@ -456,7 +456,7 @@ tokio::task_local! {
     static ANONYMOUS: std::cell::Cell<bool>;
 }
 
-/// What one tool call of `ssoxy web mcp` knows of its own time (ADR 0090): an MCP host gives a
+/// What one tool call of `ssoxy web mcp` knows of its own time (ADR 0091): an MCP host gives a
 /// call up after a minute or two, and the call answers first.
 pub struct Call {
     /// When the call stops waiting for the user and answers. None when the host runs it as a
@@ -638,7 +638,7 @@ pub struct Web<B> {
     /// When the user was last told that a host waits to be allowed in the extension.
     extension_told: Mutex<HashMap<String, tokio::time::Instant>>,
     /// Tabs left open for the user by a call that stopped waiting before they answered, by host
-    /// (ADR 0090): the next call takes the tab up again.
+    /// (ADR 0091): the next call takes the tab up again.
     left_open: Mutex<HashMap<String, u64>>,
     /// `--ask never`: no wait for the user in a terminal or a notification (ADR 0049).
     ask_never: bool,
@@ -1589,35 +1589,25 @@ impl<B: Browse> Web<B> {
                 ));
             }
             let mut waited = None;
-            // A tab an earlier call left for the user at this host (ADR 0090).
-            let mut left = lock(&self.left_open).remove(host);
-            if let Some(mut tab) = page.held.take() {
-                match &verdict {
-                    Err(e) if e.page().is_some() => {
-                        // They may be answering that one: it is taken up, and this load's goes.
-                        if let Some(old) = left.take() {
-                            if self.is_open(old, &load.marks).await {
-                                self.browser.release(tab);
-                                tab = old;
-                            } else {
-                                self.browser.release(old);
-                            }
+            match (page.held.take(), &verdict) {
+                (Some(tab), Err(e)) if e.page().is_some() => {
+                    let tab = self.take_up(host, tab, &load.marks).await;
+                    let has = |p: &Page| read(p).1 == Ok(true);
+                    match boxed(|| self.answered(tab, url, e, &load, has)).await {
+                        Ok(answered) => {
+                            page = answered;
+                            (got, found) = read(&page);
+                            verdict = judge(&page, &found);
                         }
-                        let has = |p: &Page| read(p).1 == Ok(true);
-                        match boxed(|| self.answered(tab, url, e, &load, has)).await {
-                            Ok(answered) => {
-                                page = answered;
-                                (got, found) = read(&page);
-                                verdict = judge(&page, &found);
-                            }
-                            Err(why) => waited = why,
-                        }
+                        Err(why) => waited = why,
                     }
-                    _ => self.browser.release(tab),
                 }
-            }
-            if let Some(old) = left {
-                self.browser.release(old);
+                (tab, _) => {
+                    if let Some(tab) = tab {
+                        self.browser.release(tab);
+                    }
+                    self.let_go(host, &load.marks).await;
+                }
             }
             if found != Ok(true) || verdict.is_err() {
                 dump(&page, via, found == Ok(true), &verdict);
@@ -1705,7 +1695,7 @@ impl<B: Browse> Web<B> {
         let w = waiting.as_mut().expect("set above");
         let now = tokio::time::Instant::now();
         let wait_left = w.deadline.saturating_duration_since(now);
-        // The call may have to answer before the user's time is over (ADR 0090).
+        // The call may have to answer before the user's time is over (ADR 0091).
         let left = answer_by().map_or(wait_left, |at| {
             wait_left.min(at.saturating_duration_since(now))
         });
@@ -1799,15 +1789,16 @@ impl<B: Browse> Web<B> {
         });
         let cached = cell.as_ref().is_some_and(|c| c.initialized());
         let how = refused.user.as_deref().unwrap_or_default();
-        let within = how_long(answer_by().map_or(ANSWER_WITHIN, |at| {
+        let time = answer_by().map_or(ANSWER_WITHIN, |at| {
             (at.saturating_duration_since(tokio::time::Instant::now())).min(ANSWER_WITHIN)
-        }));
+        });
+        let within = how_long(time);
         let mut card = None;
         if !cached && self.tell_due(host) {
+            let then = goes_on("ssoxy goes on by itself once you have", time);
             let text = format!(
                 "{host} needs the ssoxy extension to be allowed in your browser, and it isn't. To \
-                 allow it: {how} ssoxy goes on by itself once you have, for up to \
-                 {within}. Only you can allow a site: ssoxy never does."
+                 allow it: {how} {then} Only you can allow a site: ssoxy never does."
             );
             // Only the extension refuses a host until it is allowed, so the browser is the one it
             // runs in: the card names it and its button opens it, else the system's default.
@@ -2116,12 +2107,15 @@ impl<B: Browse> Web<B> {
         let close = Release(&*self.browser, tab);
         let _pending = Pending::new(Code::NeedsUser);
         let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
+        let mut reads = 0;
         // Some checks need nobody (a proof of work, a script that sets a cookie and reloads): the
         // page is past one within seconds, as in any browser. Only looking, never acting on it.
         if matches!(e, Refusal::Challenge { .. }) {
             let deadline = tokio::time::Instant::now() + self.grace;
-            let deadline = answer_by().map_or(deadline, |at| deadline.min(at));
-            match self.watch(tab, url, load, &found, deadline).await {
+            match self
+                .watch(tab, url, load, &found, &mut reads, deadline)
+                .await
+            {
                 Ok(page) => return Ok(page),
                 Err(Some(err)) => return Err(lost(err)),
                 Err(None) => {}
@@ -2130,7 +2124,7 @@ impl<B: Browse> Web<B> {
         let full = tokio::time::Instant::now() + ANSWER_WITHIN;
         let deadline = answer_by().map_or(full, |at| full.min(at));
         let watch = async {
-            self.watch(tab, url, load, &found, deadline)
+            self.watch(tab, url, load, &found, &mut reads, deadline)
                 .await
                 .map_err(|e| match e {
                     Some(err) => lost(err),
@@ -2146,11 +2140,14 @@ impl<B: Browse> Web<B> {
         let got = self
             .wait_for_user(tab, &what, &waiting, deadline, watch)
             .await;
-        // The call has to answer before the user's time is over: the tab stays for them, and the
-        // next call takes it up (ADR 0090).
-        if got.is_err() && deadline < full && tokio::time::Instant::now() >= deadline {
+        // The call ran out before the user's time did: the tab stays for them, and the next call
+        // takes it up (ADR 0091). Only for a wait that ran out, not for a lost tab, nor with
+        // nobody to ask.
+        if deadline < full && got.as_ref().err() == Some(&late()) {
             std::mem::forget(close);
             let host = url.host_str().unwrap_or_default().to_owned();
+            // shortcut: two waits of one host in one call keep only the later tab, the one
+            // brought to the front last; keep a list per host if a site needs each of them.
             if let Some(old) = lock(&self.left_open).insert(host, tab) {
                 self.browser.release(old);
             }
@@ -2161,6 +2158,42 @@ impl<B: Browse> Web<B> {
             ));
         }
         got
+    }
+
+    /// The tab to wait in for a check at `host`, given `tab`, the one this load holds: the one
+    /// an earlier call left for the user (ADR 0091), while it is open, as they may be answering
+    /// it. The other one goes, and both do if the call is cancelled during the look.
+    async fn take_up(&self, host: &str, tab: u64, marks: &Arc<Marks>) -> u64 {
+        let Some(old) = lock(&self.left_open).remove(host) else {
+            return tab;
+        };
+        let (new, old) = (Release(&*self.browser, tab), Release(&*self.browser, old));
+        let (kept, other) = match self.is_open(old.1, marks).await {
+            true => (old, new),
+            false => (new, old),
+        };
+        drop(other);
+        let tab = kept.1;
+        std::mem::forget(kept);
+        tab
+    }
+
+    /// Lets go of the tab left for the user at `host` once a look shows that it no longer needs
+    /// them, or finds it gone. Another load of the host says nothing about it: theirs may be a
+    /// sign-in half typed.
+    async fn let_go(&self, host: &str, marks: &Arc<Marks>) {
+        let Some(tab) = lock(&self.left_open).get(host).copied() else {
+            return;
+        };
+        let done = match self.browser.peek(tab, Peek::Check(marks.clone())).await {
+            Ok(look) => !marks.needs_user(&look),
+            Err(e) => e.is::<Gone>(),
+        };
+        let mut left = lock(&self.left_open);
+        if done && left.get(host) == Some(&tab) {
+            left.remove(host);
+            self.browser.release(tab);
+        }
     }
 
     /// Whether a held tab still answers a look.
@@ -2199,14 +2232,7 @@ impl<B: Browse> Web<B> {
             Ok(()) => {}
         }
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        // A call already out of time still leaves the tab, but cannot wait in it (ADR 0090).
-        let then = match left.as_secs() {
-            0 => "Then try again.".to_owned(),
-            _ => format!(
-                "It goes on by itself once the page is past it, for up to {}.",
-                how_long(left)
-            ),
-        };
+        let then = goes_on("It goes on by itself once the page is past it", left);
         let text = format!(
             "{what} in a tab of your browser, which ssoxy brought to the front. Answer it \
              there: ssoxy never answers one for you. {then}"
@@ -2234,12 +2260,12 @@ impl<B: Browse> Web<B> {
         url: &Url,
         load: &Load,
         found: &impl Fn(&Page) -> bool,
+        reads: &mut u32,
         deadline: tokio::time::Instant,
     ) -> Result<Page, Option<anyhow::Error>> {
         // The look the last whole-page read was for: another read only once it changes, a page
         // that fills in included.
         let mut read_for: Option<(String, String, String, String)> = None;
-        let mut reads = 0;
         // A look every POLL, the last one at the deadline.
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -2278,10 +2304,10 @@ impl<B: Browse> Web<B> {
             if past {
                 let read = Peek::Read(url.clone(), load.clone());
                 let page = self.browser.peek(tab, read).await.map_err(Some)?;
-                reads += 1;
+                *reads += 1;
                 // The read loads the asked page, which some sites send back to their check
                 // (#391): when a look sees that, it is the user's to answer again.
-                if reads < READS
+                if *reads < READS
                     && marks
                         .check(&page, found(&page))
                         .is_err_and(|e| e.page().is_some())
@@ -3634,6 +3660,15 @@ fn merge<T>(lists: Vec<Vec<T>>, sort: Sort, price: impl Fn(&T) -> Option<f64>) -
     out
 }
 
+/// What a question to the user says of the wait that follows: `once`, for the time `left`, or to
+/// try again when the call is already out of it (ADR 0091).
+fn goes_on(once: &str, left: Duration) -> String {
+    match left.as_secs() {
+        0 => "Then try again.".to_owned(),
+        _ => format!("{once}, for up to {}.", how_long(left)),
+    }
+}
+
 /// A future built and boxed in a frame of its own. A debug build gives a future built where it is
 /// awaited a slot of its whole size in that frame, and these page loads are deep already: a test
 /// thread's 2 MiB stack overflowed when this wait grew.
@@ -4029,6 +4064,8 @@ pub(crate) mod tests {
         /// How many whole-page reads of a held tab land back on what the load showed, as on a
         /// site that sends a read of the asked page back to its check.
         bounces: Mutex<usize>,
+        /// Every look at a held tab hangs.
+        stuck: std::sync::atomic::AtomicBool,
         next: AtomicU64,
         fronted: Mutex<Vec<u64>>,
         released: Mutex<Vec<u64>>,
@@ -4195,6 +4232,9 @@ pub(crate) mod tests {
         /// Each look ([`Peek::Check`]) shows the tab's next page, with only the markers it
         /// holds in place of its HTML, as the browsers do; a read shows the page last looked at.
         async fn peek(&self, tab: u64, how: Peek) -> Result<Page> {
+            if self.stuck.load(Ordering::Relaxed) {
+                std::future::pending::<()>().await;
+            }
             {
                 let mut errors = lock(&self.peek_errors);
                 if *errors > 0 {
@@ -7245,7 +7285,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A call of `ssoxy web mcp` that is no task (ADR 0090).
+    /// A call of `ssoxy web mcp` that is no task (ADR 0091).
     fn a_call() -> Arc<Call> {
         Call::answering_within(Some(ssoxy_core::allow::CALL_WITHIN))
     }
@@ -7312,6 +7352,93 @@ pub(crate) mod tests {
         assert!(call().await.is_err());
         assert_eq!(released(&w), [1]);
         assert_eq!(*lock(&w.browser.fronted), [1, 2]);
+    }
+
+    /// A load of the host that needs nothing says nothing of the tab the user may be answering.
+    #[tokio::test(start_paused = true)]
+    async fn another_load_of_the_host_keeps_the_tab_the_user_answers() {
+        let other = "https://www.google.com/other";
+        let welcome = Page::from_html(other, "<main><p>Welcome.</p></main>");
+        let fake = Fake {
+            pages: [("www.google.com", sorry()), (other, welcome)].into(),
+            answers: [("www.google.com", vec![sorry()])].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        let search = CALL.scope(a_call(), w.search("x", Some("google"), 1));
+        assert!(search.await.is_err());
+        let got = CALL.scope(a_call(), w.fetch(other, Extract::Auto, 0, 100));
+        let got = got.await;
+        assert!(got.is_ok(), "{:?}", got.err());
+        assert!(!released(&w).contains(&1), "{:?}", released(&w));
+    }
+
+    /// The tab stays only when somebody was asked and the call's time ran out on them: with
+    /// nobody to ask, or a tab that is lost, the answer is what it was, however late the call.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_wait_that_ran_out_keeps_its_tab() {
+        let late_call = || Call::answering_within(Some(Duration::ZERO));
+        let w = web_with(Via::User, captcha_answered_late());
+        let e = CALL.scope(late_call(), w.search("x", Some("google"), 1));
+        let f = Failure::of(&e.await.err().unwrap());
+        assert!(!f.message.contains("left the tab open"), "{f}");
+        assert_eq!(released(&w), [1]);
+        let fake = Fake {
+            closed: true,
+            ..captcha_answered_late()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        let e = CALL.scope(late_call(), w.search("x", Some("google"), 1));
+        let f = Failure::of(&e.await.err().unwrap());
+        assert!(f.message.contains("lost the tab"), "{f}");
+    }
+
+    /// A check that passes by itself is looked at within the grace, even by a call that is
+    /// already out of time.
+    #[tokio::test(start_paused = true)]
+    async fn a_check_that_passes_by_itself_is_looked_at_however_late() {
+        let results = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let fake = Fake {
+            pages: [("www.google.com", sorry())].into(),
+            answers: [("www.google.com", vec![results])].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).with_grace(Duration::from_secs(8));
+        let call = Call::answering_within(Some(Duration::ZERO));
+        let got = CALL.scope(call, w.search("x", Some("google"), 1)).await;
+        assert_eq!(got.unwrap().results.len(), 10);
+    }
+
+    /// Cancelled during its look at a left tab, a call leaves neither tab to the extension's
+    /// alarm.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_cancelled_while_it_looks_at_a_left_tab_strands_none() {
+        let w = web_with(Via::User, captcha_answered_late()).attended(true);
+        let search = || CALL.scope(a_call(), w.search("x", Some("google"), 1));
+        assert!(search().await.is_err());
+        w.browser.stuck.store(true, Ordering::Relaxed);
+        let cancelled = tokio::time::timeout(Duration::from_secs(1), search()).await;
+        assert!(cancelled.is_err());
+        let mut gone = released(&w);
+        gone.sort_unstable();
+        assert_eq!(gone, [1, 2]);
+    }
+
+    /// The reads of a tab that its site sends back to the check are one wait's, grace included.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_reads_the_asked_page_three_times_at_most() {
+        let results = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let looks = [results, sorry()].into_iter().cycle().take(40);
+        let fake = Fake {
+            pages: [("www.google.com", sorry())].into(),
+            answers: [("www.google.com", looks.collect())].into(),
+            bounces: Mutex::new(20),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).with_grace(POLL).attended(true);
+        let search = CALL.scope(a_call(), w.search("x", Some("google"), 1));
+        assert!(search.await.is_err());
+        assert_eq!(20 - *lock(&w.browser.bounces), READS as usize);
     }
 
     /// A question about `allow` that outlasts the call's time is no "no".

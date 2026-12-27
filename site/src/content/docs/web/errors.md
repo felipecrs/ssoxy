@@ -132,7 +132,7 @@ this order:
 All of it, the question included, takes at most five minutes. A tool call of `ssoxy web mcp`
 that is no task (see below), `run_action` aside, waits until 45 seconds after it started, then answers `needs_user`
 and leaves the tab open, so that the answer reaches your agent before its host gives the call up
-([ADR 0090](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0090-a-call-answers-before-its-host-gives-up.md)). Answer the check and have the agent call again: the next call takes the
+([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-a-call-answers-before-its-host-gives-up.md)). Answer the check and have the agent call again: the next call takes the
 same tab up.
 
 When nobody can be asked (a host that can't ask, no terminal, `--ask never` and `--notify never`),
@@ -177,7 +177,7 @@ It waits up to five minutes, the question included. After that, or when you decl
 with `site_not_allowed` and ssoxy doesn't wait on that site again in this run. A tool call of
 `ssoxy web mcp` that is no task (`run_action` aside) waits until 45 seconds after it started,
 then answers `site_not_allowed`, so that your agent can tell you before its host gives the call up
-([ADR 0090](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0090-a-call-answers-before-its-host-gives-up.md)). The next call waits for you again. When nobody can be
+([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-a-call-answers-before-its-host-gives-up.md)). The next call waits for you again. When nobody can be
 told, the call fails at once with `site_not_allowed`, with the click in `user`; nothing is loaded
 again by ssoxy. That is the case with no host that asks and either `--ask never` (whatever the
 terminal), or no terminal and `--notify never` (`CI` turns the card off too). A command run

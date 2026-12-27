@@ -82,7 +82,7 @@ Two of its parts are Hermes' alone:
 - **`timeout`.** Hermes cuts an MCP tool call at 300 seconds unless the entry says more. A call of
   `ssoxy web mcp` that waits for you, to click Allow in the extension or to answer a check, answers
   by itself 45 seconds after it started (`run_action` doesn't), and the next call picks up
-  ([ADR 0090](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0090-a-call-answers-before-its-host-gives-up.md)). The 900, which the plugin sets too, is room for slow pages and, if Hermes
+  ([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-a-call-answers-before-its-host-gives-up.md)). The 900, which the plugin sets too, is room for slow pages and, if Hermes
   takes MCP tasks, for the five minutes a task waits. No model session was run to see a call cut at
   300.
 

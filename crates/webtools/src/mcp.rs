@@ -334,7 +334,7 @@ impl Host {
                 .await
                 .ok()
                 .flatten(),
-            // The call answers before the host gives it up (ADR 0090), so the question is taken
+            // The call answers before the host gives it up (ADR 0091), so the question is taken
             // back just before, by rmcp's own timeout, which tells the host. That is no "no":
             // the call's own wait ends it.
             None => {
@@ -429,7 +429,7 @@ async fn run_with<T: serde::Serialize>(
     let task = tasks::TASK.try_with(Arc::clone).ok();
     let cancelled = cx.ct.clone();
     // An MCP host gives a call up after a minute or two, so it answers first, unless it is a
-    // task, which the host waits for as long as it takes (ADR 0090).
+    // task, which the host waits for as long as it takes (ADR 0091).
     let limit = ssoxy_core::allow::CALL_WITHIN;
     let spent = Call::answering_within(task.is_none().then_some(limit));
     let call = async {

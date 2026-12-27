@@ -251,7 +251,7 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 /// How long an MCP tool call that isn't a task may wait for the user before it answers, from when
 /// it began: a client gives up on a call by itself (the MCP TypeScript SDK after 60 s, progress or
 /// not, and mcpproxy after 2 minutes), and then the agent learns nothing. A later call picks up
-/// where the user left off (ADR 0090).
+/// where the user left off (ADR 0091).
 pub const CALL_WITHIN: Duration = Duration::from_secs(45);
 
 /// Set by `ssoxy web mcp` on the `ssoxy request` it starts: the whole seconds its own tool call

@@ -115,7 +115,7 @@ impl Spawn {
         }
         cmd.args(&self.flags);
         // The call answers before its MCP host gives it up, so the child waits no longer
-        // (ADR 0090).
+        // (ADR 0091).
         if let Some(at) = crate::tools::answer_by() {
             let left = at.saturating_duration_since(tokio::time::Instant::now());
             cmd.env(ssoxy_core::allow::WAIT_ENV, left.as_secs().to_string());
