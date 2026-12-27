@@ -36,8 +36,6 @@ Two settings decide it, and they are about different things:
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
   extension versions. When the extension runs in more than one browser, `--browser`, the config
   file's `web.browser` or its `browser` picks one.
-  The one other plain request is an action's list that is a public JSON endpoint (ADR 0019): data, not
-  a page.
 - `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
   with your session copied in for the sites you allowed, started without a window on the first
   request that needs it, on a new temporary profile that ssoxy deletes
@@ -60,8 +58,8 @@ Two settings decide it, and they are about different things:
   `screenshot`, `search_website`), gets an `extension_required` error that says how to switch to
   `extension`. They are Google Shopping, which showed ssoxy's browser a captcha when it was tried;
   Magazine Luiza and Casas Bahia, which turned ssoxy's quiet fetch away, so its browser was not
-  tried; Shopee and Facebook Marketplace, whose lists only your own browser reads; and Epic and
-  Méliuz, whose actions need your own tab, and whose hosts are theirs. A page is of the entry whose
+  tried; Shopee and Facebook Marketplace, whose lists only your own browser reads; and Méliuz,
+  whose actions need your own tab, and whose hosts are its own. A page is of the entry whose
   address it fits, not of the first entry on its host: Google Shopping shares `www.google.com` with
   Google, which has no mark, and its address is Google's with `udm=28`, so `fetch` of
   `https://www.google.com/search?q=x&udm=28` is refused and `https://www.google.com/search?q=x` is
@@ -283,9 +281,24 @@ catalog, the tab may roam that site's own domain and its subdomains and nothing 
 to another site loads as a page of its own, which needs its own permission. A link shortener or a
 tracker in front of a page works that way, through up to five other sites; past that, or when the
 chain has gone on for five minutes (each page may wait that long for a check or for you), the call
-fails. If your browser doesn't say where the tab went (you didn't allow that site), the call fails
-as `site_not_allowed` and says which site sent it on. `allow` changes nothing there but
-where a tab may go.
+fails. `allow` changes nothing there but where a tab may go.
+
+Your browser doesn't say where the tab went when that is a site you haven't allowed, so ssoxy asks
+[the quiet fetch](#sites-you-havent-allowed-in-the-extension) where the address goes: it follows only
+the redirects, with no session, and reads no page. The target then loads as a page of its own, like a
+redirect your browser does show (so you are asked for that site, and a public page may load with no
+session). A page that may have your session, such as one of a host in `allow` or a catalog site's
+results, goes on only to a target among the sites its tab may roam, such as `www` for the bare
+domain. For any other, the call fails as `site_not_allowed` and names the target. It names none
+when the redirect is one a script or a `<meta>` makes, when the address answers a visitor with no
+session with an error, when `web.quiet` is `false`, or when a proxy is set. If it finds a download or an empty answer instead, the call fails as `unsupported`. ssoxy
+asks none of this for an action's page or a site with `"browser": "user"`, and never follows a
+redirect into such a site.
+
+When the address answers a visitor with no session with a web page of its own, your browser reads
+it once more, since on a busy machine the extension can take a loading tab for a redirect. A
+redirect is then loaded twice when only your signed-in visit gets it, when only the first visit does
+(a one-time link), or when the page makes it with a script or a `<meta>`.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
@@ -299,9 +312,9 @@ redirect follow there. Any other redirect, script navigation or meta refresh tha
 hosts is stopped before the request goes out: under the extension a rule on the reading tab blocks it,
 and the target loads as a page of its own, if you allowed it in the extension (else
 `site_not_allowed`, naming that site). A hop to one of the site's hosts that you haven't allowed in
-the extension does get the request (it is the site's), and the extension closes the tab as soon
-as it starts. Requests other than the tab's top-level loads (the page's images, scripts and frames)
-go out as on any visit.
+the extension does get the request (it is the site's), and the extension closes the tab unread
+after about a second, unless the page has moved on by then to an address it can see. Requests other
+than the tab's top-level loads (the page's images, scripts and frames) go out as on any visit.
 
 To let more hosts use your session, list them in `allow` in ssoxy's config file, the one list
 `run`, `mcp`, `request` and `cookies` read too ([Allowed sites](/reference/configuration/#allowed-sites)), or add

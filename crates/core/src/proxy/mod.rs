@@ -7,6 +7,7 @@
 //! proxies through the browser plugs in without touching this loop.
 use crate::{
     ask,
+    code::Code,
     config::RunArgs,
     expiry::{
         EXPIRED_PREFIX,
@@ -1009,6 +1010,26 @@ async fn handle<U: Upstream>(
                 ),
             ),
         });
+    }
+
+    // What `limits` narrows the session to (ADR 0092), checked on the URL as it is sent. What
+    // ssoxy sends on its own, a CSRF token's GET and Grafana's token rotation, is not the client's.
+    // A URL that doesn't parse isn't sent either.
+    let sent_as = format!("{}{}", state.target_origin, request.path_and_query);
+    if let Ok(url) = Url::parse(&sent_as)
+        && let Err(e) =
+            state
+                .args
+                .limits
+                .check_request(method.as_str(), &url, &request.headers, &request.body)
+    {
+        say(&state, "not-permitted", e.to_string());
+        return Ok(answer(
+            json,
+            StatusCode::FORBIDDEN,
+            Code::NotPermitted.as_str(),
+            &format!("ssoxy: {e}"),
+        ));
     }
 
     // A write carries the site's CSRF token once the site asked for one, unless the client sent
@@ -2245,6 +2266,45 @@ mod tests {
             .send()
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_request_limits_refuse_never_reaches_the_site() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: RunArgs,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let argv = ["t", "http://app.test", "--env", "T={token}", "--", "x"];
+        let mut cli = Cli::try_parse_from(argv).unwrap();
+        cli.run.state_dir = Some(dir.path().into());
+        cli.run.no_open = true;
+        let mut config = crate::settings::Config::default();
+        let read_only = crate::limits::Limit {
+            read_only: true,
+            ..Default::default()
+        };
+        config.limits.insert("app.test".into(), read_only);
+        cli.run.limits = crate::limits::Limits::of(&config);
+        let upstream = Fake::new(200);
+        let seen = upstream.seen.clone();
+        let proxy = start(&cli.run, upstream, "s3cret".into()).await.unwrap();
+
+        let got = send_write(&proxy, Method::GET, "application/json").await;
+        assert_eq!(got.status(), 200);
+        let refused = send_write(&proxy, Method::DELETE, "application/json").await;
+        assert_eq!(refused.status(), 403);
+        let refused: serde_json::Value =
+            serde_json::from_slice(&refused.bytes().await.unwrap()).unwrap();
+        assert_eq!(refused["error"], "not_permitted");
+        let message = refused["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(crate::limits::REFUSED_PREFIX),
+            "{message}"
+        );
+        assert_eq!(*seen.requests.lock().unwrap(), ["GET /api/x"]);
     }
 
     #[tokio::test]

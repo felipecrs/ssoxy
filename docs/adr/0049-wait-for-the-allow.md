@@ -105,6 +105,9 @@ doesn't name where it went, and a redirect that ssoxy can read from the link (th
 rules, as Google's `/url?q=`) names the target already, because it loads that address as a page of its
 own.
 
+Since [ADR 0066's amendment](0066-anonymous-first-under-the-extension.md#amendment-a-hidden-redirect-is-looked-up-with-no-session-2026-12-27-394),
+ssoxy looks the target up itself, with no session.
+
 ### Versions
 
 Nothing in the messages changed. A new ssoxy with the 0.11 extension waits and polls the same way:

@@ -64,10 +64,6 @@ pub const BUILT_IN: &[(&str, &str)] = &[
         "google-hotels",
         include_str!("../catalog/google-hotels.jsonc"),
     ),
-    ("epic", include_str!("../catalog/epic.jsonc")),
-    ("gog", include_str!("../catalog/gog.jsonc")),
-    ("indiegala", include_str!("../catalog/indiegala.jsonc")),
-    ("luna", include_str!("../catalog/luna.jsonc")),
     ("meliuz", include_str!("../catalog/meliuz.jsonc")),
     // API tools (ADR 0076): served only once the user allows their hosts.
     ("google-home", include_str!("../catalog/google-home.jsonc")),
@@ -1315,6 +1311,12 @@ impl Sites {
     /// user's session only while the action runs or reads its list (ADR 0019).
     pub fn hosts(&self) -> impl Iterator<Item = String> + '_ {
         self.0.iter().flat_map(Site::session)
+    }
+
+    /// The hosts of the sites that only the user's browser opens (ADR 0085).
+    pub(crate) fn user_only_hosts(&self) -> impl Iterator<Item = String> + '_ {
+        let user_only = self.0.iter().filter(|s| s.browser == Backend::User);
+        user_only.flat_map(Site::session)
     }
 
     /// The hosts the sites' actions act on, with the user's session while one runs.
@@ -2927,13 +2929,16 @@ mod tests {
             ["replaces the built-in `bing`"]
         );
         // A replaced site's actions go with it.
-        let gog = Sites::parse(
-            r#"{"entries": [{"id": "gog", "name": "GOG", "kind": "search", "each": "li",
-                "url": "https://www.gog.com/en/games?query={query}"}]}"#,
+        let meliuz = Sites::parse(
+            r#"{"entries": [{"id": "meliuz", "name": "Méliuz", "kind": "search", "each": "li",
+                "url": "https://www.meliuz.com.br/busca?q={query}"}]}"#,
         )
         .unwrap()
         .replacing();
-        assert!(gog[0].contains("its actions claim_free_games"), "{gog:?}");
+        assert!(
+            meliuz[0].contains("its actions activate_cashback"),
+            "{meliuz:?}"
+        );
     }
 
     #[test]
@@ -2993,8 +2998,6 @@ mod tests {
             Backend::User
         );
         // An action-only site has its actions' origins.
-        assert_eq!(at("https://store.epicgames.com/en-US/p/x"), Backend::User);
-        assert_eq!(at("https://www.epicgames.com/id/login"), Backend::User);
         assert_eq!(at("https://www.meliuz.com.br/desconto/x"), Backend::User);
         assert_eq!(at("https://example.test/"), Backend::Auto);
     }
@@ -3591,10 +3594,6 @@ mod tests {
                 "booking",
                 "google_flights",
                 "google_hotels",
-                "epic",
-                "gog",
-                "indiegala",
-                "luna",
                 "meliuz",
                 "google-home"
             ]
@@ -3652,52 +3651,53 @@ mod tests {
         assert!(loaded.get(Kind::Site, "docs").is_ok());
         assert!(bing.ends_with("bing.jsonc"));
         // A file with only actions is a site file too.
-        let gog = BUILT_IN.iter().find(|(n, _)| *n == "gog").unwrap().1;
-        let (_, sites) = Sites::install(gog, "gog.jsonc", &dir, false, |_| Ok(())).unwrap();
+        let meliuz = built_in("meliuz");
+        let (_, sites) = Sites::install(meliuz, "meliuz.jsonc", &dir, false, |_| Ok(())).unwrap();
         assert_eq!(
             sites.summary(),
-            "- `gog` \"GOG\" (actions), loads www.gog.com, in place of the built-in one"
+            "- `meliuz` \"Méliuz\" (actions), loads www.meliuz.com.br, in place of the built-in one"
         );
         assert!(
             Sites::load(&dir)
                 .unwrap()
                 .with_actions()
-                .any(|s| s.id == "gog")
+                .any(|s| s.id == "meliuz")
         );
         // Its origins are not search hosts: they get the session only inside an action.
         let all = Sites::built_in().unwrap();
         let hosts: Vec<String> = all.hosts().collect();
-        for h in ["www.gog.com", "www.epicgames.com"] {
-            assert!(!hosts.iter().any(|x| x == h), "{h}");
-        }
+        assert!(!hosts.iter().any(|x| x == "www.meliuz.com.br"), "{hosts:?}");
         // A file that doesn't parse leaves out its sites, not the catalog.
         std::fs::write(dir.join("broken.jsonc"), "{\"entries\": [{\"id\": \"x\"}]}").unwrap();
         let loaded = Sites::load(&dir).unwrap();
         assert!(loaded.get(Kind::Site, "docs").is_ok());
-        let gog = loaded.with_actions().find(|s| s.id == "gog").unwrap();
-        assert!(gog.source.as_ref().unwrap().ends_with("gog.jsonc"));
+        let meliuz = loaded.with_actions().find(|s| s.id == "meliuz").unwrap();
+        assert!(meliuz.source.as_ref().unwrap().ends_with("meliuz.jsonc"));
         // A file whose name could reach outside the folder in a lock file's name: left out.
-        std::fs::write(dir.join("Not Safe.jsonc"), gog_with("\"id\": \"other\"")).unwrap();
+        std::fs::write(dir.join("Not Safe.jsonc"), meliuz_with("\"id\": \"other\"")).unwrap();
         let loaded = Sites::load(&dir).unwrap();
         assert!(!loaded.with_actions().any(|s| s.id == "other"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// GOG's built-in file, with `id` in place of its own, and nothing else changed.
-    fn gog_with(id: &str) -> String {
-        let gog = BUILT_IN.iter().find(|(n, _)| *n == "gog").unwrap().1;
-        gog.replacen("\"id\": \"gog\"", id, 1)
+    fn built_in(name: &str) -> &'static str {
+        BUILT_IN.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    /// Méliuz's built-in file, with `id` in place of its own, and nothing else changed.
+    fn meliuz_with(id: &str) -> String {
+        built_in("meliuz").replacen("\"id\": \"meliuz\"", id, 1)
     }
 
     #[test]
     fn a_site_with_only_actions_is_checked_like_any() {
         // Every host in its `session` would get the user's session.
-        let all = gog_with("\"id\": \"gog\", \"session\": [\"*\"]");
+        let all = meliuz_with("\"id\": \"meliuz\", \"session\": [\"*\"]");
         let e = format!("{:#}", Sites::parse(&all).unwrap_err());
         assert!(e.contains("is not a host"), "{e}");
         // Its id names files: a path in it is refused.
-        for id in ["../../evil", "GOG", "a b", ""] {
-            let bad = gog_with(&format!("\"id\": {id:?}"));
+        for id in ["../../evil", "MELIUZ", "a b", ""] {
+            let bad = meliuz_with(&format!("\"id\": {id:?}"));
             let e = format!("{:#}", Sites::parse(&bad).unwrap_err());
             assert!(e.contains("an id is lowercase"), "{id}: {e}");
         }

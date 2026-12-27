@@ -89,6 +89,9 @@ pub struct ServeArgs {
     /// Where state goes, for core's own tests to name; not a flag. See `RunArgs::state_dir`.
     #[arg(skip)]
     pub state_dir: Option<PathBuf>,
+    /// The config file's `limits`, set by the caller; not a flag.
+    #[arg(skip)]
+    pub limits: crate::limits::Limits,
 }
 
 /// Serve `args.url` on loopback, with the session `source` reads, until Ctrl-C, Ctrl-Break or
@@ -163,7 +166,7 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
     // The host's sign-in replaces the dialogs and notifications: ssoxy's page guides it.
     notify::init(Notify::Never);
     ask::init(Ask::Never);
-    let run = McpArgs {
+    let mut run = McpArgs {
         url: Some(args.url.clone()),
         login_url: args.login_url,
         notify: Notify::Never,
@@ -175,6 +178,7 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
         state_dir: args.state_dir,
     }
     .into_run()?;
+    run.limits = args.limits;
     // First, so a port in use fails at once, before anything else starts.
     let listener = listen(args.port).await?;
     let port = listener.local_addr()?.port();

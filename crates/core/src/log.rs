@@ -635,7 +635,7 @@ mod tests {
         append(
             &file,
             "action",
-            &serde_json::json!({"at": "t", "site": "gog"}),
+            &serde_json::json!({"at": "t", "site": "shop"}),
         )
         .unwrap();
         append(&file, "other", &serde_json::json!({"at": "u"})).unwrap();
@@ -798,10 +798,10 @@ mod tests {
     #[test]
     fn an_address_loses_its_query_fragment_and_password() {
         let r = redact_url;
-        assert_eq!(r("https://www.gog.com/a/b"), "https://www.gog.com/a/b");
+        assert_eq!(r("https://shop.test/a/b"), "https://shop.test/a/b");
         assert_eq!(
-            r("https://www.gog.com/a?token=s3cret&x=1#frag"),
-            "https://www.gog.com/a?…"
+            r("https://shop.test/a?token=s3cret&x=1#frag"),
+            "https://shop.test/a?…"
         );
         assert_eq!(
             r("https://user:pw@h.example:8443/p?q"),

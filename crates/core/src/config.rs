@@ -157,6 +157,9 @@ pub struct RunArgs {
     /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.
     #[arg(skip)]
     pub bridge: bool,
+    /// Set by the caller from the config file's `limits`, not a flag.
+    #[arg(skip)]
+    pub limits: crate::limits::Limits,
     /// Local port for the proxy; 0 picks a free one.
     #[arg(long, default_value_t = 0)]
     pub port: u16,

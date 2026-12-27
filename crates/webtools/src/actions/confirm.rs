@@ -16,7 +16,7 @@ pub const TTL: Duration = Duration::from_secs(600);
 /// One action, with the agent's params, on some items, waiting for the user's yes.
 #[derive(Debug, Clone)]
 pub struct Plan {
-    /// The site's catalog id, `gog`, and its name as people know it, "GOG".
+    /// The site's catalog id, `meliuz`, and its name as people know it, "Méliuz".
     pub site: String,
     pub name: String,
     /// The action's id in the catalog, and its title.
@@ -196,21 +196,21 @@ mod tests {
         let item = |id: &str, title: &str| Item {
             id: id.into(),
             title: title.into(),
-            url: Some(format!("https://www.gog.com/en/game/{id}")),
+            url: Some(format!("https://shop.test/item/{id}")),
             until: None,
             notes: Some("By clicking, you agree to marketing email.".into()),
             state: OPEN.into(),
             fields: Default::default(),
         };
         Plan {
-            site: "gog".into(),
-            name: "GOG".into(),
-            action: "claim_free_games".into(),
-            title: "Claim the free game on GOG".into(),
-            effect: "Adds the game to your GOG library.".into(),
+            site: "shop".into(),
+            name: "Shop".into(),
+            action: "claim".into(),
+            title: "Claim the item on Shop".into(),
+            effect: "Adds the item to your library.".into(),
             params: BTreeMap::new(),
             items: vec![item("a", "Game A"), item("b", "Game B")],
-            hosts: vec!["www.gog.com".into()],
+            hosts: vec!["shop.test".into()],
             user_browser: true,
             source: None,
             warnings: Vec::new(),
@@ -287,21 +287,21 @@ mod tests {
         assert_eq!(m.matches("marketing email").count(), 1);
         assert!(m.contains("store = \"magazine-luiza\""));
         assert!(m.contains(r#"q = "say \"hi\"""#), "{m}");
-        assert!(m.contains("in your browser, only on www.gog.com."), "{m}");
+        assert!(m.contains("in your browser, only on shop.test."), "{m}");
         assert!(
             m.starts_with("ssoxy will do this"),
             "ssoxy's lines come first: {m}"
         );
         assert!(!m.contains("isn't built in"));
         assert!(!m.contains("https://"), "no links in a form's message");
-        p.source = Some(r"C:\Users\me\sites\gog.jsonc".into());
+        p.source = Some(r"C:\Users\me\sites\shop.jsonc".into());
         let m = message(&p);
         assert!(
-            m.contains(r"you added it, from C:\Users\me\sites\gog.jsonc"),
+            m.contains(r"you added it, from C:\Users\me\sites\shop.jsonc"),
             "{m}"
         );
-        assert!(m.contains("can click any button on www.gog.com, including ones that pay"));
+        assert!(m.contains("can click any button on shop.test, including ones that pay"));
         let (heading, _) = dialog(&p);
-        assert_eq!(heading, "Let your agent act on GOG?");
+        assert_eq!(heading, "Let your agent act on Shop?");
     }
 }

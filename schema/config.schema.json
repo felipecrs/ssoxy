@@ -59,6 +59,34 @@
       },
       "type": "object"
     },
+    "Limit": {
+      "additionalProperties": false,
+      "description": "What one host in `limits` is narrowed to.",
+      "properties": {
+        "paths": {
+          "default": [],
+          "description": "Only these paths get your session: `/api/projects`, or `/api/projects/*` for that path and all below it. Default: every path.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "post": {
+          "default": [],
+          "description": "Paths a `read-only` host also takes a `POST` on, written as `paths` are, for an API that reads with `POST`: an MCP server's endpoint, Grafana's `/api/ds/query`, a GraphQL endpoint. Anything a `POST` there can do stays possible.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "read-only": {
+          "default": false,
+          "description": "`true`: your session goes to the host with `GET` and `HEAD` only.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "LogSettings": {
       "additionalProperties": false,
       "description": "The local log's settings: `ssoxy log` shows it.",
@@ -390,6 +418,13 @@
         "string",
         "null"
       ]
+    },
+    "limits": {
+      "additionalProperties": {
+        "$ref": "#/definitions/Limit"
+      },
+      "description": "Narrows what your session does on a host: `read-only` (`GET` and `HEAD` only), the `paths` that get it, and the `post` paths a read-only host still takes. A key is a host as `allow` writes it, or `*`, and the most specific one counts. It only narrows: the host must be in `allow` as before. No command writes it. Read when a command starts.",
+      "type": "object"
     },
     "log": {
       "anyOf": [

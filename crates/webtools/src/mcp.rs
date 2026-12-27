@@ -1012,7 +1012,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     `search_flights`. Search inside one website \
     with `search_website`: the stores and engines of the other tools are searched there instead. \
     Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
-    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. To act for the user on a site (claim a free game, turn on cashback), \
+    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. To act for the user on a site (activate coupons, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
     the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
     consent page in the user's browser, ssoxy brings its tab to the front, says which site and \

@@ -120,6 +120,7 @@ impl Serve {
             port: 0,
             login_url: None,
             state_dir: Some(state.path().to_owned()),
+            limits: Default::default(),
         };
         let port = start(args, browser.clone()).await.unwrap();
         Serve {
@@ -756,6 +757,7 @@ async fn a_client_registered_before_a_restart_still_signs_in() {
             port: 0,
             login_url: None,
             state_dir: Some(state.path().to_owned()),
+            limits: Default::default(),
         };
         start(args, Arc::new(Firefox::default()))
     };
@@ -799,6 +801,7 @@ fn a_token_still_works_after_a_restart() {
         port,
         login_url: None,
         state_dir: Some(state.path().to_owned()),
+        limits: Default::default(),
     };
     let first = tokio::runtime::Runtime::new().unwrap();
     let port = first.block_on(start(args(0), browser.clone())).unwrap();

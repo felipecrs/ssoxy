@@ -667,6 +667,8 @@ pub struct Web<B> {
     /// What a point of each program is worth in the prices' currency, from the config's
     /// `points-value`: how a points offer counts in a cashback-aware price.
     points_value: BTreeMap<String, f64>,
+    /// [`Web::with_limits`].
+    limits: ssoxy_core::limits::Limits,
     /// Under the user's browser, the tools over ssoxy's own, for the one tool that can't use theirs:
     /// `screenshot` (ADR 0069).
     pictures: Option<Arc<Web<B>>>,
@@ -962,9 +964,11 @@ impl<B: Browse> Web<B> {
             // (ADR 0040, "Accepted"): the catalog's hosts only say where a tab may roam.
             Via::User => Scope::new(sites.hosts().chain(allow.iter().cloned())),
         };
+        let mut marks = sites.marks().clone();
+        marks.user_only = Scope::new(sites.user_only_hosts());
         Web {
             browser,
-            marks: Arc::new(sites.marks().clone()),
+            marks: Arc::new(marks),
             sites,
             session: Mutex::new(session),
             save_allow: None,
@@ -989,6 +993,7 @@ impl<B: Browse> Web<B> {
             },
             grace: PASS_BY_ITSELF,
             points_value: BTreeMap::new(),
+            limits: Default::default(),
             pictures: None,
         }
     }
@@ -998,6 +1003,12 @@ impl<B: Browse> Web<B> {
     /// that the extension never asks for.
     pub fn with_pictures(mut self, own: Web<B>) -> Self {
         self.pictures = Some(Arc::new(own));
+        self
+    }
+
+    /// Holds page loads and actions to the config's `limits` (ADR 0092).
+    pub fn with_limits(mut self, limits: ssoxy_core::limits::Limits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -1444,6 +1455,23 @@ impl<B: Browse> Web<B> {
         let permitted = scope.allows(host);
         let isolated = redirect || !permitted || !session_path;
         let via = self.browser.via();
+        // A page load is a `GET`. In the user's browser it goes as the browser is signed in; in
+        // ssoxy's, an isolated page takes no session to hold to `limits`.
+        let carries = via == Via::User || !isolated;
+        if carries {
+            self.limits.check("GET", url)?;
+        }
+        let mut load = load;
+        // What a page fetches for ssoxy, its own request again or a linked file, can't be held to
+        // `paths`: it isn't asked to. A site's `page_request` then reads the page's HTML instead.
+        if carries && self.limits.path_scoped(host) {
+            if load.probe_request.is_some() {
+                let why = "a probe's `request` could read outside its `paths`".to_owned();
+                return Err(self.limits.refusal(host, why).into());
+            }
+            load.page_request = None;
+            load.linked = None;
+        }
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
             _ => scope,
@@ -1453,6 +1481,7 @@ impl<B: Browse> Web<B> {
             marks: self.marks.clone(),
             isolated,
             anonymous: may_load_without_session(via, isolated, acting, backend),
+            lookup: may_look_up(acting, backend),
             scope,
             ..load
         };
@@ -1616,6 +1645,10 @@ impl<B: Browse> Web<B> {
             }
             let e = match verdict {
                 Ok(()) => {
+                    // A redirect in the tab may have ended outside them: give none of it.
+                    if carries {
+                        self.limits.check("GET", &page.url)?;
+                    }
                     trace_loaded(host, by);
                     if via == Via::User && page.tier == Tier::Quiet {
                         // Under the extension, the quiet tier means no session (ADR 0066): the
@@ -3230,6 +3263,12 @@ fn trace_loaded(host: &str, by: &str) {
 /// turn automated clients away (`Backend::User`).
 fn may_load_without_session(via: Via, isolated: bool, acting: bool, backend: Backend) -> bool {
     via == Via::User && isolated && !acting && backend != Backend::User
+}
+
+/// Whether the quiet client may ask where a page's address goes when the extension won't say (ADR
+/// 0066, amended): not for an action's page, nor a site that only the user's browser opens.
+fn may_look_up(acting: bool, backend: Backend) -> bool {
+    !acting && backend != Backend::User
 }
 
 /// How a page loads in `via`, as [`trace`] says it: `isolated`, without the user's session.
@@ -5526,6 +5565,16 @@ pub(crate) mod tests {
     /// action reads and whose site doesn't need the user's browser loads with no session.
     #[test]
     fn only_such_a_page_may_load_without_a_session() {
+        for (acting, backend) in [
+            (false, Backend::Auto),
+            (true, Backend::Auto),
+            (false, Backend::User),
+        ] {
+            assert_eq!(
+                may_look_up(acting, backend),
+                !acting && backend == Backend::Auto
+            );
+        }
         for via in [Via::User, Via::Own] {
             for isolated in [false, true] {
                 for acting in [false, true] {
@@ -7817,10 +7866,10 @@ pub(crate) mod tests {
     /// ADR 0085: under the extension, a site of the user's browser is read there once the user
     /// allows it, never by ssoxy's quiet client with no session (ADR 0066), as a site with no mark
     /// is while the extension refuses it. A host outside the catalog's sessions (an actions-only
-    /// site's, as Epic's) is a page that may.
+    /// site's, as Méliuz's) is a page that may.
     #[tokio::test]
     async fn the_extension_refuses_a_site_of_the_users_browser_no_quiet_read_in_its_place() {
-        let url = "https://store.epicgames.com/en-US/p/x";
+        let url = "https://www.meliuz.com.br/desconto/x";
         let open = || Page::from_html(url, "<main><p>Open to all.</p></main>");
         // A site with no mark is read with no session, as ADR 0066 says.
         let w = gated(
@@ -7837,17 +7886,17 @@ pub(crate) mod tests {
             *lock(&w.browser.anonymous_seen),
             [("unmarked.test".to_owned(), true)]
         );
-        // Epic's is not.
+        // Méliuz's is not.
         let w = gated(
-            "store.epicgames.com",
-            vec![("store.epicgames.com", long(url))],
+            "www.meliuz.com.br",
+            vec![("www.meliuz.com.br", long(url))],
             open(),
         );
         let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
         assert_eq!(Failure::of(&e).code, Code::SiteNotAllowed, "{e:#}");
         assert_eq!(
             *lock(&w.browser.anonymous_seen),
-            [("store.epicgames.com".to_owned(), false)]
+            [("www.meliuz.com.br".to_owned(), false)]
         );
     }
 
@@ -7855,13 +7904,13 @@ pub(crate) mod tests {
     /// the one that counts, not the first page's.
     #[tokio::test]
     async fn a_redirect_to_a_site_of_the_users_browser_is_not_read_with_no_session() {
-        let url = "https://store.epicgames.com/next";
+        let url = "https://www.meliuz.com.br/next";
         let pages = vec![
             ("t.example", Page::from_html(url, "")),
-            ("store.epicgames.com", long(url)),
+            ("www.meliuz.com.br", long(url)),
         ];
         let w = gated(
-            "store.epicgames.com",
+            "www.meliuz.com.br",
             pages,
             Page::from_html(url, "<p>Open to all.</p>"),
         );
@@ -7871,7 +7920,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(Failure::of(&e).code, Code::SiteNotAllowed, "{e:#}");
         let seen = lock(&w.browser.anonymous_seen).clone();
-        assert_eq!(seen, [("store.epicgames.com".to_owned(), false)]);
+        assert_eq!(seen, [("www.meliuz.com.br".to_owned(), false)]);
     }
 
     /// The other way round: a page of a site of the user's browser that sends it on to a site with
@@ -7923,14 +7972,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// ADR 0085: a site of actions only, such as Epic's, has the hosts its actions act on, so a
+    /// ADR 0085: a site of actions only, such as Méliuz, has the hosts its actions act on, so a
     /// page there is its page and carries its mark. None of its hosts is a catalog host, so
     /// `allow` has nothing to say about them either way.
     #[tokio::test]
     async fn a_page_on_the_host_of_an_actions_only_site_of_the_users_browser_is_refused() {
-        let url = "https://store.epicgames.com/en-US/p/x";
+        let url = "https://www.meliuz.com.br/desconto/x";
         let fake = Fake {
-            pages: [("store.epicgames.com", long(url))].into(),
+            pages: [("www.meliuz.com.br", long(url))].into(),
             ..Fake::default()
         };
         let w = web_with(Via::Own, fake);
@@ -7938,9 +7987,8 @@ pub(crate) mod tests {
         let f = Failure::of(&e);
         assert_eq!(f.code, Code::ExtensionRequired, "{e:#}");
         assert!(
-            f.message.starts_with(
-                "Epic Games Store turns automated browsers away (on store.epicgames.com):"
-            ),
+            f.message
+                .starts_with("Méliuz turns automated browsers away (on www.meliuz.com.br):"),
             "{}",
             f.message
         );

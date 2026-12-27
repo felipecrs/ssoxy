@@ -1000,6 +1000,60 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
 }
 
+/// #394: on a busy machine a tab shows no address for a moment while it loads, which is not a hop to
+/// a host the user didn't allow.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_tab_that_shows_no_address_for_a_moment_is_not_a_hop() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const [get, update] = [chrome.tabs.get, chrome.tabs.update];
+  let busyUntil = 0;
+  // What a tab between the blank page and its own shows: still loading, at no address.
+  const busy = (t) => (Date.now() < busyUntil ? { ...t, status: "loading", url: undefined, pendingUrl: undefined } : t);
+  chrome.tabs.get = async (...a) => busy(await get.apply(chrome.tabs, a));
+  chrome.tabs.update = async (...a) => {
+    const t = await update.apply(chrome.tabs, a);
+    busyUntil = Date.now() + 500;
+    return busy(t);
+  };
+  const r = await readPage("BASE/page", { scope: ["127.0.0.1"] });
+  [chrome.tabs.get, chrome.tabs.update] = [get, update];
+  return { escaped: r.page?.escaped ?? false, read: html(r).includes("<main>page</main>") };
+"##,
+        )
+        .await;
+    assert_eq!(out, json!({ "escaped": false, "read": true }), "{out:#}");
+}
+
+/// #394: a tab that leaves for a host the user didn't allow while it is read is that hop, though the
+/// guard is still waiting for an address when the script in the page fails.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_tab_that_leaves_while_it_is_read_is_a_hop() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const exec = chrome.scripting.executeScript;
+  chrome.scripting.executeScript = async (spec) => {
+    if (spec.func.name !== "snapshot") return exec.call(chrome.scripting, spec);
+    await chrome.tabs.update(spec.target.tabId, { url: "OTHER/heavy?30000" });
+    // The script fails once the next page commits, which hides the tab's address.
+    while ((await chrome.tabs.get(spec.target.tabId)).url !== undefined) await sleep(20);
+    throw new Error("Frame with ID 0 was removed.");
+  };
+  const r = await readPage("BASE/page", { scope: ["127.0.0.1", "localhost"] });
+  chrome.scripting.executeScript = exec;
+  return { escaped: r.page?.escaped ?? r.code };
+"##,
+        )
+        .await;
+    assert_eq!(out, json!({ "escaped": true }), "{out:#}");
+}
+
 /// ADR 0043: `open` takes the run's id from the host, so a `close` ends a run whose answer was
 /// lost (even one still opening), and `hold` frees a tab's rule for the user and keeps it for the
 /// kept-tab ops until the next load or click guards it again.

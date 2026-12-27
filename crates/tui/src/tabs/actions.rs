@@ -344,14 +344,14 @@ mod tests {
         assert_eq!(quote("a\u{2019}; calc", true), "'a\u{2019}\u{2019}; calc'");
         assert!(!quote("a\u{1b}[31m\nb", false).contains(['\u{1b}', '\n']));
         // Plain ids stay plain, so the usual case reads as a command.
-        let (e, a) = (entry("gog"), action("claim_free_games", "n"));
+        let (e, a) = (entry("meliuz"), action("activate_cashback", "n"));
         let row = Row {
             entry: &e,
             action: &a,
         };
         assert_eq!(
             command_for(&row, false),
-            "ssoxy web actions run gog claim_free_games --param 'n=<VALUE>'"
+            "ssoxy web actions run meliuz activate_cashback --param 'n=<VALUE>'"
         );
     }
 
@@ -359,14 +359,14 @@ mod tests {
     fn every_action_of_the_catalog_is_a_row_with_the_command_to_run_it() {
         let (_d, a) = open();
         let rows = rows(&a);
-        assert!(rows.len() >= 5, "{}", rows.len());
-        let gog = rows.iter().find(|r| r.entry.id == "gog").unwrap();
+        assert!(rows.len() >= 2, "{}", rows.len());
+        let meliuz = rows.iter().find(|r| r.entry.id == "meliuz").unwrap();
         assert!(
-            command(gog).starts_with("ssoxy web actions run gog "),
+            command(meliuz).starts_with("ssoxy web actions run meliuz "),
             "{}",
-            command(gog)
+            command(meliuz)
         );
-        assert!(!gog.action.effect.is_empty() && !gog.action.origins.is_empty());
+        assert!(!meliuz.action.effect.is_empty() && !meliuz.action.origins.is_empty());
         // A param is a placeholder in the command, never a value.
         if let Some(r) = rows.iter().find(|r| !r.action.params.is_empty()) {
             assert!(command(r).contains("--param "), "{}", command(r));
@@ -377,11 +377,11 @@ mod tests {
     fn the_last_runs_come_from_the_log() {
         let (_d, a) = open();
         let rows = rows(&a);
-        let gog = rows
+        let meliuz = rows
             .iter()
-            .find(|r| r.entry.id == "gog" && r.action.id == "claim_free_games")
+            .find(|r| r.entry.id == "meliuz" && r.action.id == "activate_cashback")
             .unwrap();
-        let history = runs(&a.snap.events, gog, 5);
+        let history = runs(&a.snap.events, meliuz, 5);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].outcome, "done");
     }

@@ -20,6 +20,7 @@ pub enum Code {
     TimedOut,
     EmptyPage,
     SiteNotAllowed,
+    NotPermitted,
     ExtensionNotConnected,
     ExtensionRequired,
     WrongTool,
@@ -89,7 +90,7 @@ pub const EXIT_USER: u8 = 1;
 
 impl Code {
     /// Every code, in the order the docs list them.
-    pub const ALL: [Code; 15] = [
+    pub const ALL: [Code; 16] = [
         Code::NeedsUser,
         Code::RateLimited,
         Code::HttpStatus,
@@ -97,6 +98,7 @@ impl Code {
         Code::TimedOut,
         Code::EmptyPage,
         Code::SiteNotAllowed,
+        Code::NotPermitted,
         Code::ExtensionNotConnected,
         Code::ExtensionRequired,
         Code::WrongTool,
@@ -117,6 +119,7 @@ impl Code {
             Code::TimedOut => "timed_out",
             Code::EmptyPage => "empty_page",
             Code::SiteNotAllowed => "site_not_allowed",
+            Code::NotPermitted => "not_permitted",
             Code::ExtensionNotConnected => "extension_not_connected",
             Code::ExtensionRequired => "extension_required",
             Code::WrongTool => "wrong_tool",
@@ -150,6 +153,9 @@ impl Code {
             Code::SiteNotAllowed => {
                 "The user hasn't allowed this site: in the ssoxy extension, so the browser won't let ssoxy read it, or in `allow` in ssoxy's config file, so ssoxy won't use their session there."
             }
+            Code::NotPermitted => {
+                "`limits` in ssoxy's config file narrows what the user's session does on this site: the method or the path isn't one it takes, or it is an action, which ssoxy runs on no narrowed site."
+            }
             Code::ExtensionNotConnected => {
                 "ssoxy can't reach the ssoxy extension in the user's browser: the browser is closed, the extension missing or old, or the choice of browser is open."
             }
@@ -175,7 +181,9 @@ impl Code {
     /// everything else.
     pub fn exit_code(self) -> u8 {
         match self {
-            Code::NeedsUser | Code::Declined | Code::SiteNotAllowed => EXIT_USER,
+            Code::NeedsUser | Code::Declined | Code::SiteNotAllowed | Code::NotPermitted => {
+                EXIT_USER
+            }
             Code::InvalidInput => EXIT_USAGE,
             _ => EXIT_FAILED,
         }
@@ -210,6 +218,7 @@ mod tests {
             | Code::TimedOut
             | Code::EmptyPage
             | Code::SiteNotAllowed
+            | Code::NotPermitted
             | Code::ExtensionNotConnected
             | Code::ExtensionRequired
             | Code::WrongTool
