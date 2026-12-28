@@ -2500,7 +2500,8 @@ fn svg_picture(got: &Value) -> Picture {
     }
     if count("outside") > 0 {
         left_out.push(format!(
-            "{} images or other files the SVG loads from outside it were left out.",
+            "{} references to files outside the SVG, or style values that could load one, were \
+             left out.",
             count("outside")
         ));
     }

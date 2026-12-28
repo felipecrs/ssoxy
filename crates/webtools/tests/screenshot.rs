@@ -50,6 +50,10 @@ fn answer(mut conn: TcpStream) {
     if let Some((_, p)) = host.rsplit_once(':') {
         port = p;
     }
+    // What a picture of an SVG must never ask for.
+    if path.starts_with("/evil") {
+        HITS.lock().unwrap().push(path.clone());
+    }
     if path == "/inter.ttf" {
         let font = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -238,6 +242,39 @@ fn answer(mut conn: TcpStream) {
              </div></foreignObject></svg>
              <canvas id=cv width=10 height=10></canvas>
              <div id=wrap><svg width=10 height=10><g id=inner><rect width=1 height=1 /></g></svg></div>"##
+            .to_owned(),
+        // What an author wrote in a form that hides its address from a search for `url(`, on
+        // what is brought along from the page and from a sprite file, with attributes of HTML,
+        // an element of HTML that a reference names, and text that only a `<symbol>` has.
+        "/leak" => "<title>leak</title><style>.t{font:30px monospace}</style>\
+             <div id=account><span>balance 9999</span></div>\
+             <svg width=0 height=0 style=position:absolute><symbol id=s viewBox='0 0 10 10'>\
+             <rect width=10 height=10 style='mask-image: v\\61r(--n, u\\72l(/evil1.png))'/>\
+             <rect width=10 height=10 style='mask-image: image-set(\"/evil2.png\" 1x)'/></symbol>\
+             <symbol id=word overflow=visible><text class=t y=30>Hello</text></symbol></svg>\
+             <svg id=chart width=200 height=100><use href='#s' width=50 height=50 />\
+             <use href='/leak.svg#t' x=50 width=50 height=50 /><use href='#word' y=50 />\
+             <rect width=10 height=10 fill='url(#account) red' ping='javascript:alert(1)' \
+             srcset='/evil3.png' formaction='javascript:alert(2)'/></svg>"
+            .to_owned(),
+        "/leak.svg" => "<svg xmlns='http://www.w3.org/2000/svg'><symbol id='t' viewBox='0 0 10 10'>\
+             <rect width='10' height='10' mask='var(--n, u\\72l(/evil4.png))'/>\
+             <rect width='10' height='10' style='mask-image: env(nope, u\\72l(/evil5.png))'/>\
+             <rect width='10' height='10' mask='v\\61r(--n, u\\72l(/evil6.png))'/>\
+             <rect width='10' height='10' mask='var(--n, image\\2dset(\"/evil7.png\" 1x))'/>\
+             </symbol></svg>"
+            .to_owned(),
+        // Centred by moving itself back half its size, in a style sheet and in an attribute.
+        "/centred" => "<title>centred</title><style>body{margin:0}div{position:relative;\
+             width:200px;height:200px}svg{position:absolute;left:50%;top:50%}\
+             #css{transform:translate(-50%,-50%) rotate(180deg)}</style>\
+             <div><svg id=css width=100 height=100><rect width=100 height=50 fill='#f00'/></svg></div>\
+             <div><svg id=attr width=100 height=100 transform='translate(-50 -50)'>\
+             <rect width=100 height=50 fill='#f00'/></svg></div>"
+            .to_owned(),
+        // A page that is itself an SVG file.
+        "/doc.svg" => "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>\
+             <style>rect{fill:#0a0}</style><rect width='50' height='50'/></svg>"
             .to_owned(),
         "/red.svg" => "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>\
              <rect width='100' height='100' fill='#f00'/></svg>"
@@ -570,6 +607,9 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     browser.shutdown().await;
 }
 
+/// The requests for `/evil…`, which only a load from outside makes.
+static HITS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// The SVG that `/out.svg` serves.
 static OUT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -688,11 +728,7 @@ async fn an_svg_element_stands_alone() {
     ] {
         assert!(!svg.contains(bad), "{bad}: {svg}");
     }
-    for said in [
-        "can't be copied",
-        "loads from outside",
-        "links were taken off",
-    ] {
+    for said in ["can't be copied", "outside the SVG", "links were taken off"] {
         assert!(
             got.left_out.iter().any(|w| w.contains(said)),
             "{said}: {:?}",
@@ -710,6 +746,38 @@ async fn an_svg_element_stands_alone() {
         assert!(got.data.is_empty());
         let said = got.no_svg.expect("a reason");
         assert!(said.contains(why), "{selector}: {said}");
+    }
+
+    // However an address is written, opening the SVG asks for nothing.
+    let svg = text(&take("/leak", "#chart", ShotFormat::Svg, true).await);
+    // Time for what a style asks for after the load.
+    let settle = || tokio::time::sleep(std::time::Duration::from_secs(1));
+    settle().await;
+    assert!(!HITS.lock().unwrap().is_empty(), "the page itself asks");
+    *OUT.lock().unwrap() = svg.clone();
+    HITS.lock().unwrap().clear();
+    take("/out.svg", "svg", ShotFormat::Png, false).await;
+    settle().await;
+    assert_eq!(*HITS.lock().unwrap(), Vec::<String>::new(), "{svg}");
+    for bad in ["javascript:", "ping=", "srcset", "formaction", "balance"] {
+        assert!(!svg.contains(bad), "{bad}: {svg}");
+    }
+    // The text that came with the `<symbol>` keeps its font.
+    assert!(svg.contains("monospace"), "{svg}");
+
+    // Where the page put the `<svg>` is not part of it, and a page that is an SVG is one too.
+    for (path, selector) in [
+        ("/centred", "#css"),
+        ("/centred", "#attr"),
+        ("/doc.svg", "svg"),
+    ] {
+        let page = take(path, selector, ShotFormat::Png, false).await;
+        let got = take(path, selector, ShotFormat::Svg, false).await;
+        assert_eq!(got.no_svg, None, "{path} {selector}");
+        *OUT.lock().unwrap() = text(&got);
+        let alone = take("/out.svg", "svg", ShotFormat::Png, false).await;
+        let far = differing(&page.data, &alone.data);
+        assert!(far < 0.01, "{path} {selector}: {far} {}", text(&got));
     }
 
     browser.shutdown().await;

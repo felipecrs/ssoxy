@@ -1,7 +1,8 @@
 // The `<svg>` that `selector` matches, as a standalone SVG that looks the same outside its page
 // (ADR 0097). It runs in ssoxy's own world in the page, so the page's scripts can't change what
-// it does. The page's markup is untrusted: the copy is built element by element from the lists
-// below, never cloned, so what is not listed is not in it.
+// it does. The page's markup is untrusted: the copy is built element by element, never cloned, and
+// its elements, its attributes and the functions of its CSS values come from the lists below, so
+// what is not listed is not in it.
 async (selector, maxElements, fileBytes) => {
     const SVG = 'http://www.w3.org/2000/svg';
     const HTML = 'http://www.w3.org/1999/xhtml';
@@ -19,7 +20,40 @@ async (selector, maxElements, fileBytes) => {
     // HTML inside a `foreignObject`, with no attribute but these: others can load an address.
     const KEEP_HTML = words('div span p br hr b i em strong u s sub sup small code pre ul ol li ' +
         'table caption thead tbody tfoot tr td th h1 h2 h3 h4 h5 h6');
-    const HTML_ATTRIBUTES = /^(class|id|dir|lang|title|colspan|rowspan|role|aria-[a-z]+)$/;
+    // Attributes whose value is words, never CSS: kept as they are, on any element.
+    const TEXT = /^(class|id|dir|lang|title|colspan|rowspan|role|aria-[a-z]+|systemLanguage|requiredExtensions)$/;
+    // What draws an SVG element. `href` has its own rules.
+    const SVG_ATTRIBUTES = words(
+        'x y z width height cx cy r rx ry fx fy fr x1 y1 x2 y2 d points pathLength dx dy rotate ' +
+        'textLength lengthAdjust startOffset method spacing side path viewBox preserveAspectRatio ' +
+        'transform transform-origin gradientUnits gradientTransform spreadMethod offset ' +
+        'patternUnits patternContentUnits patternTransform clipPathUnits maskUnits ' +
+        'maskContentUnits markerUnits markerWidth markerHeight refX refY orient filterUnits ' +
+        'primitiveUnits in in2 result stdDeviation type values mode operator k1 k2 k3 k4 ' +
+        'tableValues slope intercept amplitude exponent kernelMatrix kernelUnitLength order ' +
+        'divisor bias targetX targetY edgeMode preserveAlpha surfaceScale diffuseConstant ' +
+        'specularConstant specularExponent azimuth elevation pointsAtX pointsAtY pointsAtZ ' +
+        'limitingConeAngle scale xChannelSelector yChannelSelector radius baseFrequency ' +
+        'numOctaves seed stitchTiles ' +
+        // Properties of CSS written as attributes.
+        'alignment-baseline baseline-shift clip clip-path clip-rule color color-interpolation ' +
+        'color-interpolation-filters direction display dominant-baseline fill fill-opacity ' +
+        'fill-rule filter flood-color flood-opacity font-family font-size font-size-adjust ' +
+        'font-stretch font-style font-variant font-weight image-rendering letter-spacing ' +
+        'lighting-color marker marker-end marker-mid marker-start mask mask-type opacity ' +
+        'overflow paint-order shape-rendering stop-color stop-opacity stroke stroke-dasharray ' +
+        'stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity ' +
+        'stroke-width text-anchor text-decoration text-rendering unicode-bidi vector-effect ' +
+        'visibility word-spacing writing-mode');
+    // The functions a CSS value may use: none of them loads anything. `url()` has its own rules.
+    const SAFE = words(
+        'rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark calc min max clamp ' +
+        'round mod rem abs sign matrix matrix3d perspective translate translatex translatey ' +
+        'translatez translate3d scale scalex scaley scalez scale3d rotate rotatex rotatey ' +
+        'rotatez rotate3d skew skewx skewy blur brightness contrast drop-shadow grayscale ' +
+        'hue-rotate invert opacity saturate sepia inset circle ellipse polygon path rect xywh ' +
+        'linear-gradient radial-gradient conic-gradient repeating-linear-gradient ' +
+        'repeating-radial-gradient repeating-conic-gradient');
     // The computed styles that can change how it looks. `color` is first: others follow it.
     const INHERITED = [...words('color fill fill-opacity fill-rule stroke stroke-width ' +
         'stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray ' +
@@ -60,7 +94,7 @@ async (selector, maxElements, fileBytes) => {
 
     let elements = 0;
     let links = 0;
-    // The addresses outside the SVG that were left out, each once.
+    // What was left out because it is, or could load, something outside the SVG, each once.
     const outside = new Set();
     let count = 0;
     // Each element of the page with its copy, parents first, and whether it came along for a
@@ -85,31 +119,40 @@ async (selector, maxElements, fileBytes) => {
     };
     const refer = (id, doc) => {
         const t = doc.getElementById(id);
-        if (!t || root.contains(t) || t.contains(root)) return;
+        // Only a part of a drawing: a name can also be that of any part of the page.
+        if (!t || t.namespaceURI !== SVG || root.contains(t) || t.contains(root)) return;
         for (const b of brought) if (b.contains(t)) return;
         brought.add(t);
         queue.push([t, doc]);
     };
-    // A CSS value with no address but a reference within the SVG; '' for one that has another.
-    const scrub = (value, doc) => {
-        let out = value.replace(/url\("((?:[^"\\]|\\.)*)"\)/g, (_, to) => {
+    // A CSS value whose only addresses are references within the SVG, what they name brought
+    // along, and whose functions are all of SAFE; '' for any other. `written` is text as its author
+    // typed it, where an escape or a string could hide an address, so it may hold neither.
+    const scrub = (value, doc, written) => {
+        const ids = [];
+        let local = true;
+        const url = written ? /url\(\s*(["']?)(#[^"'()\s\\]+)\1\s*\)/gi : /url\((")((?:[^"\\]|\\.)*)"\)/g;
+        const rest = value.replace(url, (_, quote, to) => {
             const id = fragment(to.replace(/\\(.)/g, '$1'), doc);
-            if (id === null) return 'url(!)';
+            local &&= id !== null;
+            ids.push(id);
+            return '\0';
+        });
+        if (!local || (written && /["'\\]/.test(rest)) ||
+            [...rest.matchAll(/([-\w\u0080-\uFFFF]*)\(/g)].some(([, f]) => f && !SAFE.has(f.toLowerCase()))) {
+            return '';
+        }
+        return rest.replace(/\0/g, () => {
+            const id = ids.shift();
             refer(id, doc);
             return `url(#${CSS.escape(id)})`;
         });
-        if (/url\((?!#)|image-set\(|cross-fade\(|src\(|image\(/i.test(out)) {
-            outside.add(value);
-            return '';
-        }
-        return out;
     };
-    // An attribute's CSS as the browser writes it, for an element that has no computed style.
-    const scratch = document.createElement('span').style;
-    const spelled = (name, value) => {
-        scratch.cssText = '';
-        scratch.setProperty(name, value);
-        return scratch.getPropertyValue(name);
+    // `scrub`, counting what it drops.
+    const scrubbed = (value, doc, written) => {
+        const kept = scrub(value, doc, written);
+        if (value && !kept) outside.add(value);
+        return kept;
     };
     const href = (orig, copy, value, doc) => {
         const tag = orig.localName;
@@ -158,14 +201,13 @@ async (selector, maxElements, fileBytes) => {
                 el.setAttributeNS(XML, `xml:${name}`, value);
                 continue;
             }
-            if (ns || !/^[A-Za-z_][\w.-]*$/.test(name)) continue;
-            if (html ? !HTML_ATTRIBUTES.test(name) : /^(on|data-)|^(style|src|xmlns)$/i.test(name)) {
-                continue;
-            }
-            // A presentation attribute is CSS: one with a function or an escape is written as the
-            // browser computed it, which spells out its addresses and variables.
-            if (!html && name !== 'transform' && /[(\\]/.test(value) && CSS.supports(name, 'initial')) {
-                value = scrub(live ? live.getPropertyValue(name) : spelled(name, value), doc);
+            const text = TEXT.test(name);
+            if (ns || !(text || (!html && SVG_ATTRIBUTES.has(name)))) continue;
+            // A value with a function or an escape may be read as CSS. A presentation attribute is
+            // written as the browser computed it, which spells out its addresses and variables.
+            if (!text && /[(\\]/.test(value)) {
+                const css = live && name !== 'transform' && CSS.supports(name, 'initial');
+                value = scrubbed(css ? live.getPropertyValue(name) : value, doc, !css);
                 if (!value) continue;
             }
             el.setAttribute(name, value);
@@ -175,9 +217,11 @@ async (selector, maxElements, fileBytes) => {
         if (along) {
             for (const p of orig.style ?? []) {
                 if (!DECLARED.has(p)) continue;
-                let value = orig.style.getPropertyValue(p);
-                if (!value || value.includes('var(')) value = live?.getPropertyValue(p) ?? '';
-                value = scrub(value, doc);
+                // As written, so `currentColor` and the like follow where it is used; one that
+                // can't be kept so is taken as the browser computed it.
+                const written = orig.style.getPropertyValue(p);
+                const value = scrub(written, doc, true)
+                    || scrubbed(live ? live.getPropertyValue(p) : written, doc, !live);
                 if (value) el.style.setProperty(p, value);
             }
         }
@@ -223,22 +267,22 @@ async (selector, maxElements, fileBytes) => {
     if (!clone.hasAttribute('viewBox')) clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
     clone.setAttribute('width', width);
     clone.setAttribute('height', height);
-    clone.removeAttribute('x');
-    clone.removeAttribute('y');
+    // Where the page put it is not part of it. A turn or a flip is written below, without its move.
+    for (const a of ['x', 'y', 'transform']) clone.removeAttribute(a);
 
     // The copy goes where the page's style sheets don't reach, so it draws as it will alone, and
     // every computed style that differs from the page's is written on it. `light`, as an SVG alone
     // has it: a dark page's default colours would otherwise count as the copy's own.
-    const host = document.createElement('div');
+    // By namespace: in a page that is itself an SVG file, a plain `createElement` makes no HTML.
+    const make = (tag) => document.createElementNS(HTML, tag);
+    const host = make('div');
     for (const [p, v] of [['all', 'initial'], ['color-scheme', 'light'], ['position', 'fixed'],
         ['left', '-100000px'], ['top', '0']]) {
         host.style.setProperty(p, v, 'important');
     }
     const defs = document.createElementNS(SVG, 'defs');
     clone.prepend(defs);
-    const textual = root.querySelector('text, foreignObject');
-    const inherited = textual ? INHERITED
-        : INHERITED.filter((p) => !/^(font|letter|word|text-(anchor|transform)|dominant|writing|direction|white)/.test(p));
+    let inherited;
     host.attachShadow({ mode: 'closed' }).append(clone);
     document.documentElement.append(host);
     const style = ([orig, el, along]) => {
@@ -249,13 +293,18 @@ async (selector, maxElements, fileBytes) => {
         const props = el === clone ? [...inherited, ...ROOT_OWN]
             : html ? [...inherited, ...OWN, ...BOX] : [...inherited, ...OWN];
         for (const p of props) {
-            const v = was.getPropertyValue(p);
+            let v = was.getPropertyValue(p);
+            if (el === clone && p === 'transform' && v !== 'none') {
+                const m = new DOMMatrix(v);
+                m.m41 = m.m42 = m.m43 = 0;
+                v = m.isIdentity ? 'none' : m.toString();
+            }
             if (v === is.getPropertyValue(p)) continue;
             // With no transform its origin means nothing, and follows the size of the box.
             if (p === 'transform-origin' && `${was.transform}${was.translate}${was.rotate}${was.scale}`
                 === 'nonenonenonenone') continue;
             if (outer && inherited.includes(p) && v === outer.getPropertyValue(p)) continue;
-            const value = scrub(v, document);
+            const value = scrubbed(v, document);
             if (value) el.style.setProperty(p, value);
         }
     };
@@ -267,6 +316,9 @@ async (selector, maxElements, fileBytes) => {
                 const c = copy(t, doc, true);
                 if (c) defs.append(c);
             }
+            // Known once what the SVG names is in it: text there counts too.
+            inherited ??= clone.querySelector('text, foreignObject') ? INHERITED
+                : INHERITED.filter((p) => !/^(font|letter|word|text-(anchor|transform)|dominant|writing|direction|white)/.test(p));
             for (; styled < pairs.length; styled++) style(pairs[styled]);
         }
     } finally {
@@ -277,8 +329,8 @@ async (selector, maxElements, fileBytes) => {
 
     // What is behind it on the page, as one colour: its backgrounds over the canvas of the page's
     // colour scheme.
-    const paint = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d');
-    const probe = document.documentElement.appendChild(document.createElement('span'));
+    const paint = Object.assign(make('canvas'), { width: 1, height: 1 }).getContext('2d');
+    const probe = document.documentElement.appendChild(make('span'));
     probe.style.color = 'Canvas';
     const layers = [];
     for (let e = root; e; e = e.parentElement) layers.unshift(getComputedStyle(e).backgroundColor);
@@ -397,7 +449,7 @@ async (selector, maxElements, fileBytes) => {
                     .map(([p, v]) => `${p}:${v};`).join('');
                 // What the file is, by its first bytes.
                 const type = { wOF2: 'woff2', wOFF: 'woff', OTTO: 'otf' }[binary.slice(0, 4)] ?? 'ttf';
-                css += `@font-face{font-family:"${family.replace(/["\\<>\n]/g, '')}";${same}` +
+                css += `@font-face{font-family:"${family.replace(/["\\<>\x00-\x1f]/g, '')}";${same}` +
                     `src:url(data:font/${type};base64,${btoa(binary)})}`;
             } catch {
                 lacking.add(family);

@@ -82,16 +82,18 @@ The SVG looks as it did on the page, on its own:
   its text keeps the page's widths in whatever font the viewer has, and `warnings` names the fonts.
 
 The page's content is untrusted, so nothing that runs or loads comes with it: no script, event
-handler, animation, link or outside file. `warnings` says what was left out. Its text is the page's,
-as what `fetch` returns is.
+handler, animation, link or outside file. The elements, attributes and style values are those of
+lists of what draws, so anything else is left out, and `warnings` says so. Its text is the page's, as
+what `fetch` returns is.
 
 Only an `<svg>` has SVG. A chart drawn on a canvas is pixels, and HTML has no drawing: both fail as
 `unsupported`, so take the PNG. An SVG is at most 64 KB in an MCP answer and 2 MB in a file, and has
 at most 20,000 elements; past that it is `unsupported` too.
 
 Not carried over: a picture or gradient behind the element, `::before` and `::after`, hover states
-and animations, and whatever the page lays over the chart with HTML, such as a legend or a tooltip
-outside the `<svg>`.
+and animations, whatever the page lays over the chart with HTML, such as a legend or a tooltip
+outside the `<svg>`, and where the page moved the `<svg>` with a `transform` (a turn or a flip
+stays).
 
 ## Where the page loads
 
