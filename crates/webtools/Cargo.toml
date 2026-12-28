@@ -35,7 +35,7 @@ futures-util = { version = "0.3.34", default-features = false }
 rmcp = { version = "3.16.0", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation", "skill-digest"] }
 schemars = "1.2.3"
 # CSS selectors over the rendered page, for site definitions; dom_smoothie's own DOM.
-dom_query = "0.30.0"
+dom_query = "0.30.1"
 # dom_query's parser, run as a browser with scripts on parses a page (dom_query's has them off).
 html5ever = "0.40.1"
 # Readability.js's main-content extraction, ported.
