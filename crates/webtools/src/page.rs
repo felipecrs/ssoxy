@@ -635,11 +635,12 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
 /// check: it came with success, no mark names a check, a sign-in or a consent page (`verdict` is
 /// ok, or only [`Refusal::Unfinished`]), it holds none of what was asked for, and it shows a
 /// reason in its markup: a `<noscript>` that asks for JavaScript, or an empty app root
-/// (`#root`, `#app`, `#__next`, `#__nuxt`) with scripts to fill it, on a page that shows next to
-/// no text of its own. Any other response that is no web page (JSON) is read by the browser its
-/// own way, except a PDF: a browser with no window downloads it. Any other short answer, a blank page, an empty `202` or a script-only stub that says
-/// nothing, may be a check no mark knows: it stays the answer, and the caller says it was short
-/// (ADR 0058).
+/// (`#root`, `#app`, `#__next`, `#__nuxt`) or an empty custom element with scripts to fill it,
+/// where the page's content is (`main`, else the body) showing next to no text of its own.
+/// Any other response that is no web page (JSON) is read by the browser its own way, except a
+/// PDF: a browser with no window downloads it. Any other short answer, a blank page, an empty
+/// `202` or a script-only stub that says nothing, may be a check no mark knows: it stays the
+/// answer, and the caller says it was short (ADR 0058).
 pub fn needs_scripts(
     page: &Page,
     found: &Result<bool, Refusal>,
@@ -689,7 +690,26 @@ fn asks_for_scripts(html: &str) -> bool {
         .iter()
         .any(|n| n.text().trim().is_empty())
         && doc.select("script[type=module], script[src]").exists();
-    (noscript || root) && own_characters(&doc) < ARTICLE
+    // A component its scripts draw, such as a search page's results (`<site-search></site-search>`).
+    let component = doc.select("script[type=module]").exists()
+        && (doc.select("body *").nodes().iter()).any(|n| {
+            n.node_name().is_some_and(|name| name.contains('-'))
+                && n.element_children().is_empty()
+                && n.text().trim().is_empty()
+        });
+    if !(noscript || root || component) {
+        return false;
+    }
+    let whole = own_characters(&doc);
+    // Where the content is, when the page says: a footer outside it is not the content.
+    let main = doc.select("main, [role=main]");
+    let own = match main.exists() {
+        true => (main.text().split_whitespace())
+            .map(|w| w.chars().count())
+            .sum(),
+        false => whole,
+    };
+    own < ARTICLE
 }
 
 /// [`Refusal::Unfinished`] for `page`: without `wait`, it lacked the data its results come from.
@@ -800,6 +820,22 @@ mod tests {
         // Text of its own beside the signs: the page is there.
         let text = format!("<main>{}</main>{SPA}", "A kettle for sale. ".repeat(30));
         assert!(!needs(&quiet(200, "text/html", &text)));
+        // A footer's text outside `main` is not the page's content (a Sphinx search page).
+        let footer = format!("<div>{}</div>", "Licensed text. ".repeat(30));
+        let search = format!(
+            "<main><h1>Search</h1><noscript>Please activate JavaScript.</noscript></main>{footer}"
+        );
+        assert!(needs(&quiet(200, "text/html", &search)));
+        // A component its scripts draw, with next to nothing else (MDN's search).
+        let empty = "<body><h1>Search</h1><site-search></site-search>\
+                     <script type=module src=/a.js></script></body>";
+        assert!(needs(&quiet(200, "text/html", empty)));
+        // Not one the server rendered into, nor without scripts to draw it.
+        let ssr = "<body><h1>Search</h1><site-search><template shadowrootmode=open><p>x</p>\
+                   </template></site-search><script type=module src=/a.js></script></body>";
+        assert!(!needs(&quiet(200, "text/html", ssr)));
+        let none = "<body><h1>Search</h1><site-search></site-search></body>";
+        assert!(!needs(&quiet(200, "text/html", none)));
         // Found: it has its content, whatever else it holds.
         let spa = quiet(200, "text/html", SPA);
         assert!(!needs_scripts(&spa, &Ok(true), &Ok(())));

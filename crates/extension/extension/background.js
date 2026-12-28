@@ -976,6 +976,26 @@ async function probeOf(tabId, path, left) {
 }
 
 async function snapshot(linked, ms) {
+  // The page as a person sees it: each open shadow root composed into its host (a slot holds
+  // what it shows, the host's other children aren't shown, its scripts' data aside), without
+  // what a shadow tree doesn't display. `outerHTML` when there is none. `COMPOSED` in
+  // crates/webtools/src/browser.rs is the same.
+  const composed = () => {
+    const root = document.documentElement;
+    if (![...root.querySelectorAll("*")].some((e) => e.shadowRoot)) return root.outerHTML;
+    const out = document.implementation.createHTMLDocument("");
+    const copy = (n) => {
+      if (n.nodeType !== Node.ELEMENT_NODE) return out.importNode(n);
+      if (n.getRootNode() !== document && getComputedStyle(n).display === "none") return "";
+      const e = out.importNode(n, n.localName === "template");
+      let kids = n.childNodes;
+      if (n.shadowRoot) kids = [...n.shadowRoot.childNodes, ...[...n.children].filter((c) => c.localName === "script" && !c.assignedSlot)];
+      else if (n.localName === "slot" && n.assignedNodes().length) kids = n.assignedNodes();
+      for (const k of kids) e.append(copy(k));
+      return e;
+    };
+    return copy(root).outerHTML;
+  };
   let text = null;
   const l = linked && document.querySelector(linked);
   if (l?.href) {
@@ -988,7 +1008,7 @@ async function snapshot(linked, ms) {
   return {
     url: location.href,
     title: document.title,
-    html: document.documentElement.outerHTML,
+    html: composed(),
     status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
     type: document.contentType,
     linked: text,

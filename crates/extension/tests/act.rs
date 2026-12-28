@@ -113,6 +113,13 @@ fn lab() -> (u16, Hits) {
                         "<form method=post action='{other}/secret?post'><button id=go>Go</button></form>"
                     ),
                     "/page" => "<main>page</main><button id=b onclick=\"this.textContent='Clicked'\">Add</button>".into(),
+                    // A component whose shadow tree holds what is seen, as a price drawn by one.
+                    "/shadow" => "<main><s>old</s><x-price><b slot=unit>un</b><i>unslotted</i>\
+                        <script type=application/json>{\"k\":1}</script></x-price></main><script>\
+                        document.querySelector('x-price').attachShadow({mode:'open'}).innerHTML = \
+                        '<style>.d{display:none}</style><span>1149</span><span class=d>7</span>\
+                        <slot name=unit></slot><slot name=none>fallback</slot>';</script>"
+                        .into(),
                     "/covered" => "<button id=b>Add</button><div style='position:fixed;inset:0' id=cover></div>".into(),
                     "/opener" => format!(
                         "<button id=open onclick=\"window.open('{base}/page?new')\">Open</button>\
@@ -1212,6 +1219,26 @@ async fn a_read_leaves_the_users_tabs_where_they_are() {
     assert_eq!(
         out,
         json!({ "read": true, "moved": 0, "mine": out["mine"], "groupLast": true, "infoFirst": true, "leftOver": 1 })
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_page_read_holds_what_shadow_trees_show() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r#"
+  // Without the page's own script, which quotes the shadow tree.
+  const seen = (await readPage("BASE/shadow", {})).page.html.split("<script>")[0];
+  return { has: ["<span>1149</span>", '<b slot="unit">un</b>', "fallback", '{"k":1}', ">7</span>", "unslotted"]
+    .map((s) => seen.includes(s)) };
+"#,
+        )
+        .await;
+    assert_eq!(
+        out,
+        json!({ "has": [true, true, true, true, false, false] })
     );
 }
 

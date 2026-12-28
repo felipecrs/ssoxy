@@ -51,6 +51,28 @@ const TABS: usize = 4;
 
 /// The desktop's screen that ssoxy's own browser shows pages ([`Browser::launch`]'s `--screen-info`).
 const SCREEN: (u32, u32) = (1920, 1080);
+
+/// The page as a person sees it: each open shadow root composed into its host (a slot holds what
+/// it shows, the host's other children aren't shown, its scripts' data aside), without what a
+/// shadow tree doesn't display. `outerHTML` when there is none. `composed` in the extension's
+/// background.js is the same.
+const COMPOSED: &str = r#"() => {
+    const root = document.documentElement;
+    if (![...root.querySelectorAll("*")].some((e) => e.shadowRoot)) return root.outerHTML;
+    const out = document.implementation.createHTMLDocument("");
+    const copy = (n) => {
+        if (n.nodeType !== Node.ELEMENT_NODE) return out.importNode(n);
+        if (n.getRootNode() !== document && getComputedStyle(n).display === "none") return "";
+        const e = out.importNode(n, n.localName === "template");
+        let kids = n.childNodes;
+        if (n.shadowRoot) kids = [...n.shadowRoot.childNodes, ...[...n.children].filter((c) => c.localName === "script" && !c.assignedSlot)];
+        else if (n.localName === "slot" && n.assignedNodes().length) kids = n.assignedNodes();
+        for (const k of kids) e.append(copy(k));
+        return e;
+    };
+    return copy(root).outerHTML;
+}"#;
+
 /// How long a page stands still before a picture is taken of it, and the most it waits for that.
 const QUIET: Duration = Duration::from_millis(1200);
 const SHOT_SETTLE: Duration = Duration::from_secs(12);
@@ -2291,11 +2313,11 @@ impl Tab {
             tokio::time::sleep(Duration::from_millis(600)).await;
         }
         let mut v = self
-            .eval_again(
-                "({url: location.href, title: document.title, html: document.documentElement.outerHTML, \
+            .eval_again(&format!(
+                "({{url: location.href, title: document.title, html: ({COMPOSED})(), \
                   status: globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseStatus ?? 0, \
-                  type: document.contentType})",
-            )
+                  type: document.contentType}})"
+            ))
             .await?;
         if let Some(sel) = &load.linked {
             let read = format!(
@@ -3331,6 +3353,32 @@ pub(crate) mod tests {
             tab.close().await;
             b.shutdown().await;
         }
+    }
+
+    /// [`COMPOSED`] reads what a shadow tree shows, not what it doesn't display.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_holds_what_shadow_trees_show() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let html = "<x-price></x-price><script>document.querySelector('x-price')\
+                    .attachShadow({mode:'open'}).innerHTML = '<style>.d{display:none}</style>\
+                    <span>1149</span><span class=d>7</span>'</script>";
+        let (port, _) = serve_html(200, html.into()).await;
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let load = Load {
+            isolated: true,
+            ..Load::default()
+        };
+        let page = b.in_own(&url, &load).await.unwrap();
+        assert!(
+            page.html.contains("<x-price><span>1149</span></x-price>"),
+            "{}",
+            page.html
+        );
+        b.shutdown().await;
     }
 
     /// The guard remembers what it was asked, so a browser started later has to ask again.
