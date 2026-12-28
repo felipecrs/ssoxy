@@ -271,9 +271,9 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   it on, through Qt's `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, so `user.py` can read its dialog:
   `in-session.sh` stops the portal, which is already running, and D-Bus starts it again with that
   variable on the first portal request. GNOME's portal dialog (GTK 4) is on the bus anyway.
-- When a case fails, the xtask saves the desktop's log and `user.py`'s errors to
-  `target/e2e-wayland-logs/<image>/` before the container goes, and CI uploads them. Neither
-  desktop lets an ordinary client take a screenshot.
+- When a case fails, the xtask saves the desktop's log, the session's output (the portal's messages
+  included) and `user.py`'s errors to `target/e2e-wayland-logs/<image>/` before the container goes,
+  and CI prints and uploads them. Neither desktop lets an ordinary client take a screenshot.
 - `SSOXY_E2E_UBUNTU_MIRROR` points the GNOME image at another Ubuntu mirror. On 2026-12-01
   `archive.ubuntu.com` timed out from containers, locally and on GitHub's runners, so CI passes the
   Azure mirror the runner itself uses.
