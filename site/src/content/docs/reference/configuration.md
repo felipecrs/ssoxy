@@ -76,7 +76,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   session through the extension and load the pages in that browser, not in your own. See
   [Which browser loads the pages](/web/browsers/). `"quiet": false` turns
   off [the quiet fetch](/web/browsers/#the-quiet-fetch), which `cookies` and `capture` try before
-  ssoxy's own browser starts, and, under `extension`, the whole
+  ssoxy's own browser starts, and, under `extension`, the
+  [look before a tab that keeps files out of your downloads](/web/browsers/#files-never-open-in-your-browser)
+  and the whole
   [read with no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) of a site you
   haven't allowed (default `true`). `"extensions"` lists folders of unpacked browser extensions
   that ssoxy loads into its own browser, such as an ad blocker: see

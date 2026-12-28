@@ -1676,7 +1676,10 @@ impl<B: Browse> Web<B> {
         let mut unread = None;
         let mut waiting: Option<Waiting> = None;
         loop {
-            let mut page = match self.browser.open(url, load.clone()).await {
+            // Looked at, where it had to be, before this load's tab: not before each one after it.
+            let next = load.clone();
+            load.vetted = true;
+            let mut page = match self.browser.open(url, next).await {
                 Ok(page) => {
                     // The user allowed it meanwhile: the loads waiting beside this one go on too.
                     if let Some(w) = waiting.take() {
@@ -2628,7 +2631,7 @@ impl<B: Browse> Web<B> {
                 Err(_) => false,
             };
             if past {
-                let read = Peek::Read(url.clone(), load.clone());
+                let read = Peek::Read(url.clone(), Box::new(load.clone()));
                 let page = self.browser.peek(tab, read).await.map_err(Some)?;
                 *reads += 1;
                 // The read loads the asked page, which some sites send back to their check
@@ -2865,12 +2868,7 @@ impl<B: Browse> Web<B> {
         let short = crate::page::short(url.as_str());
         let host = page.host().to_owned();
         let Some(doc) = doc else {
-            let f = Failure::new(
-                Code::Unsupported,
-                format!("{short} is a PDF, which ssoxy web cannot read yet"),
-            )
-            .agent("Read it with a tool that reads PDFs, or use another source.");
-            return Err(f.host(host).into());
+            return Err(crate::browser::a_pdf(url).host(host).into());
         };
         if matches!(page.status, 404 | 410) {
             let f = Failure {
@@ -4544,6 +4542,8 @@ pub(crate) mod tests {
         quiet_seeded: HashMap<&'static str, Page>,
         /// What loaded each page, by host.
         tiers: Mutex<Vec<(String, Tier)>>,
+        /// Whether each load said its address needs no look before a tab (`Load::vetted`).
+        pub(crate) vetted: Mutex<Vec<bool>>,
         /// What the quiet client gets, with no session, for a site the extension refuses, by
         /// host: for a load that says it may (`Load::anonymous`) and needs no scripts.
         anonymous: HashMap<&'static str, Page>,
@@ -4574,6 +4574,7 @@ pub(crate) mod tests {
                 std::future::pending::<()>().await;
             }
             lock(&self.loads).push((host.to_owned(), self.via));
+            lock(&self.vetted).push(load.vetted);
             lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
                 lock(&self.shots).push((**shoot).clone());
@@ -6239,6 +6240,28 @@ pub(crate) mod tests {
         assert_eq!(seen.len(), 4, "{seen:?}");
         assert_eq!(seen[0], ("gated.example".to_owned(), true));
         assert!(seen[1..].iter().all(|(_, may)| !may), "{seen:?}");
+    }
+
+    /// ADR 0096: a caller's address is looked at before its first tab and not again before a
+    /// reload, and an address a site's definition built never is.
+    #[tokio::test(start_paused = true)]
+    async fn only_the_first_tab_of_a_callers_address_waits_for_a_look() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = web_until_allowed(flag.clone()).attended(true);
+        allow_after(&flag, Duration::from_secs(3));
+        w.fetch("https://gated.example/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        let seen = lock(&w.browser.vetted).clone();
+        assert!(seen.len() > 1 && !seen[0], "{seen:?}");
+        assert!(seen[1..].iter().all(|v| *v), "{seen:?}");
+
+        let w = web_user(vec![("www.bing.com", fixture("bing.html", "about:blank"))]);
+        w.search("rust html to markdown", Some("bing"), 1)
+            .await
+            .unwrap();
+        let seen = lock(&w.browser.vetted).clone();
+        assert!(!seen.is_empty() && seen.iter().all(|v| *v), "{seen:?}");
     }
 
     /// The dashboard's strip of what waits for you reads the log: a call that waits for the user to

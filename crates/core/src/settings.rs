@@ -202,10 +202,11 @@ pub struct Web {
     /// that came back without its content because it needs its scripts, and a page the request
     /// couldn't reach (a proxy that only the browser gets through, or a TLS inspection whose root
     /// is only in the browser: turn it off there; a root in the system's certificate store is
-    /// trusted). Under `extension` with no `render` it loads, with no session, a page of a site
-    /// you haven't allowed in the extension; a page that needs your session or its scripts waits
-    /// for you to allow the site. A captcha, a sign-in or a consent page is never loaded again
-    /// another way.
+    /// trusted). Under `extension` with no `render` it asks, with no session, where an address
+    /// leads before a tab of your browser opens it, so that no file lands in your downloads, and
+    /// it loads, with no session, a page of a site you haven't allowed in the extension; a page
+    /// that needs your session or its scripts waits for you to allow the site. A captcha, a
+    /// sign-in or a consent page is never loaded again another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
     /// Folders of unpacked browser extensions that ssoxy loads into its own browser, the one it
