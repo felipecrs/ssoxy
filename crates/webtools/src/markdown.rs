@@ -54,8 +54,9 @@ const MIN_ARTICLE: usize = 500;
 /// under its block none reaches what the blocks share. It can cut shallower ones too, but there
 /// identical blocks are as likely a promo's. Looking twice as deep bounds the work.
 const OUT_OF_REACH: usize = 4;
-/// A picture and its caption, and not a quote, a table or code put in a `figure`.
-const PICTURE: &str = "figure:not(:has(pre, table, blockquote, ul, ol))";
+/// A picture and its caption, and not a quote, a table, code or prose put in a `figure`.
+const ILLUSTRATION: &str =
+    "figure:not(:has(pre, table, blockquote, ul, ol, > p, :not(figcaption) > p))";
 
 /// `html` as Markdown, without what `drop`'s selectors match.
 pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc {
@@ -364,7 +365,7 @@ fn runs(block: NodeRef<'_>) -> Vec<(NodeRef<'_>, u64)> {
 /// with their captions.
 fn reads_on(parent: &NodeRef, runs: &[NodeRef]) -> bool {
     let aside = Selection::from(*parent);
-    let aside: HashSet<_> = [FURNITURE, PICTURE]
+    let aside: HashSet<_> = [FURNITURE, ILLUSTRATION]
         .iter()
         .flat_map(|s| aside.select(s).nodes().to_vec())
         .map(|n| n.id)
@@ -707,6 +708,7 @@ mod tests {
             "<div><p>Second: a short turn.</p></div>".into(),
             "<div><ul><li>Second: a listed point.</li></ul></div>".into(),
             "<div><h2>Second: what happened next</h2></div>".into(),
+            "<div><figure><p>Second: a line set in a figure.</p></figure></div>".into(),
             run_block("Second", 0, &WRAPPERS).replacen(
                 "<div class='text'>",
                 &format!("<div class='text'>{linked}"),
