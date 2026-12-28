@@ -249,7 +249,7 @@ pub struct FlightArgs {
     #[serde(default)]
     pub sort: Sort,
     /// The most flights from each site, of its first results page: with `sort: price`, its
-    /// cheapest.
+    /// cheapest by the price before cashback.
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
     pub per_source: usize,

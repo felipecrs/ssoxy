@@ -34,15 +34,25 @@ impl Best {
     }
 }
 
-/// Whether `rate` is quoted as a ceiling ("até 12%"), not as what a purchase earns.
+/// Whether `rate` is quoted as a ceiling ("até 12%"), not as what a purchase earns: "até" or
+/// "up to" right before money or a number that is no date. "5% até 31/12" says until when. Letters
+/// may touch the word, as the page reader puts no space between two elements' text.
 // shortcut: the words in Portuguese and English: add another language's with a cashback site in it.
 fn up_to(rate: &str) -> bool {
     let rate = rate.to_lowercase();
-    rate.split_whitespace().any(|w| w == "até") || rate.contains("up to")
+    ["até", "up to"].iter().any(|word| {
+        rate.split(word).skip(1).any(|after| {
+            let after =
+                after.trim_start_matches(|c: char| !c.is_alphanumeric() && !"$€£".contains(c));
+            let rest = after.trim_start_matches(|c: char| c.is_ascii_digit() || ".,".contains(c));
+            let number = rest.len() < after.len();
+            let date = rest.starts_with('/') || rest.trim_start().starts_with("de ");
+            after.starts_with("r$") || after.starts_with(['$', '€', '£']) || (number && !date)
+        })
+    })
 }
 
 /// The offers [`best`] picks from a seller's.
-#[derive(Default)]
 struct Picked {
     /// The one that pays back the largest share, of those whose rate is no ceiling ([`up_to`]):
     /// the only kind taken off a price.
@@ -580,6 +590,33 @@ mod tests {
               less: Cuponomia at KaBuM (até 12% de cashback). Check the program's page."
             ]
         );
+    }
+
+    #[test]
+    fn up_to_before_an_amount_is_a_ceiling_and_before_a_date_is_not() {
+        for rate in [
+            "até 12% de cashback",
+            "Até 12,5 % de cashback",
+            "up to 12% cashback",
+            "(até 12%)",
+            "até: 12%",
+            "até12%",
+            // Two elements' text, which the page reader joins with no space.
+            "Cashbackaté 12%",
+            "até R$ 30 de volta",
+            "até 10 pt(s)",
+        ] {
+            assert!(up_to(rate), "{rate}");
+        }
+        for rate in [
+            "5% de cashback",
+            "5% de cashback até 31/12",
+            "5% até 31/12/2027",
+            "5% de cashback até 31 de dezembro",
+            "5% de cashback até o fim do mês",
+        ] {
+            assert!(!up_to(rate), "{rate}");
+        }
     }
 
     #[test]
