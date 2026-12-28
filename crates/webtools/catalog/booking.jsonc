@@ -11,8 +11,9 @@
       // The search box's own address: a place or a property's name. Without dates it lists
       // properties, not prices: `search_stays` prices a trip.
       "url": "https://www.booking.com/searchresults.pt-br.html?ss={query}",
-      // 25 properties a page, turned by `offset`.
-      "paging": { "param": "offset", "first": 0, "step": 25 },
+      // No `paging`: the address gives the first 20 properties whatever `offset` says
+      // (2026-12-28, `offset=20` and `25`: the page's own data still said offset 0). The page
+      // loads more only by its own script.
       // Its cards keep their `data-testid` while the class names change at each release.
       "ready": "[data-testid='property-card']",
       "each": "[data-testid='property-card']",
@@ -20,7 +21,7 @@
         "title": "[data-testid='title']",
         // Without the tracking parameters and the session id the link carries.
         "url": { "css": "a[data-testid='title-link']", "attr": "href", "strip_query": true },
-        "snippet": "[data-testid='address']",
+        "snippet": "[data-testid='address-link'], [data-testid='address']",
         // The score's own text: "8,4", or "10". The element it sits in goes on with a label and
         // the review count ("Muito bom 1.056 avaliações"), whose numbers aren't the score.
         "rating": [

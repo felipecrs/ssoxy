@@ -1145,6 +1145,11 @@ fn mercadolivre_lists_its_coupons_once_each() {
     assert!(got.items.iter().all(|i| i.id.starts_with(&i.title)));
     let out = ml_page().replace("nav-header-user-myml", "nav-header-guest");
     assert_eq!(listed(&coupons(), ML_CUPONS, &out).signed_in, Some(false));
+    // Neither the newer header's name nor a narrow window's menu has the account link.
+    for class in ["nav-header-username", "nav-header-menu-mobile-logged"] {
+        let other = out.replace("<nav>", &format!(r#"<nav class="{class}">"#));
+        assert_eq!(listed(&coupons(), ML_CUPONS, &other).signed_in, Some(true));
+    }
 }
 
 /// Three cards on the page have an "Aplicar" button: the click finds the one in the item's own

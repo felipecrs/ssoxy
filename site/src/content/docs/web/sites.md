@@ -101,11 +101,11 @@ A catalog file looks like this:
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `card_price`, `was_price`, `currency`,
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
-`sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
+`interest_free`, `sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
 nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
 `reviews`, `sponsored` and `id`; `flight` reads `title` (the airline), `url` (the results page
 when it has none), `price`, `points`, `program`, `taxes`, `currency`, `depart`, `arrive`,
-`duration`, `stops`, `from` and `to` (the airports' IATA codes) and `date` (the day it leaves, as `2026-12-30` or `20261230`), the three compared with what was asked, `provider`, `sponsored` and `id`, and from `page` `price_level` and `route` (what its page says it searched, named when it lists no flights); `promo`
+`duration`, `stops`, `from` and `to` (the airports' IATA codes) and `date` (the day it leaves, as `2026-12-30` or `20261230`), the three compared with what was asked, `provider`, `sponsored` and `id`, and from `page` `price_level`, `route` (what its page says it searched, named when it lists no flights) and `cheapest` (a fare the page offers elsewhere, such as under another tab: one below every listed flight is a caveat); `promo`
 reads `title`, `url`, `kind`, `from`, `to`, `bonus` and `until`; `cashback` reads `program` and
 `rate` per row and `store` from `page`. A price of 0 is no price: an unavailable listing shows that, so the product comes without
 one. A product without a price says why in `no_price`: `out_of_stock` when schema.org's
@@ -121,7 +121,9 @@ gets both: `price` reads the lower (the PIX price) and `card_price` the other. W
 reads them the other way round, the lower one is still the `price`, and that is the one
 `search_products` sorts by. `was_price` is the struck-through price before a discount; one
 at or below the card price is the card price itself (Amazon strikes it through beside a PIX
-price), and is left out.
+price), and is left out. A definition that reads the installments without interest into
+`interest_free` (`12x de R$ 60,75`) also gets a `card_price` above their total replaced by that
+total: the higher price is a list price struck through (Amazon again), not what the card pays.
 
 A `price`, `card_price` or `was_price` text may hold more than one amount: the first one
 wins, read next to its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is

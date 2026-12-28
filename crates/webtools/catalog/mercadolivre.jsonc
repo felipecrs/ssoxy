@@ -68,7 +68,9 @@
           "origins": [
             "https://www.mercadolivre.com.br"
           ],
-          "signed_in": ".nav-header-user-myml",
+          // The signed-in header has several shapes (2026-12-28): the user's name in a wide
+          // window, the logged menu in a narrow one, and the older account link.
+          "signed_in": ".nav-header-username, .nav-header-menu-mobile-logged, .nav-header-user-myml",
           // The coupons on the landing page. A coupon has no page of its own, so the steps act
           // inside its card. The cards carry no id, and two coupons can share a title ("8% OFF
           // INTERNACIONAL" on products and on electronics, 2026-12-04): a coupon is known by its

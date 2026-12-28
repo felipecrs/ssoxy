@@ -7908,6 +7908,19 @@ pub(crate) mod tests {
         assert!(!f.message.contains("Closest"), "{f}");
     }
 
+    /// Neither turns its results pages with a GET: a later page is none, never the first again.
+    #[tokio::test]
+    async fn a_later_page_of_duckduckgo_or_booking_is_not_the_first_again() {
+        let w = web(Vec::new());
+        let got = w.search("x", Some("duckduckgo"), 2).await.unwrap();
+        assert!(got.one_page && got.results.is_empty(), "{}", got.url);
+        assert!(loads(&w).is_empty());
+        let url = "https://www.booking.com/searchresults.pt-br.html?ss=Hotel+Exemplo";
+        let w = web(vec![(url, fixture("booking.html", url))]);
+        let got = w.search_site("booking", "Hotel Exemplo", 2).await.unwrap();
+        assert!(got.one_page && got.past_end && got.results.is_empty());
+    }
+
     #[tokio::test]
     async fn search_site_takes_the_domain_of_a_defined_site() {
         let url = "https://www.booking.com/searchresults.pt-br.html?ss=Hotel+Exemplo";
