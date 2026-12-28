@@ -688,9 +688,13 @@ function probe(ready, stop) {
 function check(marks) {
   // The shadow roots `composed` adds too, so a check drawn only in one is still seen.
   const roots = [document.documentElement];
+  const seen = (e) => {
+    while (e && getComputedStyle(e).display === "contents") e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host;
+    return !e || e.checkVisibility();
+  };
   for (const r of roots) {
     for (const e of r.querySelectorAll("*")) {
-      if (e.shadowRoot && (e.checkVisibility() || getComputedStyle(e).display === "contents")) roots.push(e.shadowRoot);
+      if (e.shadowRoot && (e.shadowRoot.querySelector("slot") || !e.textContent.trim()) && seen(e)) roots.push(e.shadowRoot);
     }
   }
   const h = roots.map((r) => r.outerHTML ?? r.innerHTML).join("\n");
@@ -699,8 +703,9 @@ function check(marks) {
     title: document.title,
     status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
     type: document.contentType,
-    // Changes while the page fills in: the server reads it whole again then.
-    state: `${document.readyState} ${document.body?.innerText.length ?? 0}`,
+    // Changes while the page fills in, its shadow trees too (`innerText` skips them): the server
+    // reads it whole again then.
+    state: `${document.readyState} ${document.body?.innerText.length ?? 0} ${roots.slice(1).map((r) => r.textContent.length)}`,
     html: marks.filter((m) => h.includes(m)).join("\n"),
   };
 }
@@ -984,14 +989,18 @@ async function probeOf(tabId, path, left) {
 
 async function snapshot(linked, ms) {
   // The page as it was, with what each displayed open shadow root shows added after its host's
-  // own children. Only additions: `outerHTML` when there is no shadow root. `COMPOSED` in
-  // crates/webtools/src/browser.rs is the same.
+  // own children, unless the shadow tree stands in for them. Only additions: `outerHTML` when
+  // there is no shadow root. `COMPOSED` in crates/webtools/src/browser.rs is the same.
   // shortcut: shadow text reads after the host's slotted text, not in its slot's place.
   const composed = () => {
     const root = document.documentElement;
     try {
       const all = [...root.querySelectorAll("*")];
       if (!all.some((e) => e.shadowRoot)) return root.outerHTML;
+      // A shadow tree with no slot, on a host with text of its own, shows in that text's place
+      // (a relative date over the full one): adding it would say the same thing twice.
+      // shortcut: one that shows other words is left out too; compare the texts if that matters.
+      const adds = (h) => h.shadowRoot && (h.shadowRoot.querySelector("slot") || !h.textContent.trim());
       const out = document.implementation.createHTMLDocument("");
       const copy = out.importNode(root, true);
       const copies = copy.querySelectorAll("*");
@@ -1001,15 +1010,25 @@ async function snapshot(linked, ms) {
         if (getComputedStyle(n).display === "none") return "";
         const e = out.importNode(n);
         if (n.localName !== "slot" || !n.assignedNodes().length) for (const k of n.childNodes) e.append(shown(k));
-        if (n.shadowRoot) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
+        if (adds(n)) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
         return e;
       };
+      // `display: contents` has no box for `checkVisibility` to see: what holds it says.
+      const seen = (e) => {
+        while (e && getComputedStyle(e).display === "contents") e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host;
+        return !e || e.checkVisibility();
+      };
       all.forEach((host, i) => {
-        // A hidden host shows nothing; `display: contents` has no box for `checkVisibility` to see.
-        if (!host.shadowRoot || !(host.checkVisibility() || getComputedStyle(host).display === "contents")) return;
+        // A hidden host shows nothing.
+        if (!adds(host) || !seen(host)) return;
         for (const k of host.shadowRoot.childNodes) copies[i].append(shown(k));
       });
-      return copy.outerHTML;
+      // A document without scripts escapes a noscript's markup: put it back as `outerHTML` has it.
+      const raw = [];
+      for (const n of copy.querySelectorAll("noscript")) {
+        for (const t of n.childNodes) if (t.nodeType === Node.TEXT_NODE) t.data = `\0${raw.push(t.data) - 1}\0`;
+      }
+      return copy.outerHTML.replace(/\0(\d+)\0/g, (_, i) => raw[i]);
     } catch {
       // Too deep, or a form control named like a property: the page without its shadow trees.
       return root.outerHTML;

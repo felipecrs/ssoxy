@@ -62,7 +62,8 @@ pub struct Page {
     /// [`Browse::front`](crate::browser::Browse::front).
     pub held: Option<u64>,
     /// In a look ([`Peek::Check`](crate::browser::Peek::Check)): the document's ready state and
-    /// the length of its text, which change while a page fills in. Empty otherwise.
+    /// the length of its text, its shadow trees' too, which change while a page fills in. Empty
+    /// otherwise.
     pub state: String,
     /// What loaded it.
     pub tier: Tier,
@@ -348,13 +349,19 @@ pub(crate) fn scripted(html: &str) -> dom_query::Document {
 /// page's parts: a section's header is the section's, as ARIA has it. Text in a form counts:
 /// some pages are one form.
 fn own_characters(doc: &dom_query::Document) -> usize {
+    remove_surroundings(doc);
+    doc.select("a").remove();
+    count(&doc.select("body").text())
+}
+
+/// Removes what [`own_characters`] leaves out, but for the links.
+fn remove_surroundings(doc: &dom_query::Document) {
     doc.select(
         "script, style, link, template, noscript, [hidden], [aria-hidden=true], nav, \
-         [role=navigation], a, button, select, textarea, [role=banner], [role=contentinfo]",
+         [role=navigation], button, select, textarea, [role=banner], [role=contentinfo]",
     )
     .remove();
     remove_page_header_footer(doc);
-    count(&doc.select("body").text())
 }
 
 /// Removes the page's own `header` and `footer`: those outside its parts. A section's header is
@@ -635,10 +642,10 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
 /// reason in its markup: a `<noscript>` that asks for JavaScript, or an empty app root
 /// (`#root`, `#app`, `#__next`, `#__nuxt`) with scripts to fill it, on a page that shows next to
 /// no text of its own. On a page with under [`PAGE`] characters in all, what counts is the text
-/// where the content is (`main`, else the body) when a `noscript` in `main` asks for JavaScript,
-/// or an empty custom element there waits for a module script. Any other response that is no web
-/// page (JSON) is read by the browser its own way, except a PDF: a browser with no window
-/// downloads it. Any other short answer, a blank page, an empty `202` or a script-only stub that
+/// where the content is (`main`, else the body), links included, when a `noscript` in `main` asks
+/// for JavaScript, or an empty custom element there waits for a module script. Any other response
+/// that is no web page (JSON) is read by the browser its own way, except a PDF: a browser with no
+/// window downloads it. Any other short answer, a blank page, an empty `202` or a script-only stub that
 /// says nothing, may be a check no mark knows: it stays the answer, and the caller says it was
 /// short (ADR 0058).
 pub fn needs_scripts(
@@ -706,18 +713,20 @@ fn asks_for_scripts(html: &str) -> bool {
     // All the page's text, links included: one with that much is there, whatever its signs.
     doc.select("script, style, noscript").remove();
     let all = count(&doc.select("body").text());
-    let own = own_characters(&doc);
-    if (noscript || root) && own < ARTICLE {
-        return true;
-    }
-    // Where the content is, when the page says: a footer outside it is not the content.
+    remove_surroundings(&doc);
+    // Where the content is, when the page says: a footer outside it is not the content. Its links
+    // are: a page that lists them has its content.
     let main = doc.select("main, [role=main]");
     let content = match main.exists() {
         true => main,
         false => doc.select("body"),
     };
+    let listed = count(&content.text());
+    if (noscript || root) && own_characters(&doc) < ARTICLE {
+        return true;
+    }
     all < PAGE
-        && count(&content.text()) < ARTICLE
+        && listed < ARTICLE
         && (main_asks || (content.select("*").nodes().iter()).any(|n| empty.contains(&n.id)))
 }
 
@@ -852,6 +861,12 @@ mod tests {
             "<header><x-icon></x-icon></header><main>{links}</main><script type=module src=/a.js></script>"
         );
         assert!(!needs(&quiet(200, "text/html", &icon)));
+        // A `main` that lists links has its content, whatever empty component sits in it.
+        let listing = format!(
+            "<main>{}<x-icon></x-icon></main><script type=module src=/a.js></script>",
+            links.repeat(4)
+        );
+        assert!(!needs(&quiet(200, "text/html", &listing)));
         let long = "<div>A kettle for sale. </div>".repeat(150);
         let results = format!(
             "<main><p>No results.</p><noscript>Enable JavaScript to sort.</noscript></main>{long}"

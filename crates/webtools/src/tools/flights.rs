@@ -418,6 +418,21 @@ mod tests {
         }
     }
 
+    /// `ready` holds while the other tab still searches its fares.
+    #[test]
+    fn google_flights_waits_for_the_other_tab() {
+        let sites = crate::sites::Sites::built_in().unwrap();
+        let site = sites
+            .get(crate::sites::Kind::Flight, "google_flights")
+            .unwrap();
+        let ready = site.ready.as_deref().unwrap();
+        let ready_in = |html: &str| dom_query::Document::from(html).select(ready).exists();
+        let mut html = google_flights().html;
+        assert!(ready_in(&html));
+        html += "<div role=tab><div aria-label='Buscando resultados'></div></div>";
+        assert!(!ready_in(&html));
+    }
+
     #[tokio::test]
     async fn flights_sort_by_price_and_say_how_prices_compare() {
         let w = web(vec![("www.google.com", google_flights())]);

@@ -59,7 +59,9 @@
       },
       "page": {
         // The fare on the tab that isn't open, "Menores preços a partir de R$ 3.855": Google lists
-        // its "best" flights, which may not hold its cheapest.
+        // its "best" flights, which may not hold its cheapest. The server's HTML has only a spinner
+        // there, so the quiet fetch reads none: `render` would add 3 to 4 s to every search, and
+        // need a browser ssoxy can start (measured 2026-12-28).
         "cheapest": "[role=tab][aria-selected=false] [aria-label$=' Reais brasileiros']",
         // Only a search Google ran names its route in the title, "de São Paulo a Lisboa | Google
         // Voos". For a code it finds no airport by, it shows its home page instead, "Encontre

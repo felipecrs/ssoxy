@@ -116,13 +116,15 @@ fn lab() -> (u16, Hits) {
                     // Components: what one shows, its light children, a hidden one. The script writes
                     // its strings in two halves, so its source holds none of them.
                     "/shadow" => "<main><x-price><b slot=unit>un</b><i>loose</i><em slot=tab>shut</em></x-price>\
-                        <div style=display:none><x-modal></x-modal></div><x-wrap style=display:contents></x-wrap></main>\
+                        <div style=display:none><x-modal></x-modal><x-gone style=display:contents></x-gone></div>\
+                        <x-wrap style=display:contents></x-wrap><x-date>May 1</x-date><noscript><b>bare</b></noscript></main>\
                         <script>const shadow = (tag, html) => \
                         document.querySelector(tag).attachShadow({mode:'open'}).innerHTML = html;\
                         shadow('x-price', '<style>.d{display:none}</style><span>11' + '49</span>\
                         <span class=d>ine' + 'rt</span><slot name=unit>unu' + 'sed</slot>\
                         <slot name=none>fall' + 'back</slot><div class=d><slot name=tab></slot></div>');\
-                        shadow('x-modal', '<p>pass' + 'word</p>'); shadow('x-wrap', '<p>wrap' + 'ped</p>');</script>"
+                        shadow('x-modal', '<p>pass' + 'word</p>'); shadow('x-wrap', '<p>wrap' + 'ped</p>');\
+                        shadow('x-gone', '<p>van' + 'ished</p>'); shadow('x-date', 'long' + ' ago');</script>"
                         .into(),
                     "/covered" => "<button id=b>Add</button><div style='position:fixed;inset:0' id=cover></div>".into(),
                     "/opener" => format!(
@@ -1234,21 +1236,29 @@ async fn a_page_read_holds_what_shadow_trees_show() {
         .run(
             r#"
   const has = (html) => ["1149", '<b slot="unit">un</b>', "<i>loose</i>", '<em slot="tab">shut</em>',
-    "fallback", "wrapped", "unused", "inert", "password"].filter((s) => html.includes(s));
+    "fallback", "wrapped", "<noscript><b>bare</b></noscript>", "unused", "inert", "password", "vanished", "long ago"]
+    .filter((s) => html.includes(s));
   const read = (await readPage("BASE/shadow", {})).page.html;
   // What a look at a held tab sees of them: the shadow trees of the hosts shown.
   const kept = (await readPage("BASE/shadow", { scope: ["127.0.0.1"], keep: true, stop: ["/shadow"] })).page.tab;
-  const look = await readPage("BASE/shadow", { tab: kept, op: "check", marks: ["1149", "wrapped", "password"] });
+  const marks = ["1149", "wrapped", "password", "vanished", "long ago"];
+  const look = () => readPage("BASE/shadow", { tab: kept, op: "check", marks });
+  const before = (await look()).page;
+  // A shadow tree that fills in changes the look, though the body's text stays as it was.
+  await run(kept, () => (document.querySelector("x-price").shadowRoot.querySelector("span").textContent += "0"));
+  const after = (await look()).page;
   await letGo(kept);
-  return { read: has(read), look: look.page.html };
+  return { read: has(read), look: before.html, changed: before.state !== after.state };
 "#,
         )
         .await;
     assert_eq!(
         out,
         json!({
-            "read": ["1149", "<b slot=\"unit\">un</b>", "<i>loose</i>", "<em slot=\"tab\">shut</em>", "fallback", "wrapped"],
+            "read": ["1149", "<b slot=\"unit\">un</b>", "<i>loose</i>", "<em slot=\"tab\">shut</em>", "fallback", "wrapped",
+                "<noscript><b>bare</b></noscript>"],
             "look": "1149\nwrapped",
+            "changed": true,
         })
     );
 }

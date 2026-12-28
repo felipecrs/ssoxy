@@ -53,14 +53,18 @@ const TABS: usize = 4;
 const SCREEN: (u32, u32) = (1920, 1080);
 
 /// The page as it was, with what each displayed open shadow root shows added after its host's
-/// own children. Only additions: `outerHTML` when there is no shadow root. `composed` in the
-/// extension's background.js is the same.
+/// own children, unless the shadow tree stands in for them. Only additions: `outerHTML` when
+/// there is no shadow root. `composed` in the extension's background.js is the same.
 // shortcut: shadow text reads after the host's slotted text, not in its slot's place.
 const COMPOSED: &str = r#"() => {
     const root = document.documentElement;
     try {
         const all = [...root.querySelectorAll("*")];
         if (!all.some((e) => e.shadowRoot)) return root.outerHTML;
+        // A shadow tree with no slot, on a host with text of its own, shows in that text's place
+        // (a relative date over the full one): adding it would say the same thing twice.
+        // shortcut: one that shows other words is left out too; compare the texts if that matters.
+        const adds = (h) => h.shadowRoot && (h.shadowRoot.querySelector("slot") || !h.textContent.trim());
         const out = document.implementation.createHTMLDocument("");
         const copy = out.importNode(root, true);
         const copies = copy.querySelectorAll("*");
@@ -70,15 +74,25 @@ const COMPOSED: &str = r#"() => {
             if (getComputedStyle(n).display === "none") return "";
             const e = out.importNode(n);
             if (n.localName !== "slot" || !n.assignedNodes().length) for (const k of n.childNodes) e.append(shown(k));
-            if (n.shadowRoot) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
+            if (adds(n)) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
             return e;
         };
+        // `display: contents` has no box for `checkVisibility` to see: what holds it says.
+        const seen = (e) => {
+            while (e && getComputedStyle(e).display === "contents") e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host;
+            return !e || e.checkVisibility();
+        };
         all.forEach((host, i) => {
-            // A hidden host shows nothing; `display: contents` has no box for `checkVisibility` to see.
-            if (!host.shadowRoot || !(host.checkVisibility() || getComputedStyle(host).display === "contents")) return;
+            // A hidden host shows nothing.
+            if (!adds(host) || !seen(host)) return;
             for (const k of host.shadowRoot.childNodes) copies[i].append(shown(k));
         });
-        return copy.outerHTML;
+        // A document without scripts escapes a noscript's markup: put it back as `outerHTML` has it.
+        const raw = [];
+        for (const n of copy.querySelectorAll("noscript")) {
+            for (const t of n.childNodes) if (t.nodeType === Node.TEXT_NODE) t.data = `\0${raw.push(t.data) - 1}\0`;
+        }
+        return copy.outerHTML.replace(/\0(\d+)\0/g, (_, i) => raw[i]);
     } catch {
         // Too deep, or a form control named like a property: the page without its shadow trees.
         return root.outerHTML;
@@ -3387,9 +3401,16 @@ pub(crate) mod tests {
             eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
             return;
         }
-        let html = "<x-price></x-price><form><input name=childNodes></form><script>\
-                    document.querySelector('x-price').attachShadow({mode:'open'}).innerHTML = \
-                    '<style>.d{display:none}</style><span>11' + '49</span><span class=d>7</span>'\
+        // `x-date` draws a relative date over its own, with no slot, on the page and in a shadow tree.
+        let html = "<x-price></x-price><x-date>May 1</x-date><noscript><img src=/n.png></noscript>\
+                    <form><input name=childNodes></form><script>\
+                    const shadow = (e, html) => \
+                    (e.attachShadow({mode:'open'}).innerHTML = html, e.shadowRoot);\
+                    const price = shadow(document.querySelector('x-price'), \
+                    '<style>.d{display:none}</style><span>11' + '49</span><span class=d>7</span>\
+                    <x-date>May 2</x-date>');\
+                    shadow(price.querySelector('x-date'), 'a while' + ' ago');\
+                    shadow(document.querySelector('x-date'), 'long' + ' ago')\
                     </script>";
         let (port, _) = serve_html(200, html.into()).await;
         let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
@@ -3400,7 +3421,15 @@ pub(crate) mod tests {
         };
         let page = b.in_own(&url, &load).await.unwrap();
         assert!(
-            page.html.contains("<x-price><span>1149</span></x-price>"),
+            page.html.contains(
+                "<x-price><span>1149</span><x-date>May 2</x-date></x-price><x-date>May 1</x-date>"
+            ),
+            "{}",
+            page.html
+        );
+        // As `outerHTML` has it: the copy runs no scripts, and would escape it.
+        assert!(
+            page.html.contains("<noscript><img src=/n.png></noscript>"),
             "{}",
             page.html
         );
