@@ -117,14 +117,14 @@ fn lab() -> (u16, Hits) {
                     // its strings in two halves, so its source holds none of them.
                     "/shadow" => "<main><x-price><b slot=unit>un</b><i>loose</i><em slot=tab>shut</em></x-price>\
                         <div style=display:none><x-modal></x-modal><x-gone style=display:contents></x-gone></div>\
-                        <x-wrap style=display:contents></x-wrap><noscript><b>bare</b></noscript></main>\
+                        <x-wrap style=display:contents></x-wrap><x-date>May 1</x-date><noscript><b>bare</b></noscript></main>\
                         <script>const shadow = (tag, html) => \
                         document.querySelector(tag).attachShadow({mode:'open'}).innerHTML = html;\
                         shadow('x-price', '<style>.d{display:none}</style><span>11' + '49</span>\
                         <span class=d>ine' + 'rt</span><slot name=unit>unu' + 'sed</slot>\
                         <slot name=none>fall' + 'back</slot><div class=d><slot name=tab></slot></div>');\
                         shadow('x-modal', '<p>pass' + 'word</p>'); shadow('x-wrap', '<p>wrap' + 'ped</p>');\
-                        shadow('x-gone', '<p>van' + 'ished</p>');</script>"
+                        shadow('x-gone', '<p>van' + 'ished</p>'); shadow('x-date', 'long' + ' ago');</script>"
                         .into(),
                     "/covered" => "<button id=b>Add</button><div style='position:fixed;inset:0' id=cover></div>".into(),
                     "/opener" => format!(
@@ -1236,12 +1236,12 @@ async fn a_page_read_holds_what_shadow_trees_show() {
         .run(
             r#"
   const has = (html) => ["1149", '<b slot="unit">un</b>', "<i>loose</i>", '<em slot="tab">shut</em>',
-    "fallback", "wrapped", "<noscript><b>bare</b></noscript>", "unused", "inert", "password", "vanished"]
+    "fallback", "wrapped", "<noscript><b>bare</b></noscript>", "unused", "inert", "password", "vanished", "long ago"]
     .filter((s) => html.includes(s));
   const read = (await readPage("BASE/shadow", {})).page.html;
   // What a look at a held tab sees of them: the shadow trees of the hosts shown.
   const kept = (await readPage("BASE/shadow", { scope: ["127.0.0.1"], keep: true, stop: ["/shadow"] })).page.tab;
-  const marks = ["1149", "wrapped", "password", "vanished"];
+  const marks = ["1149", "wrapped", "password", "vanished", "long ago"];
   const look = () => readPage("BASE/shadow", { tab: kept, op: "check", marks });
   const before = (await look()).page;
   // A shadow tree that fills in changes the look, though the body's text stays as it was.

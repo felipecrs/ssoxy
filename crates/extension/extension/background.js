@@ -694,7 +694,7 @@ function check(marks) {
   };
   for (const r of roots) {
     for (const e of r.querySelectorAll("*")) {
-      if (e.shadowRoot && seen(e)) roots.push(e.shadowRoot);
+      if (e.shadowRoot && (e.shadowRoot.querySelector("slot") || !e.textContent.trim()) && seen(e)) roots.push(e.shadowRoot);
     }
   }
   const h = roots.map((r) => r.outerHTML ?? r.innerHTML).join("\n");
@@ -989,14 +989,18 @@ async function probeOf(tabId, path, left) {
 
 async function snapshot(linked, ms) {
   // The page as it was, with what each displayed open shadow root shows added after its host's
-  // own children. Only additions: `outerHTML` when there is no shadow root. `COMPOSED` in
-  // crates/webtools/src/browser.rs is the same.
+  // own children, unless the shadow tree stands in for them. Only additions: `outerHTML` when
+  // there is no shadow root. `COMPOSED` in crates/webtools/src/browser.rs is the same.
   // shortcut: shadow text reads after the host's slotted text, not in its slot's place.
   const composed = () => {
     const root = document.documentElement;
     try {
       const all = [...root.querySelectorAll("*")];
       if (!all.some((e) => e.shadowRoot)) return root.outerHTML;
+      // A shadow tree with no slot, on a host with text of its own, shows in that text's place
+      // (a relative date over the full one): adding it would say the same thing twice.
+      // shortcut: one that shows other words is left out too; compare the texts if that matters.
+      const adds = (h) => h.shadowRoot && (h.shadowRoot.querySelector("slot") || !h.textContent.trim());
       const out = document.implementation.createHTMLDocument("");
       const copy = out.importNode(root, true);
       const copies = copy.querySelectorAll("*");
@@ -1006,7 +1010,7 @@ async function snapshot(linked, ms) {
         if (getComputedStyle(n).display === "none") return "";
         const e = out.importNode(n);
         if (n.localName !== "slot" || !n.assignedNodes().length) for (const k of n.childNodes) e.append(shown(k));
-        if (n.shadowRoot) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
+        if (adds(n)) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
         return e;
       };
       // `display: contents` has no box for `checkVisibility` to see: what holds it says.
@@ -1016,7 +1020,7 @@ async function snapshot(linked, ms) {
       };
       all.forEach((host, i) => {
         // A hidden host shows nothing.
-        if (!host.shadowRoot || !seen(host)) return;
+        if (!adds(host) || !seen(host)) return;
         for (const k of host.shadowRoot.childNodes) copies[i].append(shown(k));
       });
       // A document without scripts escapes a noscript's markup: put it back as `outerHTML` has it.
