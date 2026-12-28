@@ -1,6 +1,6 @@
 ---
 title: Take a screenshot
-description: "ssoxy web screenshot saves a picture of a page, or of one element of it, taken in a browser ssoxy starts without a window, with your session where fetch would use it."
+description: "ssoxy web screenshot saves a picture of a page or of one element of it, or an <svg> chart or icon as SVG, taken in a browser ssoxy starts without a window, with your session where fetch would use it."
 sidebar:
   order: 10
 ---
@@ -15,7 +15,8 @@ ssoxy web screenshot "https://grafana.example/d/ops" --selector ".panel-containe
 ```
 
 The MCP tool `screenshot` does the same and sends the picture as image content, so the agent sees it
-as an image, with the page's address, title and size in the answer's JSON.
+as an image, with the page's address, title and size in the answer's JSON. A chart or an icon that is
+an `<svg>` can also come back [as SVG](#a-chart-or-an-icon-as-svg).
 
 | Option | What it does |
 |---|---|
@@ -23,7 +24,7 @@ as an image, with the page's address, title and size in the answer's JSON.
 | `--full-page` (`full_page`) | The whole page from its top, up to 6,000 pixels, in place of the part a window shows. With `--selector`, the element, in a window grown by what it hides. See [Full pages](#full-pages). |
 | `--width`, `--height` | The window the page lays out in, in pixels, 200 to 3,840: 1280×800 by default, 375 wide for a phone. |
 | `--theme` (`theme`) | `light` or `dark`: the colour scheme the page is asked for, before it loads, so the page's own `prefers-color-scheme` style, and a script that reads it, answer as for someone whose system is set that way. A page with no style for it looks as it always does: `dark` asks the page for its dark style, it doesn't darken a page that has none. Without it, the browser's own scheme, which usually follows your system's setting. |
-| `--output` | The file to save, which ends in `.png` or `.jpg`: the ending says the format. The MCP tool takes `format` (`png` or `jpeg`, about half the size) instead and saves nothing. |
+| `--output` | The file to save, which ends in `.png`, `.jpg` or `.svg`: the ending says the format. The MCP tool takes `format` (`png`, `jpeg`, about half the size, or `svg`) instead and saves nothing. |
 
 ```sh
 ssoxy web screenshot "https://grafana.example/d/ops" --theme dark --output ops-dark.png
@@ -59,6 +60,38 @@ window's (`70vh`), or more than 6,000 pixels. Only that element is looked at aga
 scrolls inside it can be cut with no warning, and so can one that takes less than a quarter of the
 window. If the element you name only wraps the one that scrolls, name the one that scrolls. Lengths a
 page sets from the window's height grow with it.
+
+## A chart or an icon as SVG
+
+Pixels can't be restyled and blur when enlarged. When the element is an `<svg>`, ssoxy can hand back
+the drawing itself: name it with `--selector` and end `--output` in `.svg`, or pass `format: svg` to
+the MCP tool, which returns the markup in the answer's `svg` field.
+
+```sh
+ssoxy web screenshot "https://grafana.example/d/ops" --selector "#requests svg" --output requests.svg
+```
+
+The SVG looks as it did on the page, on its own:
+
+- The page's styles are written on its elements, with CSS variables resolved. `currentColor` stays,
+  with the colour set on the `<svg>`, so changing `color` still recolours it.
+- The symbols and gradients it takes from elsewhere in the page come with it, and so do those of a
+  sprite file on the page's own origin (`<use href="/icons.svg#star">`).
+- The colour behind it on the page is its background.
+- A saved file carries the fonts the page loads for its text, so it is larger. An MCP answer doesn't:
+  its text keeps the page's widths in whatever font the viewer has, and `warnings` names the fonts.
+
+The page's content is untrusted, so nothing that runs or loads comes with it: no script, event
+handler, animation, link or outside file. `warnings` says what was left out. Its text is the page's,
+as what `fetch` returns is.
+
+Only an `<svg>` has SVG. A chart drawn on a canvas is pixels, and HTML has no drawing: both fail as
+`unsupported`, so take the PNG. An SVG is at most 64 KB in an MCP answer and 2 MB in a file, and has
+at most 20,000 elements; past that it is `unsupported` too.
+
+Not carried over: a picture or gradient behind the element, `::before` and `::after`, hover states
+and animations, and whatever the page lays over the chart with HTML, such as a legend or a tooltip
+outside the `<svg>`.
 
 ## Where the page loads
 
@@ -104,8 +137,8 @@ one), a Grafana dashboard 12, and one panel of it 25.
   through a page for `--full-page`, both of which the page sees.
 - A selector finds elements of the page itself, not those inside a frame or a shadow root. Neither
   does `--full-page` find a scrolling element there.
-- A chart drawn on a canvas stays pixels, and an `<svg>` too: there is no SVG to hand back, which
-  would let an agent restyle it ([#335](https://github.com/felipecrs/ssoxy/issues/335)).
+- A chart drawn on a canvas stays pixels. An `<svg>` comes back [as SVG](#a-chart-or-an-icon-as-svg)
+  when you ask.
 - `--theme` reaches a page's styles and scripts. A site that picks its colours on the server from
   the `Sec-CH-Prefers-Color-Scheme` header is told your system's scheme on the page's own request,
   not the one you asked for (Chrome 159); few sites ask for it.

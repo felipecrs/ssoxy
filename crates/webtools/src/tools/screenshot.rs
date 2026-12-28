@@ -3,9 +3,10 @@
 //! user's session where `fetch` would copy it in, but always in ssoxy's own browser: the user's
 //! browser gives a picture only through the `debugger` permission, which the extension never
 //! asks for. Under `extension` with no `render`, ssoxy starts a browser of its own for this tool
-//! alone ([`Web::with_pictures`]).
+//! alone ([`Web::with_pictures`]). With `ShotFormat::Svg`, an `<svg>` element comes back as an SVG
+//! file of its own instead (ADR 0097).
 use super::{Answer, Loaded, Web, note};
-use crate::browser::{Browse, Load, SHOT_SIDE, Shoot, Via};
+use crate::browser::{Browse, Load, SHOT_SIDE, SVG_ANSWER, SVG_FILE, Shoot, ShotFormat, Via};
 use crate::failure::{Code, Failure};
 use crate::markdown::{self, Extract};
 use anyhow::Result;
@@ -25,16 +26,20 @@ pub struct Screenshot {
     /// The selector the picture is of, when it is of an element.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
-    /// `image/png` or `image/jpeg`.
+    /// `image/png`, `image/jpeg` or `image/svg+xml`.
     pub mime: String,
     /// The picture's size in pixels.
     pub width: u32,
     pub height: u32,
     /// Its size in bytes.
     pub bytes: usize,
-    /// Where the command line saved it. The MCP tool sends the picture itself, as image content.
+    /// Where the command line saved it. The MCP tool sends a PNG or JPEG itself, as image content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The SVG, as the MCP tool sends it: the page's markup made to stand alone, with no script,
+    /// event handler or outside address. The command line saves it to `path`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
     /// How the page was loaded.
     pub via: Loaded,
     /// Something to know about this run, said once.
@@ -55,7 +60,11 @@ impl Screenshot {
             "{}×{} {}, {} KB",
             self.width,
             self.height,
-            self.mime.trim_start_matches("image/").to_uppercase(),
+            (self
+                .mime
+                .trim_start_matches("image/")
+                .trim_end_matches("+xml"))
+            .to_uppercase(),
             self.bytes.div_ceil(1024)
         );
         match &self.path {
@@ -148,8 +157,29 @@ impl<B: Browse> Web<B> {
                      its top left."
                 ));
             }
-            if let Some(left_out) = shot.left_out {
-                note(left_out.to_owned());
+            if let (Some(why), Some(selector)) = (&shot.no_svg, &shoot.selector) {
+                return Err(Failure::new(
+                    Code::Unsupported,
+                    format!(
+                        "what `{}` matches on {} has no SVG: {why}",
+                        crate::page::line(selector, SELECTOR_MAX),
+                        crate::page::short(page.url.as_str()),
+                    ),
+                )
+                .agent(
+                    "Take the PNG (`format: png`, or an `--output` that ends in `.png`), or name an \
+                     `<svg>` in `selector`.",
+                )
+                .host(host)
+                .into());
+            }
+            let svg = (shoot.format == ShotFormat::Svg).then(|| String::from_utf8_lossy(&shot.data));
+            if let Some(svg) = &svg {
+                too_large(svg.len(), shoot.file).map_err(|f| f.host(host.clone()))?;
+            }
+            let svg = svg.filter(|_| !shoot.file).map(|s| s.into_owned());
+            for left_out in shot.left_out {
+                note(left_out);
             }
             Ok(Screenshot {
                 url: crate::page::address(&page.url, super::URL_MAX),
@@ -160,6 +190,7 @@ impl<B: Browse> Web<B> {
                 height: shot.height,
                 bytes: shot.data.len(),
                 path: None,
+                svg,
                 via: self.loaded().await,
                 warnings: self.warnings(),
                 image: shot.data,
@@ -196,6 +227,35 @@ fn user_only(e: anyhow::Error) -> anyhow::Error {
     .into()
 }
 
+/// Fails for an SVG of more `bytes` than what takes it holds: a file, or an agent's answer.
+fn too_large(bytes: usize, file: bool) -> Result<(), Failure> {
+    let (most, holds, agent) = match file {
+        true => (
+            SVG_FILE,
+            "a file",
+            "Name a smaller `<svg>`, or take the PNG.",
+        ),
+        false => (
+            SVG_ANSWER,
+            "an answer",
+            "Take the PNG, name a smaller `<svg>`, or save it with `ssoxy web screenshot \
+             --output chart.svg`, which takes a larger one.",
+        ),
+    };
+    if bytes <= most {
+        return Ok(());
+    }
+    Err(Failure::new(
+        Code::Unsupported,
+        format!(
+            "the SVG is {} KB, and an SVG in {holds} is at most {} KB",
+            bytes.div_ceil(1024),
+            most / 1024
+        ),
+    )
+    .agent(agent))
+}
+
 /// `shoot`'s limits, as an argument's failure says them.
 fn check(shoot: &Shoot) -> Result<()> {
     let wrong = |what: String| -> anyhow::Error { Failure::new(Code::InvalidInput, what).into() };
@@ -206,6 +266,11 @@ fn check(shoot: &Shoot) -> Result<()> {
                 "`{name}` is {size}: it must be from {low} to {high}"
             )));
         }
+    }
+    if shoot.format == ShotFormat::Svg && shoot.selector.is_none() {
+        return Err(wrong(
+            "an SVG is of one `<svg>` element: name it in `selector`".into(),
+        ));
     }
     if let Some(selector) = &shoot.selector {
         let chars = selector.chars().count();

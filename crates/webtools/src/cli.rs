@@ -1,7 +1,7 @@
 //! `ssoxy web`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
-use crate::browser::{Browser, Shoot, Theme, Via};
+use crate::browser::{Browser, Shoot, ShotFormat, Theme, Via};
 use crate::check::{Checked, Env, Results, Run};
 use crate::draft;
 use crate::failure::{Code, Failure};
@@ -81,11 +81,13 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Save a picture of a page, or of one element of it, as a PNG or a JPEG, taken in a browser
-    /// that ssoxy starts without a window, with your session where `fetch` would use it.
+    /// Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>`
+    /// element of it as an SVG, taken in a browser that ssoxy starts without a window, with your
+    /// session where `fetch` would use it.
     Screenshot {
         url: String,
-        /// Where to save it: a file that ends in `.png` or `.jpg`.
+        /// Where to save it: a file that ends in `.png`, `.jpg`, or `.svg` for the `<svg>`
+        /// element that `--selector` names.
         #[arg(long)]
         output: std::path::PathBuf,
         #[command(flatten)]
@@ -421,12 +423,13 @@ pub struct Look {
 }
 
 impl Look {
-    /// The request for a picture in the format `jpeg` says.
-    fn shoot(self, jpeg: bool) -> Shoot {
+    /// The request for a picture in `format`, which goes to a file.
+    fn shoot(self, format: ShotFormat) -> Shoot {
         Shoot {
             selector: self.selector,
             full_page: self.full_page,
-            jpeg,
+            format,
+            file: true,
             width: self.width,
             height: self.height,
             theme: self.theme,
@@ -761,15 +764,15 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
         } => {
             Box::pin(async move {
                 // The file's ending says the format, and a wrong one fails before a page loads.
-                let jpeg = match output.extension().and_then(|e| e.to_str()) {
-                    Some(e) if e.eq_ignore_ascii_case("png") => false,
-                    Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => {
-                        true
-                    }
+                let ending = output.extension().and_then(|e| e.to_str());
+                let format = match ending.map(str::to_ascii_lowercase).as_deref() {
+                    Some("png") => ShotFormat::Png,
+                    Some("jpg" | "jpeg") => ShotFormat::Jpeg,
+                    Some("svg") => ShotFormat::Svg,
                     _ => {
                         return Err(Failure::new(
                             Code::InvalidInput,
-                            format!("`{}` must end in .png or .jpg", output.display()),
+                            format!("`{}` must end in .png, .jpg or .svg", output.display()),
                         )
                         .into());
                     }
@@ -783,7 +786,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     )
                     .into());
                 }
-                let mut got = Box::pin(web.screenshot(&url, look.shoot(jpeg))).await?;
+                let mut got = Box::pin(web.screenshot(&url, look.shoot(format))).await?;
                 std::fs::write(&output, &got.image)
                     .with_context(|| format!("saving the picture to {}", output.display()))?;
                 got.path = Some(output.display().to_string());
@@ -2067,10 +2070,10 @@ mod tests {
                 other => Err(format!("{other:?}")),
             }
         };
-        assert_eq!(look(&[]).unwrap().shoot(false).theme, None);
+        assert_eq!(look(&[]).unwrap().shoot(ShotFormat::Png).theme, None);
         for (word, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
-            let shoot = look(&["--theme", word]).unwrap().shoot(true);
-            assert_eq!((shoot.theme, shoot.jpeg), (Some(theme), true));
+            let shoot = look(&["--theme", word]).unwrap().shoot(ShotFormat::Jpeg);
+            assert_eq!((shoot.theme, shoot.format), (Some(theme), ShotFormat::Jpeg));
         }
         assert!(look(&["--theme", "dim"]).is_err());
     }

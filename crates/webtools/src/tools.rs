@@ -57,9 +57,10 @@ pub(crate) const URL_MAX: usize = 2_000;
 /// The most characters of a page's or a result's title.
 pub(crate) const TITLE_MAX: usize = 300;
 /// The most characters of any string in a tool's result but a page's `content`, which
-/// `max_length` bounds: the net under the caps each field gets where it is read.
+/// `max_length` bounds, and a screenshot's `svg`, which has a limit of its own: the net under the
+/// caps each field gets where it is read.
 pub(crate) const NET: usize = 4_000;
-/// `result` as JSON with every string but a page's top-level `content` cut to [`NET`]
+/// `result` as JSON with every string but a top-level `content` or `svg` cut to [`NET`]
 /// characters: the net under the caps each field gets where it is read, so a page that reaches
 /// a result by a way those miss still can't send megabytes. How many items a result lists is
 /// capped where they are typed ([`items::ITEMS_MAX`]), not here. The JSON is what the tool
@@ -78,7 +79,7 @@ pub fn netted<T: Serialize>(result: &T) -> Result<serde_json::Value> {
     let mut v = serde_json::to_value(result)?;
     match &mut v {
         serde_json::Value::Object(o) => (o.iter_mut())
-            .filter(|(k, _)| *k != "content")
+            .filter(|(k, _)| !matches!(k.as_str(), "content" | "svg"))
             .for_each(|(_, v)| net(v)),
         v => net(v),
     }
@@ -4462,7 +4463,7 @@ pub(crate) mod tests {
         assert!(!shown.chars().any(char::is_control), "{shown}");
         assert!(shown.contains(r"\u{1b}]52;c;aGk=\u{7}\u{9b}2J"), "{shown}");
     }
-    use crate::browser::Shoot;
+    use crate::browser::{SVG_ANSWER, SVG_FILE, Shoot, ShotFormat};
     use crate::failure::Reason;
     use crate::page::{Page, Picture, Tier};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5087,7 +5088,8 @@ pub(crate) mod tests {
                 width,
                 height,
                 cut: false,
-                left_out: None,
+                left_out: Vec::new(),
+                no_svg: None,
             })),
             ..Page::from_html(url, "<main class=\"panel\">CPU 41%</main>")
         }
@@ -5202,6 +5204,80 @@ pub(crate) mod tests {
         assert!(got.warnings[0].contains("HTTP 404"), "{:?}", got.warnings);
     }
 
+    /// [`pictured`], but of an SVG of `bytes` bytes.
+    pub(crate) fn drawn(url: &str, bytes: usize) -> Page {
+        let mut page = pictured(url, 600, 300);
+        let shot = page.shot.as_mut().expect("a picture");
+        shot.mime = "image/svg+xml";
+        shot.data = vec![b'<'; bytes];
+        page
+    }
+
+    fn as_svg(file: bool) -> Shoot {
+        Shoot {
+            selector: Some("svg".into()),
+            format: ShotFormat::Svg,
+            file,
+            ..Shoot::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_svg_is_in_the_answer_unless_it_goes_to_a_file() {
+        let url = "https://grafana.test/d/ops";
+        let w = web(vec![("grafana.test", drawn(url, NET + 100))]);
+        let got = w.screenshot(url, as_svg(false)).await.unwrap();
+        // Whole, past the cut that every other string gets.
+        let json = netted(&got).unwrap();
+        assert_eq!(json["svg"].as_str().unwrap().len(), NET + 100);
+        let got = w.screenshot(url, as_svg(true)).await.unwrap();
+        assert_eq!((got.svg, got.image.len()), (None, NET + 100));
+    }
+
+    #[tokio::test]
+    async fn an_svg_over_its_limit_is_unsupported() {
+        let url = "https://grafana.test/d/ops";
+        for (bytes, file, fits) in [
+            (SVG_ANSWER, false, true),
+            (SVG_ANSWER + 1, false, false),
+            (SVG_ANSWER + 1, true, true),
+            (SVG_FILE + 1, true, false),
+        ] {
+            let w = web(vec![("grafana.test", drawn(url, bytes))]);
+            match w.screenshot(url, as_svg(file)).await {
+                Ok(_) => assert!(fits, "{bytes} {file}"),
+                Err(e) => {
+                    let f = Failure::of(&e);
+                    assert!(!fits && f.code == Code::Unsupported, "{bytes} {file}: {f}");
+                    assert!(f.agent.unwrap().contains("PNG"));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_element_with_no_svg_says_why_once_the_page_is_no_wall() {
+        let url = "https://grafana.test/d/ops";
+        let mut page = drawn(url, 0);
+        page.shot.as_mut().unwrap().no_svg =
+            Some("it is a <canvas>, which holds only pixels".into());
+        let w = web(vec![("grafana.test", page.clone())]);
+        let f = Failure::of(&w.screenshot(url, as_svg(false)).await.unwrap_err());
+        assert_eq!(f.code, Code::Unsupported, "{f}");
+        assert!(f.message.contains("<canvas>"), "{f}");
+        assert!(f.agent.unwrap().contains("Take the PNG"));
+        // A sign-in page is still the user's to answer.
+        let wall = Page {
+            shot: page.shot,
+            ..signin()
+        };
+        let w = web(vec![("lista.mercadolivre.com.br", wall)]);
+        let e = (w.screenshot("https://lista.mercadolivre.com.br/ssd", as_svg(false)))
+            .await
+            .unwrap_err();
+        assert_eq!(Failure::of(&e).code, Code::NeedsUser);
+    }
+
     #[tokio::test]
     async fn a_wrong_size_selector_or_address_is_invalid_input() {
         let w = web(vec![]);
@@ -5220,6 +5296,11 @@ pub(crate) mod tests {
             },
             Shoot {
                 selector: Some("a".repeat(301)),
+                ..Shoot::default()
+            },
+            // An SVG is of one element.
+            Shoot {
+                format: ShotFormat::Svg,
                 ..Shoot::default()
             },
         ] {
