@@ -254,13 +254,15 @@ and only the redirects the tab may follow.
 - An address that ends in `.pdf` opens a tab only when there is an HTML page at it, as for a
   Wikipedia `File:` page. A redirect to a sign-in, an error page or no answer opens none.
 
-The addresses a site's file builds, such as a search's, are not asked about. The question is a
-request of its own, so a link that works only once is used up by it.
+The addresses a site's file builds or reads off its results, such as a search's or a hotel's page,
+are not asked about. The question is a request of its own, so a link that works only once is used
+up by it.
 
 A file can still reach your downloads when:
 
 - only your signed-in visit gets it, at an address that doesn't end in `.pdf`;
 - a page starts it itself, with a script, a `<meta>` or `Refresh` redirect, or an embedded frame;
+- its server sends no `Content-Type`, or one a browser has to guess from, such as `*/*`;
 - ssoxy can't ask: `web.quiet` is `false`, a proxy is set, the site is `"browser": "user"`, the
   address is on your machine or network, or no answer came within 5 seconds. An address that ends
   in `.pdf` opens no tab then.

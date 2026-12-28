@@ -25,13 +25,20 @@ leads, with no session (`Anonymous::landing`), and no tab opens for a file.** Th
   anything but the text it doesn't save, the images it decodes, JSON, XML and JavaScript. Sound
   and video count too: a tab plays them, and a download manager takes them;
 - an address whose path ends in `.pdf` with no HTML page at such a path: a sign-in in front of the
-  file, an error, a response with no `Content-Type`, or no look at all.
+  file, an error, a response of no known type, or no look at all. A redirect to another host the tab
+  may go to, such as `www` for the bare domain, keeps its page.
+
+A response with no `Content-Type`, one with no `/`, or `*/*` is taken for a page: Chromium sniffs
+those
+([`IsUnknownMimeType`](https://chromium.googlesource.com/chromium/src/+/main/net/base/mime_sniffer.cc))
+and shows what looks like one.
 
 The client's limits stay: public addresses only, redirects only inside the load's scope, and no
 request to a `"browser": "user"` site (ADR 0085) or for an action's page. Addresses a site file
-builds are not asked about (`Load::vetted`), so that searches pay nothing. The look reads headers
-only and has 5 s for all its redirects. It waits for no pace of its own, since it is part of the
-load the host was just paced for.
+builds, or reads off its results, are not asked about (`Load::vetted`), so that searches pay
+nothing. The look reads headers only and has 5 s for all its redirects. It waits for no pace of its
+own, since it is part of the load the host was just paced for. A tab the extension then closes
+without saying where it went still gets 25 s for that answer when the look found nothing.
 
 It is all in the binary: the installed extension is old, and a new one waits for a store review
 (ADR 0029).
@@ -67,11 +74,12 @@ A file can still reach the user's downloads when:
 - only the signed-in visit gets it, at a path that doesn't end in `.pdf`: the look sees a sign-in
   page or an error, and the tab gets the file;
 - the page starts it: a script, a `<meta>` or `Refresh` redirect, or a frame that holds a PDF;
+- the server names no type a browser knows, and the body is a file;
 - there is no look: `web.quiet: false`, a proxy, a `"browser": "user"` site, an address on the
   user's machine or network, or no answer in 5 s. A `.pdf` path is refused then, HTML or not.
 
 The look is a request, so a link that works once is used up by it. A `.pdf` address that shows its
-page only to a signed-in visitor, or moves to another host, is now refused.
+page only to a signed-in visitor, or moves to a host its tab may not go to, is now refused.
 
 The extension could close most of the first two cases: a rule on the tab that blocks a response
 whose headers say PDF or attachment (`declarativeNetRequest`'s `responseHeaders` condition, Chrome

@@ -43,9 +43,9 @@ const TITLE_WITHIN: usize = 64 << 10;
 const CONNECT: Duration = Duration::from_secs(10);
 /// How long a page has to arrive, as the browser's own [`LOAD`](crate::browser).
 pub(crate) const TOTAL: Duration = Duration::from_secs(25);
-/// How long [`Anonymous::landing`] has for all it asks: it reads headers only, and a tab of the
-/// user's browser waits for it (ADR 0096).
-const LOOK: Duration = Duration::from_secs(5);
+/// How long [`Anonymous::landing`] has for all it asks before a tab of the user's browser, which
+/// waits for it: it reads headers only (ADR 0096). Once the tab is gone it has [`TOTAL`].
+pub(crate) const LOOK: Duration = Duration::from_secs(5);
 
 /// The Chrome versions to send, from wreq-util's profiles. Older than the first is no browser a
 /// site still serves, and newer than the last is sent as the last: Chrome's TLS and HTTP/2
@@ -401,13 +401,14 @@ impl Quiet {
         request.send().await.map_err(|e| failed(at, &e))
     }
 
-    /// [`Anonymous::landing`], with [`LOOK`] for the whole of it.
+    /// [`Anonymous::landing`], with `within` for the whole of it.
     async fn land_anonymous(
         &self,
         url: &Url,
         scope: &Scope,
         walled: &Scope,
         paced: &Mutex<HashMap<String, Instant>>,
+        within: Duration,
     ) -> Result<Landing> {
         let follow = async {
             let mut at = url.clone();
@@ -423,20 +424,28 @@ impl Quiet {
                 let response = self.send(&self.anonymous, &at).await?;
                 let Some(to) = location(&response, &at)? else {
                     let ok = response.status().is_success();
+                    // With no type, one with no `/` or `*/*`, a browser sniffs the body and shows
+                    // what looks like a page (Chromium's `IsUnknownMimeType`).
                     let kind = (response.headers().get(wreq::header::CONTENT_TYPE))
                         .and_then(|v| v.to_str().ok())
                         .map(media_type)
-                        .filter(|k| !k.is_empty());
+                        .filter(|k| k.contains('/') && k != "*/*");
                     // A `.pdf` address has a page of its own only where HTML is said to be there:
-                    // not where it sends a visitor (a sign-in), nor with no type, which a browser
-                    // sniffs.
+                    // not where it sends a visitor (a sign-in), nor with no known type.
                     let paged = !pdf_path(url) || kind.is_some() && pdf_path(&at);
                     let kind = kind.unwrap_or_else(|| "text/html".to_owned());
                     return Ok(match response.status().as_u16() {
                         204 | 205 => Landing::NoPage,
                         _ if ok && kind.ends_with("pdf") => Landing::Pdf,
                         _ if is_attachment(&response) || ok && !shown(&kind) => Landing::NoPage,
-                        _ if at.host_str() != url.host_str() => Landing::At(at),
+                        _ if at.host_str() != url.host_str() => {
+                            // Such as `www` for the bare domain: the `.pdf` address has its page.
+                            let page = ok && pdf_path(url) && paged && kind.contains("html");
+                            match page && !response.headers().contains_key("refresh") {
+                                true => Landing::Moved(at),
+                                false => Landing::At(at),
+                            }
+                        }
                         // A `Refresh` header moves the page on, as a redirect would.
                         _ if ok && paged && kind.contains("html") => {
                             if response.headers().contains_key("refresh") {
@@ -470,7 +479,7 @@ impl Quiet {
             }
             bail!(too_many(url))
         };
-        match tokio::time::timeout(LOOK, follow).await {
+        match tokio::time::timeout(within, follow).await {
             Ok(found) => found,
             Err(_) => Err(anyhow!("{} timed out for the quiet client", short(url))),
         }
@@ -588,6 +597,9 @@ fn too_many(url: &Url) -> String {
 pub(crate) enum Landing {
     /// It goes to this address on another host.
     At(Url),
+    /// As `At`, for an address whose path ends in `.pdf`: the target was asked and has HTML at
+    /// such a path.
+    Moved(Url),
     /// It answers with a PDF.
     Pdf,
     /// It answers with another file to download, or with nothing: a browser shows no page of it.
@@ -612,8 +624,11 @@ impl Anonymous<'_> {
         scope: &Scope,
         walled: &Scope,
         paced: &Mutex<HashMap<String, Instant>>,
+        within: Duration,
     ) -> Result<Landing> {
-        self.0.land_anonymous(url, scope, walled, paced).await
+        self.0
+            .land_anonymous(url, scope, walled, paced, within)
+            .await
     }
 
     /// [`Quiet::fetch_anonymous`].

@@ -537,6 +537,8 @@ impl<B: Browse + 'static> Web<B> {
         let wait = (site.place.as_ref()).and_then(|p| p.ready.clone());
         let load = Load {
             ready: wait,
+            // The site's file read the address off its results, so no look before the tab.
+            vetted: true,
             ..Load::default()
         };
         let (got, page) = self
@@ -794,6 +796,8 @@ mod tests {
                  asked: its prices are for other nights"
             ]
         );
+        // The results and the place's page alike: their addresses are the site file's.
+        assert!(w.browser.vetted.lock().unwrap().iter().all(|v| *v));
     }
 
     /// The address the saved list gives Gran Chevalier Hotel, which the saved place page is for.
