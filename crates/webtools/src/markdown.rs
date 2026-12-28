@@ -26,6 +26,9 @@ pub enum Extract {
 pub struct Doc {
     pub title: String,
     pub markdown: String,
+    /// The page's main landmark shows no text or named picture: still loading, or drawn only for
+    /// a tab in front, so `markdown` may be only what surrounds it.
+    pub hollow: bool,
 }
 
 /// Elements that never carry content for a reader, dropped before anything else. Hidden ones
@@ -56,6 +59,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
         .and_then(|href| url.join(&href).ok())
         .filter(|base| !matches!(base.scheme(), "data" | "javascript"))
         .unwrap_or_else(|| url.clone());
+    keep_scripts_notes(&doc);
     doc.select(NOISE).remove();
     for d in drop {
         if let Some(found) = doc.try_select(d) {
@@ -66,6 +70,8 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     cap_columns(&doc);
     keep_table_cells(&doc);
     unhide_the_page(&doc);
+    unhide_labelled_images(&doc);
+    let hollow = hollow(&doc);
     lift_captions(&doc);
     absolutize(&doc, &base);
     name_links(&doc);
@@ -86,6 +92,28 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     Doc {
         title,
         markdown: to_markdown(&html),
+        hollow,
+    }
+}
+
+/// A component rendered by its server (a declarative shadow root) that draws nothing without
+/// its scripts says so in a `noscript`: that line stays where the component is, as a reader
+/// without scripts sees it, instead of an empty section.
+fn keep_scripts_notes(doc: &Document) {
+    for t in doc.select("template[shadowrootmode]").nodes() {
+        let content =
+            (t.element_ref().and_then(|e| e.template_contents)).and_then(|id| doc.tree.get(&id));
+        let note = content.and_then(|c| {
+            c.descendants_it()
+                .filter(|n| n.has_name("noscript"))
+                .map(|n| crate::dom::words(&n))
+                // Parsed with scripting on, so markup in it is text: only a plain line is kept.
+                .find(|s| s.to_lowercase().contains("javascript") && !s.contains('<'))
+        });
+        if let Some(note) = note {
+            // The noscript's raw text, without a tag, is HTML text as it stands.
+            Selection::from(*t).replace_with_html(format!("<p>{note}</p>"));
+        }
     }
 }
 
@@ -203,6 +231,34 @@ fn unhide_the_page(doc: &Document) {
             }
         }
     }
+}
+
+/// A `role=img` element names itself with `aria-label` and may hide all its parts from screen
+/// readers, as a price written as a symbol and digits does: those parts are what a person sees, so
+/// they stay. The label, an attribute, is no text. One that shows text of its own to a screen
+/// reader keeps its hidden parts hidden, so the two are never both in the page.
+fn unhide_labelled_images(doc: &Document) {
+    for img in doc.select("[role=img][aria-label]").nodes() {
+        let said = img.descendants_it().any(|n| {
+            n.is_text()
+                && !n.text().trim().is_empty()
+                && !(n.ancestors_it(None).take_while(|a| a.id != img.id))
+                    .any(|a| a.is("[aria-hidden=true]"))
+        });
+        if !said {
+            Selection::from(*img)
+                .select("[aria-hidden=true]")
+                .remove_attr("aria-hidden");
+        }
+    }
+}
+
+/// [`Doc::hollow`], read while the pictures are still there.
+fn hollow(doc: &Document) -> bool {
+    let main = doc.select("main, [role=main]");
+    main.exists()
+        && (main.nodes().iter()).all(|n| crate::dom::words(n).is_empty())
+        && !main.select("img[alt]:not([alt=''])").exists()
 }
 
 /// The readability extract's HTML and text length, when the page reads like an article.
@@ -598,6 +654,55 @@ mod tests {
         std::thread::spawn(move || sent.send(convert(&html, &url(), Extract::Page, &[]).markdown));
         let md = got.recv_timeout(std::time::Duration::from_secs(20));
         assert!(md.expect("the conversion hangs").contains("Prices"));
+    }
+
+    /// A store's price: the symbol and the digits hidden from screen readers, their label said
+    /// in an attribute.
+    #[test]
+    fn a_labelled_image_shows_what_it_hides_from_screen_readers() {
+        let md = convert(
+            "<body><p><s role=img aria-label='Antes: 3299 reais'><span aria-hidden=true>R$</span>\
+             <span aria-hidden=true>3.299</span></s></p>\
+             <p><span role=img aria-label='2745 reais'><meta itemprop=price content=2745>\
+             <span aria-hidden=true>R$</span><span aria-hidden=true>2.745</span></span></p>\
+             <p><span role=img aria-label='10 reais'><span>10 reais</span>\
+             <span aria-hidden=true>R$10</span></span></p>\
+             <p><span role=group aria-label='Slides'><span aria-hidden=true>copy</span></span></p></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        )
+        .markdown;
+        assert_eq!(md, "R\\$3.299\n\nR\\$2.745\n\n10 reais");
+    }
+
+    #[test]
+    fn a_component_that_needs_scripts_says_so_where_it_is() {
+        let doc = convert(
+            "<body><main><h2>Compatibility</h2><compat-table><template shadowrootmode=open>\
+             <style>p{}</style><p><noscript>Enable JavaScript to view this table.</noscript></p>\
+             </template></compat-table><noscript>Ative o JavaScript</noscript></main></body>",
+            &url(),
+            Extract::Page,
+            &[],
+        );
+        assert_eq!(
+            doc.markdown,
+            "## Compatibility\n\nEnable JavaScript to view this table."
+        );
+    }
+
+    #[test]
+    fn a_main_with_only_a_spinner_is_hollow() {
+        let hollow = |body: &str| convert(body, &url(), Extract::Auto, &[]).hollow;
+        assert!(hollow(
+            "<main><div role=progressbar><svg></svg></div></main><div>Contact us</div>"
+        ));
+        assert!(!hollow("<main><p>No results for kettle.</p></main>"));
+        assert!(!hollow(
+            "<main><img src=m.png alt='Map of the store'></main>"
+        ));
+        assert!(!hollow("<body><p>A page with no landmarks.</p></body>"));
     }
 
     #[test]

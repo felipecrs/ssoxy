@@ -209,8 +209,10 @@ render it. ssoxy fetches it with a plain HTTP request that has the TLS and HTTP/
 the headers of a Chrome (the version nearest your installed browser's, at most Chrome 149), and
 reads the response as it reads a browser's DOM. ssoxy's own browser starts only for a page that
 says in its markup that its scripts draw it (a `<noscript>` that asks for JavaScript, or an empty
-app root with scripts to fill it, and no text of its own), and for a site whose file says
-`"render": true` ([the catalog format](/web/sites/)). A short page, a page of no results and a
+app root with scripts to fill it, and next to no text of its own), and for a site whose file says
+`"render": true` ([the catalog format](/web/sites/)). On a page with under 2,000 characters of
+text, a footer doesn't count against a `<noscript>` in `main` that asks for JavaScript, or an empty
+custom element there with a module script. A short page, a page of no results and a
 blank page load once, in the quiet fetch. Each answer's `via.tiers` says which loaded
 its pages: `quiet`, `browser`, or both.
 ([ADR 0058](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0058-quiet-fetch.md).)
@@ -245,7 +247,8 @@ nothing to protect, so ssoxy reads a page of a site you haven't allowed that way
 nothing:
 
 - It tries [the quiet fetch](#the-quiet-fetch). When the page needs its scripts (a `<noscript>` that
-  asks for JavaScript, an empty app root, or a site whose file says `"render": true` or `scroll`),
+  asks for JavaScript, an empty app root or custom element, as above, or a site whose file says
+  `"render": true` or `scroll`),
   ssoxy's own headless browser loads it in a private context with no cookies. The catalog's sites
   are read this way too until you allow them.
 - It sends no cookie, to any host, and reaches only public addresses: the loopback, private ranges,

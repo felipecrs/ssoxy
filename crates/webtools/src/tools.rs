@@ -2741,6 +2741,18 @@ impl<B: Browse> Web<B> {
                     crate::page::short(r.url.as_str())
                 ));
             }
+            if r.doc.hollow {
+                // Only the first part lists `products`.
+                let held = match start_index == 0 && !r.products.0.is_empty() {
+                    true => " `products` lists what the page's data holds.",
+                    false => "",
+                };
+                note(format!(
+                    "{}: the page's main part shows no text (its scripts hadn't drawn it), so \
+                     `content` may be only what surrounds it.{held}",
+                    r.url.host_str().unwrap_or_default()
+                ));
+            }
             let total = r.doc.markdown.chars().count();
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length);
             let (products, products_total) = match start_index {
@@ -2884,6 +2896,15 @@ impl<B: Browse> Web<B> {
             }
             _ => items::products(products, page.host(), Default::default()),
         };
+        // Results a tab in the background never drew: the site's definition reads them from the
+        // page's data, as `products` does.
+        let products = match self.sites.owner(&page.url) {
+            Some(s) if doc.hollow && products.0.is_empty() => {
+                let found = s.read(&page, "").map(|(items, _)| items);
+                items::products(found.unwrap_or_default(), &s.id, s.style_of(false))
+            }
+            _ => products,
+        };
         Ok(Rendered {
             products,
             listed: items::hits(listed),
@@ -2907,6 +2928,7 @@ impl<B: Browse> Web<B> {
                     doc: markdown::Doc {
                         title: String::new(),
                         markdown: String::new(),
+                        hollow: false,
                     },
                     products: (Vec::new(), 0),
                     listed: items::hits(items),
@@ -3242,6 +3264,7 @@ impl<B: Browse> Web<B> {
                 doc: markdown::Doc {
                     title: String::new(),
                     markdown: String::new(),
+                    hollow: false,
                 },
                 products: (Vec::new(), 0),
                 listed: items::hits(items),
@@ -5208,6 +5231,28 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(Failure::of(&e).code, Code::InvalidInput);
         assert!(loads(&w).is_empty());
+    }
+
+    /// A search page whose cards a background tab never drew: only the spinner and the footer
+    /// show. `fetch` says so, and lists what the page's data holds, as `products` reads it.
+    #[tokio::test]
+    async fn a_search_page_that_drew_nothing_warns_and_lists_its_data() {
+        let url = "https://lista.mercadolivre.com.br/dps-175v";
+        let mut page = fixture("mercadolivre.html", url);
+        page.html = page
+            .html
+            .replace("</body>", "<div>Sobre o Mercado Livre</div></body>");
+        let w = web(vec![("lista.mercadolivre.com.br", page)]);
+        let got = w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+        assert_eq!(got.content, "Sobre o Mercado Livre");
+        assert!(got.products_total > Some(0), "{:?}", got.products_total);
+        assert!(
+            got.warnings
+                .iter()
+                .any(|w| w.contains("main part shows no text")),
+            "{:?}",
+            got.warnings
+        );
     }
 
     /// What each command prints with `--json` is the envelope the golden files say (ADR 0038).
