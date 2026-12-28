@@ -8,8 +8,9 @@
 //! its 15-page set against 73% for dom_smoothie alone.
 use dom_query::{Document, NodeRef, Selection};
 use htmd::element_handler::{Context, ContextKind, Element, HandlerResult, Handlers};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write;
+use std::hash::{Hash, Hasher};
 use url::Url;
 
 /// What [`convert`] keeps.
@@ -53,6 +54,8 @@ const MIN_ARTICLE: usize = 500;
 /// under its block none reaches what the blocks share. It can cut shallower ones too, but there
 /// identical blocks are as likely a promo's. Looking twice as deep bounds the work.
 const OUT_OF_REACH: usize = 4;
+/// A picture and its caption, and not a quote, a table or code put in a `figure`.
+const PICTURE: &str = "figure:not(:has(pre, table, blockquote, ul, ol))";
 
 /// `html` as Markdown, without what `drop`'s selectors match.
 pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc {
@@ -270,80 +273,136 @@ fn hollow(doc: &Document) -> bool {
         && !main.select("img[alt]:not([alt=''])").exists()
 }
 
+/// The article's runs of paragraphs as a page, and the longest paragraph of each.
+type Runs = (String, Vec<String>);
+
 /// The extract `html`, or what readability makes of `runs` alone when that holds all of it and
 /// more. Read by itself, nothing around the runs can come with them.
-fn with_runs(html: String, runs: Option<String>, url: &Url) -> String {
-    let Some(runs) = runs else {
+fn with_runs(html: String, runs: Option<Runs>, url: &Url) -> String {
+    let Some((runs, each)) = runs else {
         return html;
     };
     let had = texts(&html);
     (article(&Document::from(runs), url).map(|(all, _)| all))
-        .filter(|all| had.is_subset(&texts(all)))
+        .filter(|all| {
+            // Every run, too: one that readability drops would be left out unsaid.
+            let kept = paragraphs(all);
+            had.is_subset(&texts(all)) && each.iter().all(|p| kept.contains(p))
+        })
         .unwrap_or(html)
 }
 
-/// A page of the article's runs of paragraphs, when readability would keep only one of them: each
-/// is too far down wrappers of its own. They are those of sibling `div`s that lead down to theirs
-/// through the very same elements, alike in name and attributes (a promo's or a comment list's
-/// differ), where the extract `html` holds one of them.
-fn alike_runs(doc: &Document, html: &str) -> Option<String> {
-    let had: HashSet<String> = (Document::fragment(html).select("p").nodes().iter())
-        .map(|p| p.text().trim().to_owned())
-        .collect();
-    let holds = |run: &NodeRef| {
-        (run.element_children().into_iter())
-            .filter(|c| c.has_name("p"))
-            .map(|p| p.text().trim().to_owned())
-            .max_by_key(String::len)
-            .is_some_and(|p| had.contains(&p))
-    };
-    doc.select("*").nodes().iter().find_map(|parent| {
+/// A page of the article's runs of paragraphs, when readability would keep only some of them:
+/// each is too far down wrappers of its own. They are those under sibling `div`s that lead down
+/// to theirs through the very same elements, alike in name and attributes (a promo's or a
+/// comment list's differ), where the extract `html` holds one of them.
+fn alike_runs(doc: &Document, html: &str) -> Option<Runs> {
+    let had = paragraphs(html);
+    let holds = |(_, run): &(usize, NodeRef)| longest(run).is_some_and(|p| had.contains(&p));
+    let found = doc.select("*").nodes().iter().find_map(|parent| {
         let mut blocks = parent.element_children();
         blocks.retain(|c| c.has_name("div"));
         if blocks.len() < 2 {
             return None;
         }
-        let mut alike: BTreeMap<String, Vec<NodeRef>> = BTreeMap::new();
-        for (run, way) in blocks.into_iter().filter_map(run) {
-            alike.entry(way).or_default().push(run);
-        }
-        // One the extract holds and one it lacks: else there is nothing to add.
-        let runs =
-            (alike.into_values()).find(|runs| runs.iter().any(holds) && !runs.iter().all(holds))?;
-        let runs: String = runs.iter().map(|run| run.html().to_string()).collect();
-        Some(format!("<article>{runs}</article>"))
-    })
-}
-
-/// The element [`OUT_OF_REACH`] or more levels under `block` whose own paragraphs hold the most
-/// text, and the way down to it: the name and attributes of each element from it to `block`. Bare
-/// `div`s tell nothing apart, so a way with no class or `data-` attribute is none.
-fn run(block: NodeRef<'_>) -> Option<(NodeRef<'_>, String)> {
-    let mut level = vec![block];
-    let mut most: Option<(usize, usize, NodeRef)> = None;
-    for depth in 0..=2 * OUT_OF_REACH {
-        for n in &level {
-            let len: usize = (n.element_children().iter())
-                .filter(|c| c.has_name("p"))
-                .map(|p| p.text().trim().len())
-                .sum();
-            if len > most.map_or(0, |(len, ..)| len) {
-                most = Some((len, depth, *n));
+        // Each way's runs, in document order, with the block each is in.
+        let mut alike: BTreeMap<u64, Vec<(usize, NodeRef)>> = BTreeMap::new();
+        for (i, block) in blocks.into_iter().enumerate() {
+            for (run, way) in runs(block) {
+                alike.entry(way).or_default().push((i, run));
             }
         }
-        level = level.iter().flat_map(NodeRef::element_children).collect();
+        // Of more than one block, one the extract holds and one it lacks: else there is
+        // nothing to add. Of several such, the one with the most text, which holds the others.
+        let found = (alike.into_values())
+            .filter(|a| a[0].0 != a[a.len() - 1].0 && a.iter().any(holds) && !a.iter().all(holds))
+            .max_by_key(|a| a.iter().map(|(_, run)| run.text().len()).sum::<usize>())?;
+        let found: Vec<NodeRef> = found.into_iter().map(|(_, run)| run).collect();
+        // The first parent with such runs decides: a part of them would be no whole article.
+        Some(reads_on(parent, &found).then(|| {
+            let page: String = found.iter().map(|run| run.html().to_string()).collect();
+            let each = found.iter().filter_map(longest).collect();
+            (format!("<article>{page}</article>"), each)
+        }))
+    });
+    found.flatten()
+}
+
+/// Each element [`OUT_OF_REACH`] or more levels under `block` with paragraphs of its own, and
+/// the way down to it: a hash of the name and attributes of each element from `block` to it.
+/// Bare `div`s tell nothing apart, so a way with no class or `data-` attribute is none.
+fn runs(block: NodeRef<'_>) -> Vec<(NodeRef<'_>, u64)> {
+    let mut found = Vec::new();
+    let mut level = vec![(block, DefaultHasher::new(), false)];
+    for depth in 0..=2 * OUT_OF_REACH {
+        let mut below = Vec::new();
+        for (n, mut way, mut named) in level {
+            if let Some(e) = n.element_ref() {
+                e.name.local.hash(&mut way);
+                for a in &e.attrs {
+                    named |= a.name.local.starts_with("data-")
+                        || (&*a.name.local == "class" && !a.value.trim().is_empty());
+                    a.name.local.hash(&mut way);
+                    a.value.hash(&mut way);
+                }
+            }
+            if depth >= OUT_OF_REACH && named && longest(&n).is_some() {
+                found.push((n, way.finish()));
+            }
+            if depth < 2 * OUT_OF_REACH {
+                let children = n.element_children().into_iter();
+                below.extend(children.map(|c| (c, way.clone(), named)));
+            }
+        }
+        level = below;
     }
-    let (_, depth, run) = most.filter(|&(_, depth, _)| depth >= OUT_OF_REACH)?;
-    let (mut way, mut named) = (String::new(), false);
-    for n in std::iter::successors(Some(run), NodeRef::parent).take(depth + 1) {
-        let _ = write!(way, "<{}", n.node_name().unwrap_or_default());
-        for a in n.attrs() {
-            named |= a.name.local.starts_with("data-")
-                || (&*a.name.local == "class" && !a.value.trim().is_empty());
-            let _ = write!(way, " {}={:?}", a.name.local, &*a.value);
+    found
+}
+
+/// Whether `runs` read on from one another: in document order, no text lies between the first
+/// and the last outside them, but what is no text of the article's, [`FURNITURE`] and pictures
+/// with their captions.
+fn reads_on(parent: &NodeRef, runs: &[NodeRef]) -> bool {
+    let aside = Selection::from(*parent);
+    let aside: HashSet<_> = [FURNITURE, PICTURE]
+        .iter()
+        .flat_map(|s| aside.select(s).nodes().to_vec())
+        .map(|n| n.id)
+        .collect();
+    let ids: HashSet<_> = runs.iter().map(|run| run.id).collect();
+    let mut left = ids.len();
+    let mut stack = vec![*parent];
+    while let Some(n) = stack.pop() {
+        if ids.contains(&n.id) {
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        } else if n.is_text() {
+            if left < ids.len() && !n.text().trim().is_empty() {
+                break;
+            }
+        } else if !aside.contains(&n.id) {
+            stack.extend(n.children_it(true));
         }
     }
-    named.then_some((run, way))
+    left == 0
+}
+
+/// The text of the longest of `n`'s own paragraphs, which tells whether an extract holds it.
+fn longest(n: &NodeRef) -> Option<String> {
+    (n.element_children().into_iter())
+        .filter(|c| c.has_name("p"))
+        .map(|p| p.text().trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .max_by_key(String::len)
+}
+
+/// The text of each paragraph in `html`.
+fn paragraphs(html: &str) -> HashSet<String> {
+    (Document::fragment(html).select("p").nodes().iter())
+        .map(|p| p.text().trim().to_owned())
+        .collect()
 }
 
 /// What an extract says, one entry a text node.
@@ -600,6 +659,11 @@ mod tests {
             let md = article_of(&blocks);
             assert!(md.contains("First 9:") && !md.contains("Promo"), "{md}");
         }
+        // Nor two chains within one block: what is gathered is under sibling blocks.
+        let chain = &["grid", "item", "text"];
+        let chains = run_block("First", 8, chain) + &run_block("Promo", 2, chain);
+        let md = article_of(&format!("<div><div class='layout'>{chains}</div></div>"));
+        assert!(md.contains("First 8:") && !md.contains("Promo"), "{md}");
     }
 
     #[test]
@@ -612,6 +676,67 @@ mod tests {
         );
         let md = article_of(&(first + &run_block("Second", 6, &WRAPPERS)));
         assert!(md.contains("Lede:") && md.contains("First 6:"), "{md}");
+    }
+
+    #[test]
+    fn an_article_in_sections_of_runs_keeps_every_run() {
+        // One run clearly the largest in each section.
+        let section = |s: &str| {
+            let runs = run_block(&format!("{s}a"), 8, &WRAPPERS)
+                + &run_block(&format!("{s}b"), 2, &WRAPPERS)
+                + &run_block(&format!("{s}c"), 2, &WRAPPERS);
+            format!("<div class='section'>{runs}</div>")
+        };
+        let md = article_of(&(section("S1") + &section("S2")));
+        let at = ["S1a 8:", "S1b 2:", "S1c 2:", "S2a 8:", "S2b 2:", "S2c 2:"].map(|p| md.find(p));
+        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{md}");
+    }
+
+    #[test]
+    fn runs_with_text_between_them_are_left_as_readability_reads_them() {
+        let around = |between: String| {
+            let first = run_block("First", 6, &WRAPPERS);
+            article_of(&(first + &between + &run_block("Third", 6, &WRAPPERS)))
+        };
+        let linked = "<p><a href='/more'>Read more about the charges, the firm and its \
+                      directors in our other coverage.</a></p>";
+        // Other wrappers, a shallow paragraph, a list, a headline, and a paragraph in the very
+        // same wrappers that readability takes for links: gathering would skip each unsaid.
+        for between in [
+            run_block("Second", 6, &["layout", "grid", "item", "quote"]),
+            "<div><p>Second: a short turn.</p></div>".into(),
+            "<div><ul><li>Second: a listed point.</li></ul></div>".into(),
+            "<div><h2>Second: what happened next</h2></div>".into(),
+            run_block("Second", 0, &WRAPPERS).replacen(
+                "<div class='text'>",
+                &format!("<div class='text'>{linked}"),
+                1,
+            ),
+        ] {
+            let md = around(between);
+            assert!(
+                !(md.contains("First 1:") && md.contains("Third 1:")),
+                "{md}"
+            );
+        }
+        // A picture and its caption are not the article's text.
+        let md = around(
+            "<div><figure><img src='a.png' alt='Office'><span>Reuters</span>\
+             <figcaption><p>The firm's office.</p></figcaption></figure></div>"
+                .into(),
+        );
+        assert!(md.contains("First 1:") && md.contains("Third 1:"), "{md}");
+    }
+
+    #[test]
+    fn what_readability_drops_inside_a_run_does_not_stop_the_gathering() {
+        let boxed = run_block("Third", 6, &WRAPPERS).replacen(
+            "<div class='text'>",
+            "<div class='text'><aside><p>Sign up for our newsletter.</p></aside>",
+            1,
+        );
+        let md = article_of(&(run_block("First", 6, &WRAPPERS) + &boxed));
+        assert!(md.contains("First 6:") && md.contains("Third 6:"), "{md}");
     }
 
     #[test]
