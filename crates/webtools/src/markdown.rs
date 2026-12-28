@@ -166,8 +166,8 @@ fn keep_table_cells(doc: &Document) {
 
 /// Puts each caption above its table. htmd converts a table that has headers and no rows twice,
 /// caption and all, so tables nested in captions took 2^depth and hung the call.
-// TODO: file this with htmd and link the issue here; remove once it converts a caption once:
-// https://github.com/letmutex/htmd/blob/96d3cd6334d497a331481c5c46d050c301d8aa3c/src/element_handler/table.rs#L47-L55
+// TODO: remove once htmd converts a caption once and ssoxy uses that release:
+// https://github.com/letmutex/htmd/issues/187
 fn lift_captions(doc: &Document) {
     for caption in doc.select("table > caption").nodes() {
         if let Some(table) = caption.parent() {
