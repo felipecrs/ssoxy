@@ -71,7 +71,7 @@ rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled
 
 # Signalling ssoxy in tests/e2e.rs and tests/signals.rs.
 [target.'cfg(unix)'.dev-dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 # Typing Ctrl-C into a console in tests/e2e.rs and tests/signals.rs, with the version core uses.
 [target.'cfg(windows)'.dev-dependencies]

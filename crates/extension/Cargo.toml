@@ -19,7 +19,7 @@ ssoxy-core = { workspace = true }
 ssoxy-endpoint = { workspace = true }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-std", "io-util", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["rt", "macros", "net", "io-std", "io-util", "sync", "time"] }
 url = "2.5.9"
 # Messages to and from the browser extension are native-messaging JSON.
 serde = { version = "1.0.230", features = ["derive"] }
@@ -33,7 +33,7 @@ dirs = "7.0.0"
 # The host's socket directory, /run/user/<uid>, needs the user ID, and on macOS the browser that
 # started the host is named by proc_pidpath (src/host.rs).
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 # The extension's named pipe: an ACL naming only the current user, the owner check, and the
 # registry key the browser reads; the browser that started the host (src/win.rs).

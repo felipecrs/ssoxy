@@ -30,7 +30,7 @@ egui_software_backend = { version = "=0.0.3", default-features = false, features
 
 # The overlay's endpoint is a Unix socket in a private directory, whose peer's user is checked.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 # The overlay's endpoint is a named pipe that only this user can open, and its window is a layered
 # window (what the card is drawn into, per pixel).
