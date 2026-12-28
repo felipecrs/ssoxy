@@ -71,7 +71,8 @@ and the call goes on after their yes; without a host that can ask, `site_not_all
 with the click in `user`. An agent connected to `ssoxy mcp` asks with the tool `request_access`,
 every site in one call, which the person answers; `status` says beforehand what would fail, and
 afterwards what was refused. `ssoxy request` and `ssoxy run` wait for it too, up to five minutes, when
-somebody can be told (a terminal, a notification or a dialog): an agent that runs them through pipes
+somebody can be told (a terminal, a notification or a dialog). So does `ssoxy web` for a page that
+needs the person's session: ssoxy's card offers **Allow**. An agent that runs these through pipes
 passes `--ask never` (and `--notify never` as well if it wants no card either) and gets
 `site_not_allowed` at once. It never looks for another way around a check by itself, and
 neither should the agent before the person has answered: ask them, name the site, then call
