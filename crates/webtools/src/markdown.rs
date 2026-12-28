@@ -6,7 +6,7 @@
 //! extract holds a fair share of the page's text: the "gated" method of
 //! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
 //! its 15-page set against 73% for dom_smoothie alone.
-use dom_query::{Document, NodeRef, Selection};
+use dom_query::{Document, NodeId, NodeRef, Selection};
 use htmd::element_handler::{Context, ContextKind, Element, HandlerResult, Handlers};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
@@ -54,7 +54,8 @@ const MIN_ARTICLE: usize = 500;
 /// under its block none reaches what the blocks share. It can cut shallower ones too, but there
 /// identical blocks are as likely a promo's. Looking twice as deep bounds the work.
 const OUT_OF_REACH: usize = 4;
-/// What is the article's text even in a `figure`, whose other words are credits and labels.
+/// What is the article's text even in a `figure` with a picture, whose other words are its
+/// credit and labels.
 const PROSE: [&str; 6] = ["p", "ul", "ol", "blockquote", "table", "pre"];
 
 /// `html` as Markdown, without what `drop`'s selectors match.
@@ -83,6 +84,8 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     let hollow = hollow(&doc);
     lift_captions(&doc);
     absolutize(&doc, &base);
+    // Noted while the pictures are still there.
+    let pictured = pictured(&doc);
     name_links(&doc);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
@@ -90,7 +93,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
         .flatten()
         .filter(|&(_, len)| len >= MIN_ARTICLE)
         // Read now, before the page's furniture goes.
-        .map(|(html, len)| (alike_runs(&doc, &html), html, len));
+        .map(|(html, len)| (alike_runs(&doc, &html, &pictured), html, len));
     doc.select(FURNITURE).remove();
     crate::page::remove_page_header_footer(&doc);
     let page_html = doc.select("body").html().to_string();
@@ -296,7 +299,7 @@ fn with_runs(html: String, runs: Option<Runs>, url: &Url) -> String {
 /// each is too far down wrappers of its own. They are those under sibling `div`s that lead down
 /// to theirs through the very same elements, alike in name and attributes (a promo's or a
 /// comment list's differ), where the extract `html` holds one of them.
-fn alike_runs(doc: &Document, html: &str) -> Option<Runs> {
+fn alike_runs(doc: &Document, html: &str, pictured: &HashSet<NodeId>) -> Option<Runs> {
     let had = paragraphs(html);
     let holds = |(_, run): &(usize, NodeRef)| longest(run).is_some_and(|p| had.contains(&p));
     let found = doc.select("*").nodes().iter().find_map(|parent| {
@@ -319,7 +322,7 @@ fn alike_runs(doc: &Document, html: &str) -> Option<Runs> {
             .max_by_key(|a| a.iter().map(|(_, run)| run.text().len()).sum::<usize>())?;
         let found: Vec<NodeRef> = found.into_iter().map(|(_, run)| run).collect();
         // The first parent with such runs decides: a part of them would be no whole article.
-        Some(reads_on(parent, &found).then(|| {
+        Some(reads_on(parent, &found, pictured).then(|| {
             let page: String = found.iter().map(|run| run.html().to_string()).collect();
             let each = found.iter().filter_map(longest).collect();
             (format!("<article>{page}</article>"), each)
@@ -359,29 +362,40 @@ fn runs(block: NodeRef<'_>) -> Vec<(NodeRef<'_>, u64)> {
     found
 }
 
+/// The `figure`s that hold a picture.
+fn pictured(doc: &Document) -> HashSet<NodeId> {
+    let (mut seen, mut figures) = (HashSet::new(), HashSet::new());
+    for img in doc.select("img").nodes() {
+        // Up to its figure, or to where another picture's way up has been.
+        let up = img.ancestors_it(None).take_while(|a| seen.insert(a.id));
+        figures.extend(up.filter(|a| a.has_name("figure")).take(1).map(|a| a.id));
+    }
+    figures
+}
+
 /// Whether `runs` read on from one another: in document order, no text lies between the first
-/// and the last outside them, but [`FURNITURE`]'s, a caption's, and in a `figure` what is no
-/// [`PROSE`].
-fn reads_on(parent: &NodeRef, runs: &[NodeRef]) -> bool {
+/// and the last outside them, but [`FURNITURE`]'s, a caption's, and in a `pictured` figure
+/// what is no [`PROSE`].
+fn reads_on(parent: &NodeRef, runs: &[NodeRef], pictured: &HashSet<NodeId>) -> bool {
     let furniture = Selection::from(*parent).select(FURNITURE);
     let furniture: HashSet<_> = furniture.nodes().iter().map(|n| n.id).collect();
     let ids: HashSet<_> = runs.iter().map(|run| run.id).collect();
     let mut left = ids.len();
-    // Each node, and whether it is in a picture's part of a `figure`.
+    // Each node, and whether its text is a picture's credit or label.
     let mut stack = vec![(*parent, false)];
-    while let Some((n, picture)) = stack.pop() {
+    while let Some((n, credit)) = stack.pop() {
         if ids.contains(&n.id) {
             left -= 1;
             if left == 0 {
                 break;
             }
         } else if n.is_text() {
-            if left < ids.len() && !picture && !n.text().trim().is_empty() {
+            if left < ids.len() && !credit && !n.text().trim().is_empty() {
                 break;
             }
         } else if !furniture.contains(&n.id) && !n.has_name("figcaption") {
-            let picture = n.has_name("figure") || picture && !PROSE.iter().any(|p| n.has_name(p));
-            stack.extend(n.children_it(true).map(|c| (c, picture)));
+            let credit = pictured.contains(&n.id) || credit && !PROSE.iter().any(|p| n.has_name(p));
+            stack.extend(n.children_it(true).map(|c| (c, credit)));
         }
     }
     left == 0
@@ -706,6 +720,8 @@ mod tests {
             "<div><ul><li>Second: a listed point.</li></ul></div>".into(),
             "<div><h2>Second: what happened next</h2></div>".into(),
             "<div><figure><p>Second: a line set in a figure.</p></figure></div>".into(),
+            "<div><figure><div>Second: a line loose in a figure.</div></figure></div>".into(),
+            "<div><figure><img src='a.png'><p>Second: under a picture.</p></figure></div>".into(),
             run_block("Second", 0, &WRAPPERS).replacen(
                 "<div class='text'>",
                 &format!("<div class='text'>{linked}"),
@@ -718,13 +734,27 @@ mod tests {
                 "{md}"
             );
         }
-        // A picture and its caption are not the article's text.
-        let md = around(
+        // A picture, its credit and caption, and furniture are not the article's text.
+        for between in [
             "<div><figure><img src='a.png' alt='Office'><span>Reuters</span>\
-             <figcaption><p>The firm's office.</p></figcaption></figure></div>"
-                .into(),
-        );
-        assert!(md.contains("First 1:") && md.contains("Third 1:"), "{md}");
+             <figcaption><p>The firm's office.</p></figcaption></figure></div>",
+            "<div><aside><p>Sign up for our newsletter.</p></aside></div>",
+        ] {
+            let md = around(between.into());
+            assert!(md.contains("First 1:") && md.contains("Third 1:"), "{md}");
+        }
+    }
+
+    #[test]
+    fn of_runs_inside_runs_the_outer_ones_are_gathered() {
+        // The quotes are runs of their own, with the runs' text between them.
+        let quoting = |name: &str| {
+            let quote = format!("<blockquote><p>{name}: we will answer it all.</p></blockquote>");
+            let text = "<div class='text'>";
+            run_block(name, 6, &WRAPPERS).replacen(text, &format!("{text}{quote}"), 1)
+        };
+        let md = article_of(&(quoting("First") + &quoting("Third")));
+        assert!(md.contains("First 6:") && md.contains("Third 6:"), "{md}");
     }
 
     #[test]
