@@ -18,6 +18,7 @@ pub mod items;
 pub mod markdown;
 pub mod mcp;
 pub mod page;
+pub mod pdf;
 pub mod proto;
 mod quiet;
 mod schema;
