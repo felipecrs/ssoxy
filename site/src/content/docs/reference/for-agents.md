@@ -72,7 +72,8 @@ with the click in `user`. An agent connected to `ssoxy mcp` asks with the tool `
 every site in one call, which the person answers; `status` says beforehand what would fail, and
 afterwards what was refused. `ssoxy request` and `ssoxy run` wait for it too, up to five minutes, when
 somebody can be told (a terminal, a notification or a dialog). So does `ssoxy web` for a page that
-needs the person's session: ssoxy's card offers **Allow**. An agent that runs these through pipes
+needs the person's session: they allow the site in the extension, or with **Allow** on ssoxy's card
+when ssoxy's own browser loads the page. An agent that runs these through pipes
 passes `--ask never --notify never` and is answered at once, with `site_not_allowed` or
 `needs_user`. It never looks for another way around a check by itself, and neither should the agent
 before the person has answered: ask them, name the site, then call again.
