@@ -627,9 +627,15 @@ impl std::fmt::Display for Granted {
 impl std::error::Error for Granted {}
 
 /// Adds `text` to the running tool call's answer, as a note for the agent: a fallback it should
-/// know about. Outside a tool call, nowhere.
+/// know about. A call that loads two pages of a site would say it twice: once is enough. Outside a
+/// tool call, nowhere.
 pub(crate) fn note(text: String) {
-    let _ = NOTICES.try_with(|n| n.borrow_mut().push(text));
+    let _ = NOTICES.try_with(|n| {
+        let mut n = n.borrow_mut();
+        if !n.contains(&text) {
+            n.push(text);
+        }
+    });
 }
 
 /// Runs `call` as a tool call does, and gives what it [`note`]d with its result.
@@ -905,9 +911,16 @@ pub struct SiteSearched {
     #[serde(skip_serializing_if = "is_zero")]
     pub dropped: usize,
     /// The results page as Markdown, when the site lists its results in no structured form.
-    /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
+    /// Up to 5,000 characters: `next_start_index` says when there is more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// The whole page's length in characters, with `content`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_length: Option<usize>,
+    /// `content` stops before the page's end: `fetch` the `url` with this as `start_index` to
+    /// read on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_start_index: Option<usize>,
     /// How the pages were loaded.
     pub via: Loaded,
     /// Something to know about this run, said once.
@@ -2993,13 +3006,8 @@ impl<B: Browse> Web<B> {
                 {
                     let skip = (want - tool) * RESULTS;
                     let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
-                    let content = (!structured)
-                        .then(|| {
-                            markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
-                                .0
-                                .to_owned()
-                        })
-                        .filter(|c| !c.is_empty());
+                    let text = (!structured && !r.doc.markdown.is_empty())
+                        .then(|| markdown::window(&r.doc.markdown, 0, SITE_CONTENT));
                     return Ok(SiteSearched {
                         site: name,
                         url: crate::page::address(&r.url, URL_MAX),
@@ -3013,7 +3021,9 @@ impl<B: Browse> Web<B> {
                         one_page,
                         past_end: false,
                         dropped,
-                        content,
+                        content: text.map(|(part, _)| part.to_owned()),
+                        total_length: text.map(|_| r.doc.markdown.chars().count()),
+                        next_start_index: text.and_then(|(_, next)| next),
                         via: self.loaded().await,
                         warnings: self.warnings(),
                     });
@@ -3041,6 +3051,8 @@ impl<B: Browse> Web<B> {
                 past_end: tool > 0,
                 dropped,
                 content: None,
+                total_length: None,
+                next_start_index: None,
                 via: self.loaded().await,
                 warnings: self.warnings(),
             })
@@ -3758,6 +3770,12 @@ impl SiteSearched {
         if let Some(c) = &self.content {
             out += &format!("\n{c}");
         }
+        if let (Some(next), Some(total)) = (self.next_start_index, self.total_length) {
+            out += &format!(
+                "\n\n---\nCharacters 0-{next} of {total}. For more, call fetch with `{url}` and \
+                 start_index={next}."
+            );
+        }
         if self.dropped > 0 {
             out += &format!(
                 "\n\nThe site's pages listed {} more, past the {} of each ssoxy keeps.",
@@ -3996,14 +4014,19 @@ fn merge<T>(lists: Vec<Vec<T>>, sort: Sort, price: impl Fn(&T) -> Option<f64>) -
         out.extend(lists.iter_mut().filter_map(Iterator::next));
     }
     if sort == Sort::Price {
-        out.sort_by(|a, b| match (price(a), price(b)) {
-            (Some(a), Some(b)) => a.total_cmp(&b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        });
+        out.sort_by(|a, b| by_price(price(a), price(b)));
     }
     out
+}
+
+/// The order of `sort: price`: cheapest first, those without a price last.
+fn by_price(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a.total_cmp(&b),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
 }
 
 /// What a question to the user says of the wait that follows: `once`, for the time `left`, or to
@@ -4240,6 +4263,8 @@ pub(crate) mod tests {
             past_end: false,
             dropped: 0,
             content: Some(long.clone()),
+            total_length: None,
+            next_start_index: None,
             warnings: Vec::new(),
         };
         let json = netted(&got).unwrap();
@@ -4326,6 +4351,8 @@ pub(crate) mod tests {
                 past_end: false,
                 dropped: 0,
                 content: None,
+                total_length: None,
+                next_start_index: None,
                 warnings: Vec::new(),
             },
             Cashback {
@@ -9745,6 +9772,52 @@ pub(crate) mod tests {
             "{}",
             got.markdown()
         );
+    }
+
+    #[tokio::test]
+    async fn search_site_says_where_it_cut_a_sites_text() {
+        let lines: String = (0..600)
+            .map(|i| format!("<p>Found line {i}.</p>"))
+            .collect();
+        let text = Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://text.test/s?q={searchTerms}"/></OpenSearchDescription>"#
+                    .into(),
+            ),
+            ..Page::from_html(
+                "https://text.test/",
+                format!(
+                    r#"<link rel="search" type="application/opensearchdescription+xml" href="/os.xml">
+                    <main>{lines}</main>"#
+                ),
+            )
+        };
+        let w = web(vec![("text.test", text)]);
+        let got = w.search_site("text.test", "q", 1).await.unwrap();
+        let (next, total) = (got.next_start_index.unwrap(), got.total_length.unwrap());
+        let content = got.content.clone().unwrap();
+        assert_eq!(content.chars().count(), next);
+        assert!(next < total);
+        let said = format!("call fetch with `{}` and start_index={next}", got.url);
+        assert!(got.markdown().contains(&said), "{}", got.markdown());
+        // `fetch` reads on from there, to the end.
+        let rest = (w.fetch(&got.url, Extract::Auto, next, 100_000))
+            .await
+            .unwrap();
+        assert_eq!(next + rest.content.chars().count(), total);
+        assert!(rest.content.contains("Found line 599."));
+    }
+
+    #[tokio::test]
+    async fn a_note_made_twice_in_a_call_is_said_once() {
+        let ((), said) = noted(async {
+            note("a".into());
+            note("b".into());
+            note("a".into());
+        })
+        .await;
+        assert_eq!(said, ["a", "b"]);
     }
 
     #[tokio::test]

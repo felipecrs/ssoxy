@@ -1,7 +1,8 @@
 //! `search_stays`: places to stay for a trip, from the `stay` sites side by side, as
 //! `search_products` searches the stores.
 use super::{
-    Answer, Loaded, Skipped, Sort, Web, at_least_one, given, merge, net, note, server_error,
+    Answer, Loaded, Skipped, Sort, Web, at_least_one, by_price, given, merge, net, note,
+    server_error,
 };
 use crate::browser::{Browse, Load};
 use crate::failure::{Code, Failure};
@@ -74,7 +75,7 @@ pub struct SiteAnswer {
     pub url: String,
     /// How many places it listed.
     pub stays_total: usize,
-    /// It listed more than `per_site`: these are its first.
+    /// It listed more than `per_source`: these are its first, or with `sort: price` its cheapest.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
     /// The dates and guests its page says it priced, when it says: compare them with
@@ -424,9 +425,13 @@ impl<B: Browse + 'static> Web<B> {
                         if let Some(o) = &seen {
                             caveats.extend(differences("its page", trip, &s.page, o));
                         }
-                        // Places with a price before those without (ads alone, which Google
-                        // lists first), kept in order.
-                        found.sort_by_key(|s| s.price.is_none());
+                        // The cut keeps the cheapest when sorted by price, or else places with a
+                        // price before those without (ads alone, which Google lists first), in
+                        // the site's order.
+                        match sort {
+                            Sort::Price => found.sort_by(|a, b| by_price(a.price, b.price)),
+                            Sort::Relevance => found.sort_by_key(|s| s.price.is_none()),
+                        }
                         found.truncate(per_site);
                         (found, total, None)
                     }
@@ -689,6 +694,19 @@ mod tests {
                 s.warnings
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_price_sort_keeps_each_sites_cheapest_places() {
+        let w = web(vec![("www.google.com", fixture("google-hotels.html"))]);
+        let three = on("2026-12-30", "2027-01-02", 2);
+        // The page lists 192, 343, 396 and 115, in that order.
+        let got = (w.stays("Belo Horizonte", &three, false, &[], Sort::Price, 2, 0))
+            .await
+            .unwrap();
+        let prices: Vec<f64> = got.stays.iter().filter_map(|s| s.price).collect();
+        assert_eq!(prices, [115.0, 192.0]);
+        assert!(got.sites[0].more);
     }
 
     #[tokio::test]

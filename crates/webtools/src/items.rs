@@ -85,12 +85,12 @@ pub struct Product {
     pub was_price: Option<f64>,
     /// The best a cashback or points program pays back at who sells it (its `store`, or its
     /// `seller` for a store that lists other stores' offers), on this price: only when the call
-    /// asked for `cashback`.
+    /// asked for `cashback`. A rate quoted "up to" counts for nothing here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cashback: Option<Reward>,
-    /// `price` less `cashback`'s `amount`: what it costs after the program pays back, at most,
-    /// as the cashback site quotes the rate. Only when the call asked for `cashback` and a
-    /// program pays.
+    /// `price` less `cashback`'s `amount`: what it costs after the program pays back the rate the
+    /// cashback site quotes, which the program's rules may lower. Only when the call asked for
+    /// `cashback` and a program pays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_price: Option<f64>,
     /// The store searched (`stores` argument id, listed in the tool's description).
@@ -229,11 +229,12 @@ pub struct StayOffer {
     /// One night, in the place's `currency`.
     pub price: f64,
     /// The best a cashback or points program pays back at its `provider`, on this price: only when the call
-    /// asked for `cashback`.
+    /// asked for `cashback`. A rate quoted "up to" counts for nothing here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cashback: Option<Reward>,
-    /// `price` less `cashback`'s `amount`: what it costs after the program pays back, at most, as
-    /// the cashback site quotes the rate. Only when the call asked for `cashback` and a program pays.
+    /// `price` less `cashback`'s `amount`: what it costs after the program pays back the rate the
+    /// cashback site quotes, which its rules may lower. Only when the call asked for `cashback` and
+    /// a program pays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_price: Option<f64>,
     /// Free cancellation, as the site words it ("Cancelamento gratuito até 12 de dez."); absent
@@ -311,8 +312,9 @@ pub struct Reward {
     /// `cashback` (money back) or `points` (points or miles, worth what the config's
     /// `points-value` says 1,000 points of `program` are, in reais).
     pub kind: String,
-    /// What it pays, as the cashback site words it: "até 8% de Cashback", "2 pt(s)". Such sites
-    /// quote the most a program pays, which its rules may lower.
+    /// What it pays, as the cashback site words it: "8% de Cashback", "2 pt(s)". A program's rules
+    /// may lower it. A rate quoted as a ceiling ("até 8%") is never taken off a price, so no
+    /// reward has one.
     pub rate: String,
     /// What it pays back on this price, in the price's currency.
     pub amount: f64,
@@ -340,11 +342,12 @@ pub struct Flight {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
     /// The best a cashback or points program pays back at its `provider`, or else its `airline`, on this price: only when the call
-    /// asked for `cashback`.
+    /// asked for `cashback`. A rate quoted "up to" counts for nothing here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cashback: Option<Reward>,
-    /// `price` less `cashback`'s `amount`: what it costs after the program pays back, at most, as
-    /// the cashback site quotes the rate. Only when the call asked for `cashback` and a program pays.
+    /// `price` less `cashback`'s `amount`: what it costs after the program pays back the rate the
+    /// cashback site quotes, which its rules may lower. Only when the call asked for `cashback` and
+    /// a program pays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_price: Option<f64>,
     /// ISO 4217 code, such as BRL.
