@@ -138,7 +138,7 @@ pub enum Command {
         /// The order of the places: each source's own, or the cheapest night first.
         #[arg(long, value_enum, default_value_t)]
         sort: Sort,
-        /// The most places from each source.
+        /// The most places from each source: with `--sort price`, its cheapest.
         #[arg(long, default_value_t = mcp::PER_SITE)]
         per_source: usize,
         /// How many places, from the first, to open on their own page for their address and
@@ -176,7 +176,7 @@ pub enum Command {
         /// The order of the flights: each source's own, or the cheapest first.
         #[arg(long, value_enum, default_value_t)]
         sort: Sort,
-        /// The most flights from each source.
+        /// The most flights from each source: with `--sort price`, its cheapest before cashback.
         #[arg(long, default_value_t = mcp::PER_SITE)]
         per_source: usize,
         /// Price each result after the best cashback or points program pays back at who sells it (the airline when the site names no one else),

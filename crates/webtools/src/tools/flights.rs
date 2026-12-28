@@ -1,6 +1,6 @@
 //! `search_flights`: flights between two airports on a date, from the `flight` sites side by
 //! side, as `search_stays` searches the lodging sites.
-use super::{Answer, Loaded, Skipped, Sort, Web, at_least_one, merge, net};
+use super::{Answer, Loaded, Skipped, Sort, Web, at_least_one, by_price, merge, net};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{self, Flight};
@@ -35,7 +35,7 @@ pub struct FlightSite {
     pub url: String,
     /// How many flights it listed.
     pub flights_total: usize,
-    /// It listed more than `per_site`: these are its first.
+    /// It listed more than `per_source`: these are its first, or with `sort: price` its cheapest.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
     /// How today's prices compare with the usual for this search, as the site words it
@@ -334,6 +334,10 @@ impl<B: Browse + 'static> Web<B> {
                             f.date.map(|d| d.to_string())
                         }));
                         let listed = found.iter().filter_map(|f| f.price).min_by(f64::total_cmp);
+                        // The cut keeps the cheapest when sorted by price.
+                        if sort == Sort::Price {
+                            found.sort_by(|a, b| by_price(a.price, b.price));
+                        }
                         found.truncate(per_site);
                         let mut said = |k: &str| {
                             (about.remove(k)).map(|v| crate::page::line(&v, super::TITLE_MAX))
@@ -469,6 +473,26 @@ mod tests {
             got.sites[0].caveats,
             ["its address can't say how many adults: its prices are for 1"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_price_sort_keeps_each_sites_cheapest_flights() {
+        let flight = |price: u32| {
+            format!(
+                r#"<li><div><div role="link" aria-label="A partir de {price} Reais brasileiros. Voo direto da Azul. Sai às 06:00."></div></div></li>"#
+            )
+        };
+        let html = [900, 500, 700].map(flight).concat();
+        let w = web(vec![(
+            "www.google.com",
+            Page::from_html("about:blank", html),
+        )]);
+        let trip = journey("CNF", "LIS", "2099-02-10", None, 1).unwrap();
+        let got = (w.flights(&trip, false, &[], Sort::Price, 2))
+            .await
+            .unwrap();
+        let prices: Vec<_> = got.flights.iter().filter_map(|f| f.price).collect();
+        assert_eq!(prices, [500.0, 700.0]);
     }
 
     /// Google read "XXQ" as a station in Budapest and listed flights from BUD.
