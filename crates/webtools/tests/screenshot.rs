@@ -262,15 +262,28 @@ fn answer(mut conn: TcpStream) {
              <rect width='10' height='10' style='mask-image: env(nope, u\\72l(/evil5.png))'/>\
              <rect width='10' height='10' mask='v\\61r(--n, u\\72l(/evil6.png))'/>\
              <rect width='10' height='10' mask='var(--n, image\\2dset(\"/evil7.png\" 1x))'/>\
+             <rect width='10' height='10' mask='var(--n, url(/evil8.png))'/>\
+             <rect width='10' height='10' style='--n: url(/evil9.png); mask-image: var(--n)'/>\
              </symbol></svg>"
             .to_owned(),
         // Centred by moving itself back half its size, in a style sheet and in an attribute.
         "/centred" => "<title>centred</title><style>body{margin:0}div{position:relative;\
              width:200px;height:200px}svg{position:absolute;left:50%;top:50%}\
-             #css{transform:translate(-50%,-50%) rotate(180deg)}</style>\
+             #css{transform:translate(-50%,-50%) rotate(180deg)}\
+             #turn{translate:-50% -50%;rotate:180deg}#flip{translate:-50% -50%;scale:1 -1}</style>\
+             <div><svg id=turn width=100 height=100><rect width=100 height=50 fill='#f00'/></svg></div>\
+             <div><svg id=flip width=100 height=100><rect width=100 height=50 fill='#f00'/></svg></div>\
              <div><svg id=css width=100 height=100><rect width=100 height=50 fill='#f00'/></svg></div>\
              <div><svg id=attr width=100 height=100 transform='translate(-50 -50)'>\
              <rect width=100 height=50 fill='#f00'/></svg></div>"
+            .to_owned(),
+        // A sprite file that takes its colours from a variable, with a colour to fall back to.
+        "/vars" => "<title>vars</title><style>body{margin:0}</style><svg id=v width=100 height=100>\
+             <use href='/vars.svg#i' width=100 height=100 /></svg>"
+            .to_owned(),
+        "/vars.svg" => "<svg xmlns='http://www.w3.org/2000/svg'><symbol id='i' viewBox='0 0 10 10'>\
+             <rect width='10' height='5' fill='var(--one, #f00)'/>\
+             <rect y='5' width='10' height='5' style='fill: var(--two, #0a0)'/></symbol></svg>"
             .to_owned(),
         // A page that is itself an SVG file.
         "/doc.svg" => "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>\
@@ -769,6 +782,9 @@ async fn an_svg_element_stands_alone() {
     for (path, selector) in [
         ("/centred", "#css"),
         ("/centred", "#attr"),
+        ("/centred", "#turn"),
+        ("/centred", "#flip"),
+        ("/vars", "#v"),
         ("/doc.svg", "svg"),
     ] {
         let page = take(path, selector, ShotFormat::Png, false).await;

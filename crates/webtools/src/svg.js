@@ -53,7 +53,7 @@ async (selector, maxElements, fileBytes) => {
         'rotatez rotate3d skew skewx skewy blur brightness contrast drop-shadow grayscale ' +
         'hue-rotate invert opacity saturate sepia inset circle ellipse polygon path rect xywh ' +
         'linear-gradient radial-gradient conic-gradient repeating-linear-gradient ' +
-        'repeating-radial-gradient repeating-conic-gradient');
+        'repeating-radial-gradient repeating-conic-gradient var');
     // The computed styles that can change how it looks. `color` is first: others follow it.
     const INHERITED = [...words('color fill fill-opacity fill-rule stroke stroke-width ' +
         'stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray ' +
@@ -78,7 +78,8 @@ async (selector, maxElements, fileBytes) => {
         'background-color text-align line-height vertical-align max-width max-height min-width ' +
         'min-height flex-direction flex-wrap justify-content align-items word-break ' +
         'overflow-wrap text-overflow list-style-type float')];
-    const ROOT_OWN = ['opacity', 'filter', 'clip-path', 'mask-image', 'transform', 'mix-blend-mode'];
+    const ROOT_OWN = ['opacity', 'filter', 'clip-path', 'mask-image', 'transform', 'rotate', 'scale',
+        'mix-blend-mode'];
     const DECLARED = new Set([...INHERITED, ...OWN, ...BOX]);
 
     const root = document.querySelector(selector);
@@ -448,7 +449,10 @@ async (selector, maxElements, fileBytes) => {
                     .filter(([, v]) => v && /^[\w\s,+?.%-]+$/.test(v))
                     .map(([p, v]) => `${p}:${v};`).join('');
                 // What the file is, by its first bytes.
-                const type = { wOF2: 'woff2', wOFF: 'woff', OTTO: 'otf' }[binary.slice(0, 4)] ?? 'ttf';
+                const type = { wOF2: 'woff2', wOFF: 'woff', OTTO: 'otf', '\x00\x01\x00\x00': 'ttf',
+                    true: 'ttf', ttcf: 'ttf' }[binary.slice(0, 4)];
+                // Anything else is not a font, and may be some other page of the site.
+                if (!type) throw 0;
                 css += `@font-face{font-family:"${family.replace(/["\\<>\x00-\x1f]/g, '')}";${same}` +
                     `src:url(data:font/${type};base64,${btoa(binary)})}`;
             } catch {
