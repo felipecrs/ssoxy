@@ -655,7 +655,8 @@ async function settle(tabId, ready, stop, watch, deadline) {
     // its results): it counts once all of it is in, as in `ssoxy web`.
     stable = p.arrived && p.len > 0 && p.len === last ? stable + 1 : 0;
     last = p.len;
-    if (stable >= (p.complete ? (ready ? 8 : 1) : 8)) return false;
+    // An app with no text outside its shadow trees may be showing a placeholder: it gets 3 s.
+    if (stable >= (p.complete ? (ready || p.shadowOnly ? 8 : 1) : 8)) return false;
   }
   return false;
 }
@@ -665,20 +666,26 @@ async function settle(tabId, ready, stop, watch, deadline) {
 function probe(ready, stop) {
   const segs = (p) => p.toLowerCase().split("/").filter(Boolean);
   const have = segs(location.pathname);
-  // The open shadow trees' text, which `innerText` leaves out: a page drawn only in them has no
-  // text without it.
+  // The text the open shadow trees draw, which `innerText` leaves out: a page drawn only in them
+  // has none without it. `innerText` of what draws nothing is all it holds, so each is first asked
+  // whether it is drawn (`display: contents` has no box of its own).
+  const seen = (e) => {
+    while (e && getComputedStyle(e).display === "contents") e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host;
+    return !e || e.checkVisibility();
+  };
   const shadowText = (n) => {
     let len = 0;
     for (const e of n.querySelectorAll("*")) {
-      if (!e.shadowRoot) continue;
+      if (!e.shadowRoot || !seen(e)) continue;
       for (const c of e.shadowRoot.childNodes) {
         if (c.nodeType === 3) len += c.data.trim().length;
-        else if (!/^(STYLE|SCRIPT|TEMPLATE)$/.test(c.nodeName)) len += c.innerText?.length ?? 0;
+        else if (c.nodeType === 1 && seen(c)) len += c.innerText?.length ?? 0;
       }
       len += shadowText(e.shadowRoot);
     }
     return len;
   };
+  const own = document.body?.innerText.length;
   return {
     stopped: stop.some((m) => {
       const want = segs(m);
@@ -690,7 +697,8 @@ function probe(ready, stop) {
     arrived:
       document.readyState !== "loading" ||
       (globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseEnd ?? 0) > 0,
-    len: document.body?.innerText.length || shadowText(document),
+    len: own || shadowText(document),
+    shadowOnly: !own,
     // Only once the page is parsed: while it streams in, `ready` can match its first result.
     ready: !!ready && document.readyState !== "loading" && !!document.querySelector(ready),
     html: document.contentType.includes("html"),

@@ -126,11 +126,26 @@ fn lab() -> (u16, Hits) {
                         shadow('x-modal', '<p>pass' + 'word</p>'); shadow('x-wrap', '<p>wrap' + 'ped</p>');\
                         shadow('x-gone', '<p>van' + 'ished</p>'); shadow('x-date', 'long' + ' ago');</script>"
                         .into(),
-                    // Nothing for `body.innerText`: the text is in a shadow tree inside another.
-                    "/dark" => "<div></div><script>\
+                    // Nothing for `body.innerText`: the text is in a shadow tree inside another,
+                    // under elements with no box of their own.
+                    "/dark" => "<div style=display:contents></div><script>\
                         const shadow = (e, html) => (e.attachShadow({mode:'open'}).innerHTML = html, e.shadowRoot);\
-                        const app = shadow(document.querySelector('div'), '<style>p{color:red}</style><div></div>');\
-                        shadow(app.querySelector('div'), '<p>Drawn ' + 'in shadow</p>');</script>"
+                        const app = shadow(document.querySelector('div'), \
+                        '<style>p{color:red}</style><div style=display:contents></div>');\
+                        shadow(app.querySelector('div'), '<p style=display:contents>Drawn ' + 'in shadow</p>');</script>"
+                        .into(),
+                    // Text that nothing draws, then the content.
+                    "/dark-hidden" => "<div></div><div style=display:none></div><script>\
+                        const [a, b] = [...document.querySelectorAll('div')].map(e => e.attachShadow({mode:'open'}));\
+                        a.innerHTML = '<div style=display:none>An error</div><dialog><p>A closed dialog</p></dialog><main></main>';\
+                        b.innerHTML = 'Bare text<p>In a hidden host</p>';\
+                        setTimeout(() => a.querySelector('main').innerHTML = 'Late ' + 'content', 5000);</script>"
+                        .into(),
+                    // A drawn placeholder, then the content.
+                    "/dark-loading" => "<div></div><script>\
+                        const a = document.querySelector('div').attachShadow({mode:'open'});\
+                        a.innerHTML = '<p>Loading</p>';\
+                        setTimeout(() => a.innerHTML = 'Late ' + 'content', 1500);</script>"
                         .into(),
                     "/covered" => "<button id=b>Add</button><div style='position:fixed;inset:0' id=cover></div>".into(),
                     "/opener" => format!(
@@ -1258,7 +1273,10 @@ async fn a_page_read_holds_what_shadow_trees_show() {
   const since = Date.now();
   const dark = (await readPage("BASE/dark", {})).page.html.includes("Drawn in shadow");
   const quick = Date.now() - since < LOAD_MS;
-  return { read: has(read), look: before.html, changed: before.state !== after.state, dark, quick };
+  // Neither hidden text nor a placeholder standing still is the content.
+  const late = await Promise.all(["BASE/dark-hidden", "BASE/dark-loading"]
+    .map(async (url) => (await readPage(url, {})).page.html.includes("Late content")));
+  return { read: has(read), look: before.html, changed: before.state !== after.state, dark, quick, late };
 "#,
         )
         .await;
@@ -1271,6 +1289,7 @@ async fn a_page_read_holds_what_shadow_trees_show() {
             "changed": true,
             "dark": true,
             "quick": true,
+            "late": [true, true],
         })
     );
 }

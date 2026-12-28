@@ -104,15 +104,21 @@ const QUIET: Duration = Duration::from_millis(1200);
 const SHOT_SETTLE: Duration = Duration::from_secs(12);
 /// The quality of a JPEG picture: a page's text stays readable, at about half the PNG's size.
 const JPEG_QUALITY: u32 = 80;
-/// The length of the text in the open shadow trees under a node, which `innerText` leaves out: a
-/// page drawn only in them has no text without it.
+/// The length of the text the open shadow trees under a node draw, which `innerText` leaves out: a
+/// page drawn only in them has none without it. `innerText` of what draws nothing is all it holds,
+/// so each is first asked whether it is drawn (`display: contents` has no box of its own).
 const SHADOW_TEXT_JS: &str = "(function text(n) { \
+    const seen = (e) => { \
+        while (e && getComputedStyle(e).display === 'contents') \
+            e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host; \
+        return !e || e.checkVisibility(); \
+    }; \
     let len = 0; \
     for (const e of n.querySelectorAll('*')) { \
-        if (!e.shadowRoot) continue; \
+        if (!e.shadowRoot || !seen(e)) continue; \
         for (const c of e.shadowRoot.childNodes) { \
             if (c.nodeType === 3) len += c.data.trim().length; \
-            else if (!/^(STYLE|SCRIPT|TEMPLATE)$/.test(c.nodeName)) len += c.innerText?.length ?? 0; \
+            else if (c.nodeType === 1 && seen(c)) len += c.innerText?.length ?? 0; \
         } \
         len += text(e.shadowRoot); \
     } \
@@ -2379,7 +2385,8 @@ impl Tab {
     /// is read after 3 s of still text, or at [`LOAD`] if its text keeps changing; one whose HTML
     /// is still arriving waits for the rest, up to [`LOAD`]. A page at a path the marks name (a
     /// captcha, a sign-in) is read at once. Gives up after [`LOAD`] and reads what is there; the
-    /// extractor then says what is missing.
+    /// extractor then says what is missing. A page with no text of its own is judged by what its
+    /// shadow trees draw, and gets the 3 s too: an app there may be showing a placeholder.
     async fn settle(&self, load: &Load) -> Result<()> {
         let ready = load.ready.as_ref().map_or("false".to_owned(), |s| {
             format!("!!document.querySelector({s:?})")
@@ -2387,9 +2394,10 @@ impl Tab {
         let stops = serde_json::to_string(&load.marks.stops()).expect("strings serialize");
         let at = crate::page::AT_PATH_JS;
         let probe = format!(
-            "[document.readyState, document.body?.innerText.length || {SHADOW_TEXT_JS}(document), {ready}, \
+            "(own => [document.readyState, own || {SHADOW_TEXT_JS}(document), {ready}, \
              {at}({stops}, location.pathname), document.contentType, \
-             (globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseEnd ?? 0) > 0]"
+             (globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseEnd ?? 0) > 0, \
+             !own])(document.body?.innerText.length)"
         );
         let enough = if load.ready.is_some() { 8 } else { 1 };
         let deadline = Instant::now() + LOAD;
@@ -2426,7 +2434,11 @@ impl Tab {
             };
             // A page still loading a slow third-party script never reaches `complete`: its text
             // standing still for 3 s is as good.
-            let needed = if v[0] == "complete" { enough } else { 8 };
+            let needed = if v[0] == "complete" && v[6] != true {
+                enough
+            } else {
+                8
+            };
             if stable >= needed {
                 return Ok(());
             }
@@ -3457,13 +3469,15 @@ pub(crate) mod tests {
             eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
             return;
         }
-        // Nothing for `body.innerText`: the text is in a shadow tree inside a shadow tree.
-        let html = "<div></div><script>\
+        // Nothing for `body.innerText`: the text is in a shadow tree inside a shadow tree, under
+        // elements with no box of their own.
+        let html = "<div style=display:contents></div><script>\
                     const shadow = (e, html) => \
                     (e.attachShadow({mode:'open'}).innerHTML = html, e.shadowRoot);\
                     const app = shadow(document.querySelector('div'), \
-                    '<style>p{color:red}</style><div></div>');\
-                    shadow(app.querySelector('div'), '<p>Drawn ' + 'in shadow</p>')\
+                    '<style>p{color:red}</style><div style=display:contents></div>');\
+                    shadow(app.querySelector('div'), \
+                    '<p style=display:contents>Drawn ' + 'in shadow</p>')\
                     </script>";
         let (port, _) = serve_html(200, html.into()).await;
         let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
@@ -3476,6 +3490,41 @@ pub(crate) mod tests {
         let page = b.in_own(&url, &load).await.unwrap();
         assert!(start.elapsed() < LOAD, "{:?}", start.elapsed());
         assert!(page.html.contains("Drawn in shadow"), "{}", page.html);
+        b.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shadow_page_is_not_read_before_its_content() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        // Text that nothing draws doesn't count, however long it stands still.
+        let hidden = "<div></div><div style=display:none></div><script>\
+                      const [a, b] = [...document.querySelectorAll('div')]\
+                      .map(e => e.attachShadow({mode:'open'}));\
+                      a.innerHTML = '<div style=display:none>An error</div>\
+                      <dialog><p>A closed dialog</p></dialog><main></main>';\
+                      b.innerHTML = 'Bare text<p>In a hidden host</p>';\
+                      setTimeout(() => a.querySelector('main').innerHTML = 'Late ' + 'content', 5000)\
+                      </script>";
+        // A placeholder that is drawn is waited on for a while.
+        let loading = "<div></div><script>\
+                       const a = document.querySelector('div').attachShadow({mode:'open'});\
+                       a.innerHTML = '<p>Loading</p>';\
+                       setTimeout(() => a.innerHTML = 'Late ' + 'content', 1500)\
+                       </script>";
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let load = Load {
+            isolated: true,
+            ..Load::default()
+        };
+        for html in [hidden, loading] {
+            let (port, _) = serve_html(200, html.into()).await;
+            let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            let page = b.in_own(&url, &load).await.unwrap();
+            assert!(page.html.contains("Late content"), "{}", page.html);
+        }
         b.shutdown().await;
     }
 
