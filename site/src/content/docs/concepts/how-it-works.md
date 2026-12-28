@@ -79,10 +79,25 @@ An expired session is one of these:
 - a `401`,
 - a redirect to another host,
 - a redirect to the site's own login page (a path with a `login`, `signin`, `sign-in`, `sign_in`,
-  `log-in` or `logon` segment, or ending in `oauth2/start`), for a client that asked for JSON, and
-  for an MCP server run with `--mcp` that asked for no type in particular: it would follow the
-  redirect by itself and take the page for the answer,
-- an HTML page served with `2xx` to a client that asked for JSON.
+  `log-in` or `logon` segment, with or without a page's extension, as in `login.aspx`, or a path
+  ending in `oauth2/start`), for a client that asked for JSON, and for an MCP server run with
+  `--mcp` that named no type (no `Accept`, or `*/*` alone): it would follow the redirect by itself
+  and take the page for the answer,
+- an HTML page served with `2xx` to a client that asked for JSON,
+- a sign-in form served with `2xx` in place of the answer, to an MCP server run with `--mcp` that
+  named no type.
+
+A write (`POST`, `PUT`, `DELETE` and the like) takes a login page's name only without an extension.
+The site may have handled it, and an expired session sends it again.
+
+ssoxy takes a page for that sign-in form only when all of these hold. The path is an API's (it has
+an `api`, `apis`, `rest` or `graphql` segment). The answer is `text/html` and no download
+(`Content-Disposition`). The page holds a password field or a SAML request field outside its
+scripts, styles, templates and comments. A sign-in page that only its scripts draw, as a single-page
+app's is, passes through, and so does one that asks for a user name alone.
+
+To look, ssoxy holds such an answer back until it ends, 256 KiB of it have come (plain or gzipped)
+or 2 seconds have passed, and judges what came.
 
 A redirect to the login page passes through for any other client that did not ask for JSON, such as
 a browser's page load, and for a request through `{proxy}`'s tunnel. So does the login page itself, served with `2xx`, to a client that asked for no
@@ -95,8 +110,9 @@ line.
 With `run`, a write (`POST`, `PUT`, `DELETE` and the like) is the one case where a guess is not
 enough. The site may have handled it and sent the client on to a payment page, or shown a
 confirmation, and sending it again would run it twice. So a redirect to another host that is no login page (no
-`login` segment in its path, and not the host of `--login-url`) and an HTML page served with `2xx`
-to a client that asked for JSON are not taken for an expired session when they answer a write.
+`login` segment in its path, and not the host of `--login-url`), an HTML page served with `2xx`
+to a client that asked for JSON and a sign-in form served so to an MCP server are not taken for an
+expired session when they answer a write.
 ssoxy passes them on unchanged and prints a line to stderr that says it may be a sign-in page, and
 to check the write before sending it again. A `401`, a redirect to a login page and a `403` that is
 not JSON keep their flow, the second send included. A gateway in front of the site answers
