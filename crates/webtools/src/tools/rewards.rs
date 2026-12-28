@@ -35,8 +35,9 @@ impl Best {
 }
 
 /// Whether `rate` is quoted as a ceiling ("até 12%"), not as what a purchase earns: "até" or
-/// "up to" right before money or a number that is no date. "5% até 31/12" says until when. Letters
-/// may touch the word, as the page reader puts no space between two elements' text.
+/// "up to" before a percentage or money, or right before a number that is no date. "5% até 31/12"
+/// says until when. Letters may touch the word, as the page reader puts no space between two
+/// elements' text. A doubt leaves the rate off the price, so none takes off more than is paid.
 // shortcut: the words in Portuguese and English: add another language's with a cashback site in it.
 fn up_to(rate: &str) -> bool {
     let rate = rate.to_lowercase();
@@ -47,7 +48,7 @@ fn up_to(rate: &str) -> bool {
             let rest = after.trim_start_matches(|c: char| c.is_ascii_digit() || ".,".contains(c));
             let number = rest.len() < after.len();
             let date = rest.starts_with('/') || rest.trim_start().starts_with("de ");
-            after.starts_with("r$") || after.starts_with(['$', '€', '£']) || (number && !date)
+            after.contains(['%', '$', '€', '£']) || (number && !date)
         })
     })
 }
@@ -605,6 +606,10 @@ mod tests {
             "Cashbackaté 12%",
             "até R$ 30 de volta",
             "até 10 pt(s)",
+            "Até 31/12: 5% de cashback",
+            "até no máximo 12%",
+            "up to an extra 12%",
+            "5% de cashback até US$ 50",
         ] {
             assert!(up_to(rate), "{rate}");
         }
