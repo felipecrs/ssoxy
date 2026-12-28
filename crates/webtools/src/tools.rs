@@ -1676,7 +1676,10 @@ impl<B: Browse> Web<B> {
         let mut unread = None;
         let mut waiting: Option<Waiting> = None;
         loop {
-            let mut page = match self.browser.open(url, load.clone()).await {
+            // Looked at, where it had to be, before this load's tab: not before each one after it.
+            let next = load.clone();
+            load.vetted = true;
+            let mut page = match self.browser.open(url, next).await {
                 Ok(page) => {
                     // The user allowed it meanwhile: the loads waiting beside this one go on too.
                     if let Some(w) = waiting.take() {
@@ -2628,7 +2631,7 @@ impl<B: Browse> Web<B> {
                 Err(_) => false,
             };
             if past {
-                let read = Peek::Read(url.clone(), load.clone());
+                let read = Peek::Read(url.clone(), Box::new(load.clone()));
                 let page = self.browser.peek(tab, read).await.map_err(Some)?;
                 *reads += 1;
                 // The read loads the asked page, which some sites send back to their check
@@ -2865,12 +2868,7 @@ impl<B: Browse> Web<B> {
         let short = crate::page::short(url.as_str());
         let host = page.host().to_owned();
         let Some(doc) = doc else {
-            let f = Failure::new(
-                Code::Unsupported,
-                format!("{short} is a PDF, which ssoxy web cannot read yet"),
-            )
-            .agent("Read it with a tool that reads PDFs, or use another source.");
-            return Err(f.host(host).into());
+            return Err(crate::browser::a_pdf(url).host(host).into());
         };
         if matches!(page.status, 404 | 410) {
             let f = Failure {

@@ -249,8 +249,8 @@ pub struct Load {
     pub probe: bool,
     /// With [`Load::probe`]: a URL path, whose request the page made is called again in the page
     /// and comes back as the shape of its answer, as [`Load::page_request`] is called (ADR 0052).
-    /// A `Box<str>`, so that [`Load`] stays the size it had before `shoot`: a debug test's stack and
-    /// clippy's `large_enum_variant` for [`Peek`] both sit a pointer away from it (ADR 0069).
+    /// A `Box<str>`, so that [`Load`] stays small: a debug test's stack is close to its limit
+    /// (ADR 0069).
     pub probe_request: Option<Box<str>>,
     /// In the user's browser, leave the tab open when the page needs them (as `marks` tell): the
     /// page comes back with [`Page::held`] set, for [`Browse::front`] and [`Browse::peek`].
@@ -272,9 +272,13 @@ pub struct Load {
     /// a sign-in.
     pub anonymous: bool,
     /// Under the extension, ssoxy's quiet client may ask where this address goes, with no session,
-    /// when the extension closes its tab at an address it won't give. Not for a page of a site only
-    /// the user's browser opens (ADR 0085), nor for an action's.
+    /// before it opens a tab there and when the extension closes its tab at an address it won't
+    /// give. Not for a page of a site only the user's browser opens (ADR 0085), nor for an
+    /// action's.
     pub lookup: bool,
+    /// The address needs no look before a tab of the user's browser: a site's definition built
+    /// it, or an earlier load of it was looked at. Any other is a caller's (ADR 0096).
+    pub vetted: bool,
     /// Where the tab may go. A redirect or navigation anywhere else is stopped before it is sent,
     /// and its target loads as a page of its own.
     pub scope: Scope,
@@ -378,7 +382,7 @@ pub enum Peek {
     Check(Arc<Marks>),
     /// The page at the URL, once it has its content as the [`Load`] says. A tab that is
     /// elsewhere (a sign-in that ended on the home page) goes there first.
-    Read(Url, Load),
+    Read(Url, Box<Load>),
     /// The page as it is now, wherever it is: no waiting, scrolling or going back.
     Snapshot,
 }
@@ -1121,13 +1125,31 @@ impl Browser {
             extra["listed"] = json!(false);
         }
         let extra = &extra;
+        // A tab on a file puts it in the user's downloads, so where a caller's address leads is
+        // asked first, with no session (ADR 0096).
+        let looked = match load.vetted {
+            true => None,
+            false => {
+                let seen = self.landing(url, load).await;
+                if let Some(f) = a_file(url, seen.as_ref()) {
+                    return Err(f.into());
+                }
+                Some(seen)
+            }
+        };
+        let landing = async {
+            match looked {
+                Some(seen) => seen,
+                None => self.landing(url, load).await,
+            }
+        };
         let read = |again| async move {
             if again {
                 self.pace(url.host_str().unwrap_or_default()).await;
             }
             extension(url, read_args(load, extra.clone()), Arc::clone(tab)).await
         };
-        let v = match read_tab(read, self.landing(url, load)).await? {
+        let v = match read_tab(read, landing).await? {
             Ok(v) => v,
             Err(landing) => return Err(hidden_hop(url, load, landing)),
         };
@@ -1322,6 +1344,43 @@ fn no_page(url: &Url) -> Failure {
     )
     .host(url.host_str().unwrap_or_default())
     .agent("Use another source, or a tool that downloads files.")
+}
+
+/// A PDF, which ssoxy web can't read.
+pub(crate) fn a_pdf(url: &Url) -> Failure {
+    Failure::new(
+        Code::Unsupported,
+        format!(
+            "{} is a PDF, which ssoxy web cannot read yet",
+            crate::page::short(url.as_str())
+        ),
+    )
+    .host(url.host_str().unwrap_or_default())
+    .agent("Read it with a tool that reads PDFs, or use another source.")
+}
+
+/// Why no tab of the user's browser opens `url`, by what a look with no session found there
+/// (`seen`): a file would land in their downloads (ADR 0096). `None` to open it.
+fn a_file(url: &Url, seen: Option<&Landing>) -> Option<Failure> {
+    match seen {
+        Some(Landing::Pdf) => Some(a_pdf(url)),
+        Some(Landing::NoPage) => Some(no_page(url)),
+        Some(Landing::Here) => None,
+        // A sign-in may stand in front of the file, or there was no look to tell.
+        _ if crate::quiet::pdf_path(url) => Some(
+            Failure::new(
+                Code::Unsupported,
+                format!(
+                    "{} ends in .pdf and showed ssoxy no web page without the user's session, so \
+                     ssoxy opened no tab for it: the browser could download the file",
+                    crate::page::short(url.as_str())
+                ),
+            )
+            .host(url.host_str().unwrap_or_default())
+            .agent("Read it with a tool that reads PDFs, or use another source."),
+        ),
+        _ => None,
+    }
 }
 
 /// What a look at the extension finds: whether a host listens, and what ssoxy sees of it.
@@ -1615,6 +1674,7 @@ fn hidden_hop(url: &Url, load: &Load, landing: Option<Landing>) -> anyhow::Error
         // user may well have allowed already.
         Some(Landing::At(to)) if load.isolated || own(&to) => Escaped { to }.into(),
         Some(Landing::At(to)) => Hop(hop_not_allowed(url, Some(&to))).into(),
+        Some(Landing::Pdf) => a_pdf(url).into(),
         Some(Landing::NoPage) => no_page(url).into(),
         Some(Landing::Here) | None => Hop(hop_not_allowed(url, None)).into(),
     }
@@ -3269,6 +3329,122 @@ pub(crate) mod tests {
         assert_eq!(lock(&asked)[before..], ["/short".to_owned()]);
     }
 
+    /// ADR 0096: a tab on a file puts it in the user's downloads, so an address a caller gave is
+    /// asked about with no session first, and a file opens no tab.
+    #[tokio::test]
+    async fn no_tab_opens_on_an_address_that_answers_with_a_file() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        no_extension_host();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = tcp.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let kind = |k: &str| ("200 OK", format!("Content-Type: {k}\r\n"));
+                let to = |at: &str| ("302 Found", format!("Location: {at}\r\n"));
+                let (status, extra) = match path {
+                    "/doc.pdf" | "/pdf" => kind("application/pdf"),
+                    "/lit" => to("/doc.pdf"),
+                    "/sheet" => kind("text/csv; charset=utf-8"),
+                    "/clip" => kind("video/mp4"),
+                    "/scan" => kind("image/tiff"),
+                    "/blob" => kind("application/octet-stream"),
+                    "/save" => (
+                        "200 OK",
+                        "Content-Type: text/html\r\nContent-Disposition: attachment\r\n".to_owned(),
+                    ),
+                    "/gated.pdf" => to("/signin"),
+                    "/bare.pdf" => ("200 OK", String::new()),
+                    "/denied.pdf" => ("403 Forbidden", "Content-Type: text/html\r\n".to_owned()),
+                    "/photo" => kind("image/png"),
+                    "/data" => kind("application/ld+json"),
+                    "/denied" => ("403 Forbidden", "Content-Type: text/html\r\n".to_owned()),
+                    "/moved.pdf" => to("/wiki/File:Moved.pdf"),
+                    // `/page`, `/signin` and `/wiki/File:…pdf`: pages.
+                    _ => kind("text/html; charset=utf-8"),
+                };
+                let out = format!(
+                    "HTTP/1.1 {status}\r\n{extra}Connection: close\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = tcp.write_all(out.as_bytes()).await;
+            }
+        });
+        let at = |path: &str| Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+        // A browser for each, so none waits on the pace of the one before.
+        let open = async |path: &str, vetted: bool, lookup: bool| {
+            let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+            let quiet = crate::quiet::Quiet::with_reachable(BrowserKind::Chrome, &["127.0.0.1"]);
+            b.quiet.set(quiet.unwrap()).ok();
+            let url = at(path);
+            let load = Load {
+                scope: Scope::site(&url),
+                isolated: true,
+                lookup,
+                vetted,
+                ..Load::default()
+            };
+            Failure::of(&b.open_once(&url, &load).await.unwrap_err())
+        };
+        // With no host listening, what would have opened a tab fails as `Other`.
+        let opened = |f: &Failure| f.code == Code::Other;
+        for path in ["/doc.pdf", "/pdf", "/lit"] {
+            let f = open(path, false, true).await;
+            assert_eq!(f.code, Code::Unsupported, "{path}: {f:?}");
+            assert!(f.message.contains("is a PDF"), "{path}: {f:?}");
+        }
+        for path in ["/sheet", "/clip", "/scan", "/blob", "/save"] {
+            let f = open(path, false, true).await;
+            assert_eq!(f.code, Code::Unsupported, "{path}: {f:?}");
+            assert!(f.message.contains("a file to download"), "{path}: {f:?}");
+        }
+        // A `.pdf` address with no page of its own: a sign-in in front of the file, no type, or an
+        // error.
+        for path in ["/gated.pdf", "/bare.pdf", "/denied.pdf"] {
+            let f = open(path, false, true).await;
+            assert_eq!(f.code, Code::Unsupported, "{path}: {f:?}");
+            assert!(f.message.contains("ends in .pdf"), "{path}: {f:?}");
+        }
+        // Pages open: a `.pdf` path too when it holds or redirects to HTML at a `.pdf` path. So does
+        // any other address's error or sign-in, which the session may answer otherwise.
+        for path in [
+            "/page",
+            "/wiki/File:A.pdf",
+            "/moved.pdf",
+            "/photo",
+            "/data",
+            "/denied",
+        ] {
+            let f = open(path, false, true).await;
+            assert!(opened(&f), "{path}: {f:?}");
+        }
+        // A site definition's address is not asked about.
+        let f = open("/doc.pdf", true, true).await;
+        assert!(opened(&f), "{f:?}");
+        // Where nothing may be asked (a site of the user's browser only), a `.pdf` address opens
+        // no tab and any other does.
+        let f = open("/doc.pdf", false, false).await;
+        assert!(f.message.contains("ends in .pdf"), "{f:?}");
+        let f = open("/pdf", false, false).await;
+        assert!(opened(&f), "{f:?}");
+        // The look waits no pace of its own: the load has paced the host for both.
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        let quiet = crate::quiet::Quiet::with_reachable(BrowserKind::Chrome, &["127.0.0.1"]);
+        b.quiet.set(quiet.unwrap()).ok();
+        b.pace("127.0.0.1").await;
+        let url = at("/page");
+        let load = Load {
+            scope: Scope::site(&url),
+            lookup: true,
+            ..Load::default()
+        };
+        let began = Instant::now();
+        assert_eq!(b.landing(&url, &load).await, Some(Landing::Here));
+        assert!(began.elapsed() < PACE, "{:?}", began.elapsed());
+    }
+
     #[tokio::test]
     async fn forgetting_after_the_browser_quit_deletes_its_whole_profile() {
         let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
@@ -4143,16 +4319,24 @@ pub(crate) mod tests {
         assert!(!f.to_string().contains("  "), "{f}");
     }
 
+    /// Points the extension's connect where no host listens, so that a test which reaches it
+    /// fails there and never asks the extension of whoever runs the tests.
+    fn no_extension_host() {
+        static SET: std::sync::Once = std::sync::Once::new();
+        SET.call_once(|| {
+            #[cfg(not(windows))]
+            let none = std::env::temp_dir().join("ssoxy-webtools-no-host");
+            #[cfg(windows)]
+            let none = format!(r"\\.\pipe\ssoxy-webtools-no-host-{}", std::process::id());
+            // SAFETY: the variable's only reader in this binary is the extension's connect, and
+            // the tests that reach it come through here first.
+            unsafe { std::env::set_var("SSOXY_ENDPOINT", none) };
+        });
+    }
+
     #[tokio::test]
     async fn any_other_extension_failure_keeps_its_own_text() {
-        // No host listens there, so the extension fails without being asked anything.
-        #[cfg(not(windows))]
-        let none = std::env::temp_dir().join("ssoxy-webtools-no-host");
-        #[cfg(windows)]
-        let none = format!(r"\\.\pipe\ssoxy-webtools-no-host-{}", std::process::id());
-        // SAFETY: no other test in this binary reads or writes the variable; its only reader is
-        // the extension's connect, which this test alone reaches.
-        unsafe { std::env::set_var("SSOXY_ENDPOINT", none) };
+        no_extension_host();
         let b = Browser::new(BrowserKind::Chrome, None, Via::User);
         let url = Url::parse("http://127.0.0.1:9/").unwrap();
         let e = b.open_once(&url, &Load::default()).await.unwrap_err();

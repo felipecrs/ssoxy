@@ -2,8 +2,9 @@
 //! does but one thing: a page the extension refused (the user hasn't allowed its site) may load
 //! with no session at all, in the quiet client (ADR 0066, which narrows ADR 0030 and ADR 0058) or,
 //! when it needs its scripts, in ssoxy's own browser behind the guard that keeps it off private
-//! addresses (ADR 0094; `screenshot`'s browser, below, is older). Never a plain request, never the
-//! quiet client with a session. Two runtime
+//! addresses (ADR 0094; `screenshot`'s browser, below, is older). And before a tab, the quiet
+//! client asks with no session where a caller's address leads (ADR 0096). Never a plain request,
+//! never the quiet client with a session. Two runtime
 //! tests (`browser::tests::under_the_extension_ssoxys_own_browser_never_starts_and_the_quiet_client_needs_the_load_to_say_so`
 //! and the quiet module's) show it for a call; this reads the source, so that a new path to an
 //! HTTP client or to ssoxy's own browser has to come through the one place these tests look at,
