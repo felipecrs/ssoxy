@@ -184,8 +184,9 @@ fn unread(id: &str) -> rookie_cookies::Result<Option<String>> {
 
 /// Where rookie-cookies 0.6 looks for Firefox's profiles on this OS, from its
 /// `browser_registry.json` and the same variables.
-// TODO: add `$XDG_CONFIG_HOME/mozilla/firefox` (Firefox 147+ creates new Linux profiles there)
-// once ssoxy uses a rookie-cookies release after 0.6.0, which looks there too:
+// TODO: once ssoxy uses a rookie-cookies release after 0.6.0, add the two Linux folders it looks in
+// too: `$XDG_CONFIG_HOME/mozilla/firefox` (where Firefox 147+ creates new profiles) and Flatpak's
+// `.var/app/org.mozilla.firefox/config/mozilla/firefox`:
 // https://github.com/teng-lin/rookie-cookies/issues/94
 fn roots() -> Vec<PathBuf> {
     let var = |name| {
