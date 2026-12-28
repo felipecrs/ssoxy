@@ -55,7 +55,9 @@ pub struct UpstreamRequest {
 }
 
 /// One upstream response. `body` streams: core buffers none of it except about 64 KiB of a JSON
-/// 401, which never reaches the child, to see whether Grafana asks to rotate its token. A retry
+/// 401, which never reaches the child, to see whether Grafana asks to rotate its token, and up to
+/// 256 KiB of HTML that answers an MCP server's API call, to look for a sign-in form
+/// (`expiry::detect::has_sign_in_form`), which is then passed on with the rest. A retry
 /// drops the body and sends the request again. `headers` may still carry `Set-Cookie`; core strips
 /// it from the child's view.
 pub struct UpstreamResponse {

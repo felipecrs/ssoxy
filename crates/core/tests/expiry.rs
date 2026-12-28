@@ -1,6 +1,9 @@
 //! Tests for session-expiry detection and the login dedupe.
-use ssoxy_core::expiry::detect::{Observed, Verdict, is_login_page, judge};
+use ssoxy_core::expiry::detect::{
+    Observed, SIGN_IN_READ, Verdict, has_sign_in_form, is_api_path, is_login_page, judge,
+};
 use ssoxy_core::expiry::login::open_once;
+use std::time::Duration;
 use url::Url;
 
 /// The verdict on a response with `status`, `location` and `content_type`, to a client that asked
@@ -12,6 +15,7 @@ fn verdict(status: u16, location: Option<&str>, content_type: Option<&str>, json
         content_type,
         client_accepts_json: json,
         untyped_mcp: false,
+        sign_in_form: false,
         own_authorization: false,
         path: "/api/data",
         target: &Url::parse("https://app.example.com/").unwrap(),
@@ -30,6 +34,7 @@ fn a_401_to_the_command_s_own_credentials_is_not_taken_for_an_expired_session() 
             content_type: Some("application/json"),
             client_accepts_json: true,
             untyped_mcp: false,
+            sign_in_form: false,
             own_authorization,
             path: "/api/data",
             target: &target,
@@ -58,6 +63,15 @@ fn judges_what_a_response_says_about_the_session() {
         (302, Some("/oauth2/start?rd=%2Fapi"), None, true, Expired),
         (302, Some("/grafana/login/generic_oauth"), None, true, Expired),
         (302, Some("/Login"), None, true, Expired),
+        // A sign-in page named as a page: ASP.NET's, Jira's, Confluence's, PHP's.
+        (302, Some("/Account/Login.aspx?ReturnUrl=%2Fapi"), None, true, Expired),
+        (302, Some("/login.jsp?permissionViolation=true"), None, true, Expired),
+        (302, Some("/login.action?os_destination=%2Fx"), None, true, Expired),
+        (302, Some("/signin.php"), None, true, Expired),
+        // Files a page loads, and a page only named after the word.
+        (302, Some("/static/login.js"), None, true, Fine),
+        (302, Some("/img/login.png"), None, true, Fine),
+        (302, Some("/login-help.html"), None, true, Fine),
         (302, Some("/dashboard"), None, true, Fine),
         (302, Some("/loginfo"), None, true, Fine),
         (302, Some("/docs?next=/login"), None, true, Fine),
@@ -99,6 +113,7 @@ fn a_login_page_sent_on_to_another_is_no_expired_session() {
             content_type: None,
             client_accepts_json: true,
             untyped_mcp: false,
+            sign_in_form: false,
             own_authorization: false,
             path,
             target: &target,
@@ -127,6 +142,23 @@ fn a_write_is_only_unsure_of_an_answer_that_says_nothing_about_the_login() {
             Expired,
         ),
         (302, Some("/login?next=%2Fapi"), None, true, Expired),
+        // A name with a page's extension says so for a read only: a write would be sent again.
+        (302, Some("/login.jsp"), None, false, Expired),
+        (302, Some("/login.jsp"), None, true, Fine),
+        (
+            302,
+            Some("https://pay.example.org/login.do"),
+            None,
+            true,
+            Unsure,
+        ),
+        (
+            302,
+            Some("https://pay.example.org/Login.aspx"),
+            None,
+            true,
+            Unsure,
+        ),
         (
             302,
             Some("https://idp.example.org/authorize?x=1"),
@@ -170,6 +202,7 @@ fn a_write_is_only_unsure_of_an_answer_that_says_nothing_about_the_login() {
             content_type,
             client_accepts_json: true,
             untyped_mcp: false,
+            sign_in_form: false,
             own_authorization: false,
             path: "/api/data",
             target: &target,
@@ -269,5 +302,53 @@ fn grafana_s_rotation_answer_and_where_to_rotate() {
         ),
     ] {
         assert_eq!(grafana_rotate_path(call), want, "{call}");
+    }
+}
+
+#[test]
+fn a_page_of_unclosed_inputs_is_read_once() {
+    // 256 KiB of `<input `, which gzips to a few hundred bytes: a scan to the next `>` from each
+    // one takes minutes.
+    let page = "<input ".repeat(SIGN_IN_READ / 7);
+    let (done, scanned) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(has_sign_in_form(page.as_bytes(), None)));
+    assert_eq!(scanned.recv_timeout(Duration::from_secs(10)), Ok(false));
+}
+
+#[test]
+fn a_sign_in_form_is_a_password_field_or_a_saml_request_that_the_page_shows() {
+    for (html, is) in [
+        (r#"<input type="password" name="p">"#, true),
+        ("<INPUT\n  NAME=p TYPE=Password>", true),
+        ("<input type='password'/>", true),
+        (
+            r#"<input type="hidden" name="SAMLRequest" value="fZ"/>"#,
+            true,
+        ),
+        ("<input name=a <input type=password>", true),
+        // No field, or one the page does not show.
+        (r#"<input type="text" data-type="password">"#, false),
+        (r#"<label>type=password</label>"#, false),
+        (r#"<!-- <input type="password"> -->"#, false),
+        (r#"<script>a = '<input type="password">';</script>"#, false),
+        (r#"<template><input type="password"></template>"#, false),
+        (
+            r#"<script type="text/x-template"><input type="password">"#,
+            false,
+        ),
+    ] {
+        assert_eq!(has_sign_in_form(html.as_bytes(), None), is, "{html}");
+    }
+    // An encoding ssoxy doesn't decode says nothing.
+    assert!(!has_sign_in_form(b"<input type=password>", Some("br")));
+    for (path, is) in [
+        ("/api/x", true),
+        ("/grafana/apis/y", true),
+        ("/app/rest/builds", true),
+        ("/GraphQL", true),
+        ("/apidocs", false),
+        ("/account/password", false),
+    ] {
+        assert_eq!(is_api_path(path), is, "{path}");
     }
 }
