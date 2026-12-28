@@ -59,14 +59,14 @@ difference of a colour channel out of 255, "far" the share of pixels off by more
 | [Bootstrap sidebars](https://getbootstrap.com/docs/5.3/examples/sidebars/), icons drawn with `<use>` | 40×32, 16×16 | 1.2 KB, 0.6 KB | 0 | 0 | |
 | [Lucide `activity`](https://lucide.dev/icons/activity) | 240×240 | 0.5 KB | 3.9 | 0 | the CSS grid behind the icon |
 | [ApexCharts line](https://apexcharts.com/samples/vanilla-js/line/basic-line.html) | 650×350 | 12 KB | 0.03 | 0.05% | |
-| [C3.js multiple lines](https://c3js.org/samples/simple_multiple.html) | 1152×281 | 13 KB | 0.01 | 0.01% | |
+| [C3.js multiple lines](https://c3js.org/samples/simple_multiple.html) | 1152×281 | 13 KB | 0 | 0 | |
 | [Our World in Data, life expectancy](https://ourworldindata.org/grapher/life-expectancy), file | 922×352 | 103 KB, with Lato | 0 | 0 | |
 | The same, answer | | 59 KB | 0.73 | 1.1% | the viewer's font |
 | [Recharts page](https://recharts.org/en-US/examples/SimpleLineChart), its logo, file | 201×60 | 20 KB, with Roboto Mono | 0.58 | 1.6% | colour fringes of the letters |
 | The same, answer | | 2.9 KB | 1.4 | 2.8% | the viewer's font |
-| [Mermaid flowchart](https://mermaid.js.org/syntax/flowchart.html), with `foreignObject` | 574×171 | 5.4 KB | 1.4 | 2.0% | the dotted CSS background behind it |
+| [Mermaid flowchart](https://mermaid.js.org/syntax/flowchart.html), with `foreignObject` | 574×171 | 5.2 KB | 1.4 | 2.0% | the dotted CSS background behind it |
 
-The script took 8 to 310 ms. None of the SVGs held a script, a handler, a `javascript:` address or
+The script took 8 to 290 ms. None of the SVGs held a script, a handler, a `javascript:` address or
 an address outside itself. Without `textLength`, the two answer rows were worse (Recharts 3.2 and
 4.6%, Our World in Data 1.1 and 1.4%).
 
