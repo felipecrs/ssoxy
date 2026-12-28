@@ -121,7 +121,7 @@ sign-in, consent, rate limit, subscription). What comes of it:
 | The extraction finds what it reads (`each`, `page`, a script's data, schema.org items, the text of a page) | It is the answer. `via.tiers` is `["quiet"]`. |
 | A captcha or bot check, a sign-in, a consent page, a rate limit, a subscription wall, a 401 or 403 with no content | The answer is what it is for a browser's page: `needs_user` or the error. ssoxy copies the session for a sign-in wall as before, and loads the page quiet again with it. **It is never loaded in the browser as a way around a refusal.** |
 | An error status (404, 5xx) | The site's answer. The browser would get the same one. |
-| A 2xx web page with nothing of what the site reads, no refusal, and a sign in its markup that it needs its scripts: a `<noscript>` that asks for JavaScript, or an empty app root (`#root`, `#app`, `#__next`, `#__nuxt`) or custom element with scripts to fill it, where the page's content is (`main`, else the body) showing next to no text of its own | It needs its scripts: `via.tiers` is `["quiet", "browser"]`, and ssoxy's own browser loads it. |
+| A 2xx web page with nothing of what the site reads, no refusal, and a sign in its markup that it needs its scripts: a `<noscript>` that asks for JavaScript, or an empty app root (`#root`, `#app`, `#__next`, `#__nuxt`) with scripts to fill it, on a page with next to no text of its own; or, on a page with under 2,000 characters of text whose content (`main`, else the body) shows next to none, a `<noscript>` in `main` that asks for JavaScript, or an empty custom element there with a module script | It needs its scripts: `via.tiers` is `["quiet", "browser"]`, and ssoxy's own browser loads it. |
 | A 2xx page with nothing to read and no such sign: a script-only stub, a blank page, an empty `202` | It may be a check no mark knows, so the browser is not asked. It is the answer, with a warning that it was short and no sign of scripts. |
 | A short page that is simply short: a terms page, a page of no results | Its answer. A quiet page is never loaded a second time for being short. |
 | A response whose headers or cookies name a bot-management product (`cf-mitigated: challenge`, `x-datadome`, the `_abck`, `datadome`, `_px*`, `incap_ses` cookies), when it is an error or shows no text of its own | A check: `needs_user`. The list is data, `headers` of `challenges` in the catalog; a protected site sets the cookies on its ordinary pages too, which is why a page with its text is not one. |
@@ -254,8 +254,8 @@ with cargo-zigbuild at glibc 2.28 without a change.
 
 - **A check page of a vendor nobody knows can still be loaded in the browser.** A 2xx page with a
   `<noscript>` that asks for JavaScript (or an empty app root or custom element with scripts),
-  under 200 characters of text where its content is, and no mark, header or cookie in the catalog that names it, looks like a
-  client-rendered shell, and is. That is inherent to deciding by what the page says of itself.
+  next to no text in its content, and no mark, header or cookie in the catalog that names it,
+  looks like a client-rendered shell, and is. That is inherent to deciding by what the page says of itself.
   Every product the catalog knows is data in `challenges`, and a user who meets one it doesn't
   adds its marks.
 - **The other side of the same rule is deliberate.** A shell that carries a bot-management cookie

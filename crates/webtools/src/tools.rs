@@ -2729,13 +2729,14 @@ impl<B: Browse> Web<B> {
                 ));
             }
             if r.doc.hollow {
-                let held = match r.products.0.is_empty() {
-                    true => "",
-                    false => " `products` lists what the page's data holds.",
+                // Only the first part lists `products`.
+                let held = match start_index == 0 && !r.products.0.is_empty() {
+                    true => " `products` lists what the page's data holds.",
+                    false => "",
                 };
                 note(format!(
-                    "{}: the page's main part shows no text (still loading, or drawn only for a \
-                     tab in front), so `content` may be only what surrounds it.{held}",
+                    "{}: the page's main part shows no text (its scripts hadn't drawn it), so \
+                     `content` may be only what surrounds it.{held}",
                     r.url.host_str().unwrap_or_default()
                 ));
             }

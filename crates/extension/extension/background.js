@@ -686,7 +686,14 @@ function probe(ready, stop) {
 // Runs in the page: whether it still needs the user, without its HTML: its address, title and
 // status, and the `marks` its HTML holds.
 function check(marks) {
-  const h = document.documentElement.outerHTML;
+  // The shadow roots `composed` adds too, so a check drawn only in one is still seen.
+  const roots = [document.documentElement];
+  for (const r of roots) {
+    for (const e of r.querySelectorAll("*")) {
+      if (e.shadowRoot && (e.checkVisibility() || getComputedStyle(e).display === "contents")) roots.push(e.shadowRoot);
+    }
+  }
+  const h = roots.map((r) => r.outerHTML ?? r.innerHTML).join("\n");
   return {
     url: location.href,
     title: document.title,
@@ -976,25 +983,37 @@ async function probeOf(tabId, path, left) {
 }
 
 async function snapshot(linked, ms) {
-  // The page as a person sees it: each open shadow root composed into its host (a slot holds
-  // what it shows, the host's other children aren't shown, its scripts' data aside), without
-  // what a shadow tree doesn't display. `outerHTML` when there is none. `COMPOSED` in
+  // The page as it was, with what each displayed open shadow root shows added after its host's
+  // own children. Only additions: `outerHTML` when there is no shadow root. `COMPOSED` in
   // crates/webtools/src/browser.rs is the same.
+  // shortcut: shadow text reads after the host's slotted text, not in its slot's place.
   const composed = () => {
     const root = document.documentElement;
-    if (![...root.querySelectorAll("*")].some((e) => e.shadowRoot)) return root.outerHTML;
-    const out = document.implementation.createHTMLDocument("");
-    const copy = (n) => {
-      if (n.nodeType !== Node.ELEMENT_NODE) return out.importNode(n);
-      if (n.getRootNode() !== document && getComputedStyle(n).display === "none") return "";
-      const e = out.importNode(n, n.localName === "template");
-      let kids = n.childNodes;
-      if (n.shadowRoot) kids = [...n.shadowRoot.childNodes, ...[...n.children].filter((c) => c.localName === "script" && !c.assignedSlot)];
-      else if (n.localName === "slot" && n.assignedNodes().length) kids = n.assignedNodes();
-      for (const k of kids) e.append(copy(k));
-      return e;
-    };
-    return copy(root).outerHTML;
+    try {
+      const all = [...root.querySelectorAll("*")];
+      if (!all.some((e) => e.shadowRoot)) return root.outerHTML;
+      const out = document.implementation.createHTMLDocument("");
+      const copy = out.importNode(root, true);
+      const copies = copy.querySelectorAll("*");
+      // A shadow tree's node as the page shows it. A slot's assigned nodes stay in their host.
+      const shown = (n) => {
+        if (n.nodeType !== Node.ELEMENT_NODE) return out.importNode(n);
+        if (getComputedStyle(n).display === "none") return "";
+        const e = out.importNode(n);
+        if (n.localName !== "slot" || !n.assignedNodes().length) for (const k of n.childNodes) e.append(shown(k));
+        if (n.shadowRoot) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
+        return e;
+      };
+      all.forEach((host, i) => {
+        // A hidden host shows nothing; `display: contents` has no box for `checkVisibility` to see.
+        if (!host.shadowRoot || !(host.checkVisibility() || getComputedStyle(host).display === "contents")) return;
+        for (const k of host.shadowRoot.childNodes) copies[i].append(shown(k));
+      });
+      return copy.outerHTML;
+    } catch {
+      // Too deep, or a form control named like a property: the page without its shadow trees.
+      return root.outerHTML;
+    }
   };
   let text = null;
   const l = linked && document.querySelector(linked);
