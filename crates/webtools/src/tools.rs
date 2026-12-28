@@ -711,6 +711,8 @@ pub struct Web<B> {
     left_open: Mutex<HashMap<String, u64>>,
     /// `--ask never`: no wait for the user in a terminal or a notification (ADR 0049).
     ask_never: bool,
+    /// The binary that reads a PDF's text ([`Web::with_pdf_reader`]). `None` reads no PDF.
+    pdf_reader: Option<std::path::PathBuf>,
     /// Where the user's own cookies come from, to copy into ssoxy's browser.
     cookies: Option<Arc<dyn CookieSource>>,
     /// Whether somebody is there to answer a page in the user's browser that needs them: at a
@@ -1065,6 +1067,7 @@ impl<B: Browse> Web<B> {
             cookies: None,
             attended: false,
             as_configured: false,
+            pdf_reader: None,
             this_machine: false,
             told: Mutex::default(),
             // A page past its ten minutes loads again, even one read a moment ago: it may
@@ -1091,6 +1094,12 @@ impl<B: Browse> Web<B> {
         // A no to `request_access` here is a no on a picture's card too.
         own.not_allowed = self.not_allowed.clone();
         self.pictures = Some(Arc::new(own));
+        self
+    }
+
+    /// The `ssoxy` binary a PDF's text is read by, as `ssoxy pdf-text` (ADR 0097).
+    pub fn with_pdf_reader(mut self, exe: std::path::PathBuf) -> Self {
+        self.pdf_reader = Some(exe);
         self
     }
 
@@ -2867,9 +2876,6 @@ impl<B: Browse> Web<B> {
             .await?;
         let short = crate::page::short(url.as_str());
         let host = page.host().to_owned();
-        let Some(doc) = doc else {
-            return Err(crate::browser::a_pdf(url).host(host).into());
-        };
         if matches!(page.status, 404 | 410) {
             let f = Failure {
                 status: Some(page.status),
@@ -2885,6 +2891,10 @@ impl<B: Browse> Web<B> {
         if let Some(f) = server_error(&page, url) {
             return Err(f.into());
         }
+        let doc = match doc {
+            Some(doc) => doc,
+            None => self.pdf_doc(url, &page).await?,
+        };
         let (products, listed) = sites::described(&page);
         // A store's product page that says nothing in schema.org, read with its definition.
         let products = match self.sites.product_page(&page.url) {
@@ -2909,6 +2919,20 @@ impl<B: Browse> Web<B> {
             url: page.url,
             content_type: page.content_type,
             doc,
+        })
+    }
+
+    /// The text of a PDF ssoxy fetched, as a page's Markdown (ADR 0097).
+    async fn pdf_doc(&self, url: &Url, page: &Page) -> Result<markdown::Doc> {
+        let (Some(exe), Some(pdf)) = (&self.pdf_reader, &page.pdf) else {
+            return Err(crate::browser::a_pdf(url).host(page.host()).into());
+        };
+        let name = crate::page::short(url.as_str());
+        let text = crate::pdf::text(exe, pdf.0.clone(), crate::pdf::WITHIN, &name).await?;
+        Ok(markdown::Doc {
+            title: String::new(),
+            markdown: text,
+            hollow: false,
         })
     }
 

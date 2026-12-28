@@ -768,17 +768,27 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         .to_owned();
     let content_type = media_type(&raw);
     let html = content_type.contains("html");
+    // Its bytes are kept for its text (ADR 0097); `ssoxy pdf-text` reads them.
+    let is_pdf = content_type.ends_with("pdf");
+    let cap = if is_pdf {
+        crate::pdf::MAX_PDF
+    } else {
+        MAX_BODY
+    };
     let headers = signals(response.headers());
-    if response
-        .content_length()
-        .is_some_and(|n| n > MAX_BODY as u64)
-    {
-        bail!("{} is larger than the quiet client reads", short(&url));
+    if response.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(too_large(&url, cap));
     }
-    // Not read when it isn't a page: the browser shows it its own way.
-    let text = match html {
-        true => decode(&body(response, &url).await?, &raw),
-        false => String::new(),
+    // Not read when it is neither a page nor a PDF: the browser shows it its own way.
+    let (text, pdf) = match (html, is_pdf) {
+        (true, _) => (decode(&body(response, &url, cap).await?, &raw), None),
+        // shortcut: within the load's `TOTAL`, so a large file from a slow server times out;
+        // give it a deadline of its own if that shows up.
+        (false, true) => {
+            let bytes = body(response, &url, cap).await?;
+            (String::new(), Some(crate::page::Pdf(Arc::new(bytes))))
+        }
+        (false, false) => (String::new(), None),
     };
     let title = match html {
         true => title(&text),
@@ -798,23 +808,32 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         tier: Tier::Quiet,
         headers,
         shot: None,
+        pdf,
         anonymous: false,
     })
 }
 
 /// The body of `response`, as the client hands it over (decompressed), read piece by piece so that
-/// it stops at [`MAX_BODY`] of what it unpacks to, however it is sent.
-async fn body(response: wreq::Response, url: &Url) -> Result<Vec<u8>> {
+/// it stops at `cap` of what it unpacks to, however it is sent.
+async fn body(response: wreq::Response, url: &Url, cap: usize) -> Result<Vec<u8>> {
     let mut chunks = response.bytes_stream();
     let mut body = Vec::new();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|e| failed(url, &e))?;
-        if body.len() + chunk.len() > MAX_BODY {
-            bail!("{} is larger than the quiet client reads", short(url));
+        if body.len() + chunk.len() > cap {
+            return Err(too_large(url, cap));
         }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+fn too_large(url: &Url, cap: usize) -> anyhow::Error {
+    anyhow!(
+        "{} is larger than the quiet client reads ({} MiB)",
+        short(url),
+        cap >> 20
+    )
 }
 
 /// What a response says of itself for [`Mark::headers`](crate::page::Mark): each header as a
@@ -1318,6 +1337,25 @@ mod tests {
             .unwrap();
         assert_eq!(got.title, "Café");
         assert!(got.html.contains("Preço: café"), "{}", got.html);
+    }
+
+    #[tokio::test]
+    async fn a_pdf_is_kept_up_to_its_own_cap() {
+        let big = vec![b'a'; MAX_BODY + 1];
+        let port = serve_raw(move |path| match path {
+            "/huge" => Raw::Bytes(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 70000000\r\n\r\n"
+                    .to_vec(),
+            ),
+            _ => Raw::Bytes(response(&["Content-Type: application/pdf"], &big)),
+        })
+        .await;
+        let q = Quiet::with(BrowserKind::Chrome, None, None).unwrap();
+        let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+        let got = load(&q, &at("/doc"), &Load::default()).await.unwrap();
+        assert_eq!(got.pdf.unwrap().0.len(), MAX_BODY + 1);
+        let e = load(&q, &at("/huge"), &Load::default()).await.unwrap_err();
+        assert!(format!("{e:#}").contains("(64 MiB)"), "{e:#}");
     }
 
     #[tokio::test]

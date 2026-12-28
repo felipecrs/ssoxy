@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -83,7 +84,7 @@ fn too_big() -> String {
 /// The text of `pdf`, read by `exe pdf-text`: the page count, then each page that has text under
 /// `## Page N`. What was read before `within` ran out, the text's cap or a crash is returned, and
 /// the first line says where it stops. `name` is the address, for the failures.
-pub async fn text(exe: &Path, pdf: Vec<u8>, within: Duration, name: &str) -> Result<String> {
+pub async fn text(exe: &Path, pdf: Arc<Vec<u8>>, within: Duration, name: &str) -> Result<String> {
     let fail = |why: &str| -> anyhow::Error {
         Failure::new(Code::Unsupported, format!("{name} is a PDF, and {why}"))
             .agent("Use another source for what it says.")

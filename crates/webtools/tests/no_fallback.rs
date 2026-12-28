@@ -316,7 +316,13 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
         "{landing}"
     );
     assert!(!landing.contains("self.quiet()"), "{landing}");
-    assert_eq!(browser.matches("self.anonymous_quiet()").count(), 2);
+    // And `pdf`, which fetches with no session a file no tab may open (ADR 0097).
+    let pdf = &functions(&file, "pdf")[0];
+    assert!(
+        pdf.contains("self.anonymous_quiet()") && !pdf.contains("self.quiet()"),
+        "{pdf}"
+    );
+    assert_eq!(browser.matches("self.anonymous_quiet()").count(), 3);
     // The session's method is for ssoxy's own browser: its one use is in that arm.
     assert!(own_arm.contains("quiet.fetch("), "{own_arm}");
     assert_eq!(browser.matches("quiet.fetch(").count(), 1);

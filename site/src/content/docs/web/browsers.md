@@ -249,8 +249,9 @@ you are doing. So before a tab of your browser opens an address that you or your
 [the quiet fetch](#the-quiet-fetch): no cookie, the response's headers only, public addresses only,
 and only the redirects the tab may follow.
 
-- A PDF, an attachment, a sound, a video or any other type a tab shows no page of opens no tab. The
-  call fails as `unsupported`, as for a PDF loaded any other way.
+- A PDF opens no tab: ssoxy downloads it itself and gives its text ([PDFs](#pdfs)).
+- An attachment, a sound, a video or any other type a tab shows no page of opens no tab. The call
+  fails as `unsupported`.
 - An address that ends in `.pdf` opens a tab only when there is an HTML page at it, as for a
   Wikipedia `File:` page. A redirect to a sign-in, an error page or no answer opens none.
 
@@ -268,6 +269,24 @@ A file can still reach your downloads when:
   in `.pdf` opens no tab then.
 
 ([ADR 0096](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0096-no-tab-for-a-file.md).)
+
+### PDFs
+
+`fetch` gives a PDF's text. ssoxy downloads the file with [the quiet fetch](#the-quiet-fetch), never
+in a tab, and reads it in a process of its own, so that a broken or hostile file can't take ssoxy
+down. The answer starts with the number of pages, and each page with text is under `## Page N`;
+`max_length` and `start_index` page through it as through any page.
+
+- **Behind a sign-in:** under `extension`, ssoxy downloads a PDF with no session, so one that only
+  your signed-in visit gets is not read. Under `cookies` and `capture`, a site in `allow` gives its
+  PDFs with your session, as it does its pages.
+- **Limits:** 64 MiB of file, 8 MiB of text, 20 seconds of reading and, on Windows and Linux, 1 GiB
+  of memory. When one of them stops the reading, the first line says at which page.
+- **Not read:** a file that needs a password, one whose pages are only pictures (a scan, as there
+  is no OCR), one served as another type, such as `application/octet-stream`, and any PDF with
+  `"web": {"quiet": false}` or behind a proxy.
+
+([ADR 0097](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0097-pdf-text.md).)
 
 ### Sites you haven't allowed in the extension
 
