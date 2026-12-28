@@ -73,12 +73,22 @@ const COMPOSED: &str = r#"() => {
             if (n.shadowRoot) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
             return e;
         };
+        // `display: contents` has no box for `checkVisibility` to see: what holds it says.
+        const seen = (e) => {
+            while (e && getComputedStyle(e).display === "contents") e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host;
+            return !e || e.checkVisibility();
+        };
         all.forEach((host, i) => {
-            // A hidden host shows nothing; `display: contents` has no box for `checkVisibility` to see.
-            if (!host.shadowRoot || !(host.checkVisibility() || getComputedStyle(host).display === "contents")) return;
+            // A hidden host shows nothing.
+            if (!host.shadowRoot || !seen(host)) return;
             for (const k of host.shadowRoot.childNodes) copies[i].append(shown(k));
         });
-        return copy.outerHTML;
+        // A document without scripts escapes a noscript's markup: put it back as `outerHTML` has it.
+        const raw = [];
+        for (const n of copy.querySelectorAll("noscript")) {
+            for (const t of n.childNodes) if (t.nodeType === Node.TEXT_NODE) t.data = `\0${raw.push(t.data) - 1}\0`;
+        }
+        return copy.outerHTML.replace(/\0(\d+)\0/g, (_, i) => raw[i]);
     } catch {
         // Too deep, or a form control named like a property: the page without its shadow trees.
         return root.outerHTML;
@@ -3387,7 +3397,8 @@ pub(crate) mod tests {
             eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
             return;
         }
-        let html = "<x-price></x-price><form><input name=childNodes></form><script>\
+        let html = "<x-price></x-price><noscript><img src=/n.png></noscript>\
+                    <form><input name=childNodes></form><script>\
                     document.querySelector('x-price').attachShadow({mode:'open'}).innerHTML = \
                     '<style>.d{display:none}</style><span>11' + '49</span><span class=d>7</span>'\
                     </script>";
@@ -3401,6 +3412,12 @@ pub(crate) mod tests {
         let page = b.in_own(&url, &load).await.unwrap();
         assert!(
             page.html.contains("<x-price><span>1149</span></x-price>"),
+            "{}",
+            page.html
+        );
+        // As `outerHTML` has it: the copy runs no scripts, and would escape it.
+        assert!(
+            page.html.contains("<noscript><img src=/n.png></noscript>"),
             "{}",
             page.html
         );

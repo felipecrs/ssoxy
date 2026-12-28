@@ -122,8 +122,9 @@ reads them the other way round, the lower one is still the `price`, and that is 
 `search_products` sorts by. `was_price` is the struck-through price before a discount; one
 at or below the card price is the card price itself (Amazon strikes it through beside a PIX
 price), and is left out. A definition that reads the installments without interest into
-`interest_free` (`12x de R$ 60,75`) also gets a `card_price` above their total replaced by that
-total: the higher price is a list price struck through (Amazon again), not what the card pays.
+`interest_free` (`12x de R$ 60,75`) also gets a `card_price` more than 1% above their total
+replaced by that total: the higher price is a list price struck through (Amazon again), not what
+the card pays.
 
 A `price`, `card_price` or `was_price` text may hold more than one amount: the first one
 wins, read next to its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is

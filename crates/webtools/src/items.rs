@@ -516,11 +516,12 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         std::mem::swap(&mut price, &mut list);
     }
     // A card price above what the interest-free installments add up to is a list price the
-    // store struck through, not the card's: the card pays their total.
+    // store struck through, not the card's: the card pays their total. The installments needn't
+    // be the price divided and rounded (10x de 166,75 for 1.666,96), so 1% over is still it.
     let free = (i.get("interest_free")).and_then(|t| installments_total(t, how));
     let card_price = (list.map(|l| l.0))
         .map(|l| match free {
-            Some((total, lost)) if l > total + lost => total,
+            Some(total) if l > total * 1.01 => total,
             _ => l,
         })
         .filter(|l| price.as_ref().is_some_and(|p| *l > p.0));
@@ -563,13 +564,12 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
     })
 }
 
-/// What installments such as "12x de R$ 60,75" add up to, and the most their rounding to the
-/// cent can leave that under the price.
-fn installments_total(text: &str, how: dom::Style) -> Option<(f64, f64)> {
+/// What installments such as "12x de R$ 60,75" add up to, to the cent.
+fn installments_total(text: &str, how: dom::Style) -> Option<f64> {
     let (count, each) = text.split_once('x')?;
     let count: f64 = count.split_whitespace().last()?.parse().ok()?;
     let total = count * dom::money(each, how)?.0;
-    Some(((total * 100.0).round() / 100.0, count / 100.0))
+    Some((total * 100.0).round() / 100.0)
 }
 
 /// The first [`ITEMS_MAX`] flights with an airline (`title`) and a URL, each `id` (or else URL)
@@ -1035,11 +1035,20 @@ mod tests {
             (got[1].price, got[1].card_price, got[1].was_price),
             (Some(269.0), Some(298.89), Some(351.16))
         );
-        // Not drawn yet: no price, which `ready` waits for on the real page.
+        // Not drawn yet: no price.
         assert_eq!(got[2].price, None);
+        // `ready` waits while no card has its price, as when a search opens.
         let sites = Sites::built_in().unwrap();
-        let site = sites.get(Kind::Shop, "casasbahia").unwrap();
-        assert!(site.ready.as_deref().is_some_and(|r| r.contains("price")));
+        let ready = sites
+            .get(Kind::Shop, "casasbahia")
+            .unwrap()
+            .ready
+            .clone()
+            .unwrap();
+        let html = include_str!("../tests/fixtures/casasbahia-mobile.html");
+        let ready_in = |html: &str| dom_query::Document::from(html).select(&ready).exists();
+        assert!(ready_in(html));
+        assert!(!ready_in(&html.replace("price-section", "price-skeleton")));
     }
 
     #[test]
@@ -1847,11 +1856,25 @@ mod tests {
             prices,
             [
                 (Some(692.55), Some(729.0), Some(1659.34)),
-                // 12 × 90,98 is the card's 1.090,99, rounded up.
+                // 12 × 90,98 is 1.091,76, over the card's 1.090,99: no list price.
                 (Some(1036.44), Some(1090.99), None),
             ],
             "{got:#?}"
         );
+        // Installments that fall a little short of the card price leave it, too.
+        let item = Item::from_iter(
+            [
+                ("title", "T"),
+                ("url", "https://s.example/p"),
+                ("price", "R$ 1.584,64"),
+                ("card_price", "R$ 1.668,04"),
+                ("was_price", "R$ 1.668,04"),
+                ("interest_free", "10x de R$ 166,75"),
+            ]
+            .map(|(k, v)| (k.into(), v.into())),
+        );
+        let p = &products(vec![item], "amazon", Default::default()).0[0];
+        assert_eq!((p.card_price, p.was_price), (Some(1668.04), None));
     }
 
     #[test]

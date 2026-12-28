@@ -14,7 +14,8 @@
       "url": "https://www.casasbahia.com.br/{query:slug}/b",
       // Its Next.js data has the products without their prices: the cards have them. A narrow
       // window has `-mobile` cards, the first ones drawn before their prices are in (a
-      // skeleton in their place): wait for a price.
+      // skeleton in their place): wait for a price. Not for every card's: one of six kept its
+      // skeleton in a background tab, so that wait only added 4 s (2026-12-28).
       "ready": "[data-testid='product-card-highlight-price-section']",
       "each": "[data-testid='product-card-desktop'], [data-testid='product-card-mobile']",
       "fields": {
