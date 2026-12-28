@@ -8,6 +8,7 @@
 //! its 15-page set against 73% for dom_smoothie alone.
 use dom_query::{Document, NodeRef, Selection};
 use htmd::element_handler::{Context, ContextKind, Element, HandlerResult, Handlers};
+use std::collections::HashSet;
 use url::Url;
 
 /// What [`convert`] keeps.
@@ -263,7 +264,56 @@ fn hollow(doc: &Document) -> bool {
 
 /// The readability extract's HTML and text length, when the page reads like an article.
 fn article(doc: &Document, url: &Url) -> Option<(String, usize)> {
-    let r = dom_smoothie::Readability::with_document(doc.clone(), Some(url.as_str()), None).ok()?;
+    let (html, len) = readability(doc.clone(), url)?;
+    // Readability passes a paragraph's score five elements up, so blocks of paragraphs that each
+    // sit in their own chain of wrappers never meet, and only one of them is the article.
+    let flat = doc.clone();
+    unwrap_divs(&flat);
+    // The flat page's extract only ever adds to the first one: it has to hold all of it. The
+    // first one's length still decides whether an extract is the answer at all.
+    match readability(flat, url) {
+        Some((full, n)) if n > len && texts(&html).is_subset(&texts(&full)) => Some((full, len)),
+        _ => Some((html, len)),
+    }
+}
+
+/// Joins each `div` that holds only one `div` with it. An inner one that says more about itself
+/// than its names (`style`, `role`, `aria-*`) stays.
+fn unwrap_divs(doc: &Document) {
+    // In document order, so the outer end of a chain comes first and takes in the rest of it.
+    for node in doc.select("div").nodes() {
+        while let Some(inner) = only_div(node) {
+            node.add_class(&inner.attr_or("class", ""));
+            if let (false, Some(id)) = (node.has_attr("id"), inner.attr("id")) {
+                node.set_attr("id", &id);
+            }
+            node.tree.reparent_children_of(&inner.id, Some(node.id));
+            inner.remove_from_parent();
+        }
+    }
+}
+
+fn only_div<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+    let mut content = (node.children_it(false))
+        .filter(|c| c.is_element() || (c.is_text() && !c.text().trim().is_empty()));
+    let inner = content.next().filter(|c| c.has_name("div"))?;
+    let plain = (inner.attrs().iter())
+        .all(|a| matches!(&*a.name.local, "class" | "id") || a.name.local.starts_with("data-"));
+    (plain && content.next().is_none()).then_some(inner)
+}
+
+/// What a fragment says, one entry a text node.
+fn texts(html: &str) -> HashSet<String> {
+    let doc = Document::fragment(html);
+    (doc.root().descendants_it())
+        .filter(|n| n.is_text())
+        .map(|n| n.text().trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+fn readability(doc: Document, url: &Url) -> Option<(String, usize)> {
+    let r = dom_smoothie::Readability::with_document(doc, Some(url.as_str()), None).ok()?;
     if !r.is_probably_readable() {
         return None;
     }
@@ -454,6 +504,39 @@ mod tests {
         assert!(!doc.markdown.contains("Stale session"));
         assert!(doc.markdown.contains(r"\[1\]"), "{}", doc.markdown);
         assert!(!doc.markdown.contains("#fn1"), "{}", doc.markdown);
+    }
+
+    #[test]
+    fn an_article_in_separate_chains_of_wrappers_is_kept_whole() {
+        // As a client-rendered news page draws it: each run of paragraphs under its own wrappers,
+        // further apart than readability's scores reach.
+        let block = |name: &str| {
+            let paragraphs: String = (1..=6)
+                .map(|i| {
+                    format!(
+                        "<p>{name} {i}: the ministry said on Monday that the firm, its two \
+                         directors and a supplier had been charged, and would appear in court.</p>"
+                    )
+                })
+                .collect();
+            format!(
+                "<div><div class=layout data-part=x><div class=grid><div class=item>\
+                 <div class=text>{paragraphs}</div></div></div></div></div>"
+            )
+        };
+        let html = format!(
+            "<html><head><title>Charges</title></head><body><main><article><div><h1>Charges</h1></div>\
+             {}{}{}<div><div aria-hidden=true><p>Not for readers, the ministry said, in a long \
+             enough sentence to count.</p></div></div></article></main></body></html>",
+            block("First"),
+            block("Second"),
+            block("Third"),
+        );
+        let md = convert(&html, &url(), Extract::Auto, &[]).markdown;
+        for part in ["First 1:", "Second 6:", "Third 6:"] {
+            assert!(md.contains(part), "{part} is missing: {md}");
+        }
+        assert!(!md.contains("Not for readers"), "{md}");
     }
 
     #[test]
