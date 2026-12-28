@@ -34,11 +34,28 @@ impl Best {
     }
 }
 
-/// The offer that pays back the largest share: a cashback's percentage, or a points offer's
-/// points per real at what `points_value` says 1,000 points of its program are worth. A points
-/// offer whose program has no value there counts for nothing: its program is in the list returned
-/// with the best.
-fn best(offers: &[Offer], points_value: &BTreeMap<String, f64>) -> (Option<Best>, Vec<String>) {
+/// Whether `rate` is quoted as a ceiling ("até 12%"), not as what a purchase earns.
+// shortcut: the words in Portuguese and English: add another language's with a cashback site in it.
+fn up_to(rate: &str) -> bool {
+    let rate = rate.to_lowercase();
+    rate.split_whitespace().any(|w| w == "até") || rate.contains("up to")
+}
+
+/// The offers [`best`] picks from a seller's.
+#[derive(Default)]
+struct Picked {
+    /// The one that pays back the largest share, of those whose rate is no ceiling ([`up_to`]):
+    /// the only kind taken off a price.
+    best: Option<Best>,
+    /// A ceiling above `best`, the largest: said, as it may pay more.
+    ceiling: Option<Offer>,
+    /// The programs of points offers that count for nothing: `points-value` gives them no value.
+    unvalued: Vec<String>,
+}
+
+/// The shares offers pay back: a cashback's percentage, or a points offer's points per real at
+/// what `points_value` says 1,000 points of its program are worth.
+fn best(offers: &[Offer], points_value: &BTreeMap<String, f64>) -> Picked {
     let worth = |program: &str| {
         let program = program.to_lowercase();
         (points_value.iter())
@@ -46,7 +63,7 @@ fn best(offers: &[Offer], points_value: &BTreeMap<String, f64>) -> (Option<Best>
             .map(|(_, v)| *v / 1000.0)
     };
     let mut unvalued = Vec::new();
-    let best = (offers.iter())
+    let shares: Vec<Best> = (offers.iter())
         .filter_map(|o| {
             let share = match o.kind.as_str() {
                 "cashback" => o.value? / 100.0,
@@ -63,8 +80,21 @@ fn best(offers: &[Offer], points_value: &BTreeMap<String, f64>) -> (Option<Best>
                 share,
             })
         })
-        .max_by(|a, b| a.share.total_cmp(&b.share));
-    (best, unvalued)
+        .collect();
+    let largest = |ceiling: bool| {
+        (shares.iter())
+            .filter(|b| up_to(&b.offer.rate) == ceiling)
+            .max_by(|a, b| a.share.total_cmp(&b.share))
+    };
+    let best = largest(false).cloned();
+    let ceiling = largest(true)
+        .filter(|c| best.as_ref().is_none_or(|b| c.share > b.share))
+        .map(|c| c.offer.clone());
+    Picked {
+        best,
+        ceiling,
+        unvalued,
+    }
 }
 
 /// Who sells a flight, as the cashback site would name it.
@@ -145,13 +175,18 @@ impl<B: Browse> Web<B> {
                 names.truncate(LOOKUPS);
             }
             let (mut absent, mut unvalued) = (Vec::new(), BTreeSet::new());
+            let mut ceilings = Vec::new();
             for (i, name) in names.iter().enumerate() {
                 // Boxed: the lookup's future is large, and each search that prices holds it.
                 match Box::pin(self.offers_at(source, name)).await {
                     Ok((_, _, offers)) => {
-                        let (b, skipped) = best(&offers, &self.points_value);
-                        got.best.extend(b.map(|b| (name.clone(), b)));
-                        unvalued.extend(skipped);
+                        let picked = best(&offers, &self.points_value);
+                        got.best.extend(picked.best.map(|b| (name.clone(), b)));
+                        ceilings.extend(
+                            (picked.ceiling)
+                                .map(|o| format!("{} at {name} ({})", o.program, o.rate)),
+                        );
+                        unvalued.extend(picked.unvalued);
                     }
                     Err(e) if Failure::of(&e).code == Code::NotFound => absent.push(name.clone()),
                     Err(e) => {
@@ -168,6 +203,13 @@ impl<B: Browse> Web<B> {
                 got.warnings.push(format!(
                     "No cashback at {}: the cashback site has no page for them.",
                     absent.join(", ")
+                ));
+            }
+            if !ceilings.is_empty() {
+                got.warnings.push(format!(
+                    "A rate quoted \"up to\" is not counted in `effective_price`, as a purchase \
+                     may earn less: {}. Check the program's page.",
+                    ceilings.join("; ")
                 ));
             }
             if !unvalued.is_empty() {
@@ -516,6 +558,30 @@ mod tests {
         assert!(!got.partial(), "{:?}", got.skipped);
     }
 
+    /// The rates KaBuM!'s page showed on 2026-12-28.
+    #[tokio::test]
+    async fn a_rate_quoted_up_to_is_said_and_not_taken_off_a_price() {
+        let html = r#"<h1>Cashback na KaBuM!</h1><table><tbody>
+            <tr><td>Cuponomia</td><td>até 12% de cashback</td></tr>
+            <tr><td>Opera</td><td>2,3% de Cashback</td></tr></tbody></table>"#;
+        let w = web(vec![(
+            HOST,
+            crate::page::Page::from_html("about:blank", html),
+        )]);
+        let mut got = flown(vec![flight("KaBuM", 100.0)]);
+        w.flights_cashback(&mut got, Sort::Price).await;
+        let f = &got.flights[0];
+        assert_eq!(f.effective_price, Some(97.7));
+        assert_eq!(f.cashback.as_ref().unwrap().program, "Opera");
+        assert_eq!(
+            got.warnings,
+            [
+                "A rate quoted \"up to\" is not counted in `effective_price`, as a purchase may earn \
+              less: Cuponomia at KaBuM (até 12% de cashback). Check the program's page."
+            ]
+        );
+    }
+
     #[test]
     fn the_best_program_pays_back_the_largest_share() {
         let offers = [
@@ -524,8 +590,14 @@ mod tests {
             offer("Livelo", "3 pt(s)"),
         ];
         // Livelo's points are worth nothing until the config says what they are.
-        let (b, unvalued) = best(&offers, &BTreeMap::new());
+        let Picked {
+            best: b,
+            ceiling,
+            unvalued,
+        } = best(&offers, &BTreeMap::new());
         let b = b.unwrap();
+        // Méliuz's "up to 5%" is under what Inter pays: nothing to say of it.
+        assert_eq!(ceiling, None);
         assert_eq!(
             (b.offer.program.as_str(), &unvalued[..]),
             ("Inter", &["Livelo".to_owned()][..])
@@ -536,7 +608,9 @@ mod tests {
         assert_eq!(reward.rate, "8% de Cashback");
         // At R$ 35 per 1,000 points, 3 points per real pay back 10.5%.
         let worth = BTreeMap::from([("livelo".to_owned(), 35.0)]);
-        let (b, unvalued) = best(&offers, &worth);
+        let Picked {
+            best: b, unvalued, ..
+        } = best(&offers, &worth);
         let b = b.unwrap();
         assert_eq!(
             (b.offer.program.as_str(), b.offer.kind.as_str()),
@@ -545,7 +619,15 @@ mod tests {
         assert!(unvalued.is_empty());
         assert_eq!(b.on(100.0).1, Some(89.5));
         // No offer, or none that reads as a number, pays nothing.
-        assert_eq!(best(&[], &worth).0, None);
-        assert_eq!(best(&[offer("X", "Cashback")], &worth).0, None);
+        assert_eq!(best(&[], &worth).best, None);
+        assert_eq!(best(&[offer("X", "Cashback")], &worth).best, None);
+        // A ceiling alone pays nothing for sure, in either language.
+        for rate in ["Até 12% de cashback", "up to 12% cashback"] {
+            let picked = best(&[offer("X", rate)], &worth);
+            assert_eq!(
+                (picked.best, picked.ceiling.unwrap().rate.as_str()),
+                (None, rate)
+            );
+        }
     }
 }

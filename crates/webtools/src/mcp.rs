@@ -206,7 +206,8 @@ pub struct StayArgs {
     /// `relevance` (each site's order, taking turns) or `price` (cheapest night first).
     #[serde(default)]
     pub sort: Sort,
-    /// The most places from each site, of its first results page: those with a price first.
+    /// The most places from each site, of its first results page: those with a price first, and
+    /// with `sort: price` its cheapest.
     #[serde(default = "per_site")]
     #[schemars(range(min = 1, max = STAYS_PER_SITE_MAX))]
     pub per_source: usize,
@@ -247,7 +248,8 @@ pub struct FlightArgs {
     /// `relevance` (each site's order, taking turns) or `price` (cheapest first).
     #[serde(default)]
     pub sort: Sort,
-    /// The most flights from each site, of its first results page.
+    /// The most flights from each site, of its first results page: with `sort: price`, its
+    /// cheapest.
     #[serde(default = "per_site")]
     #[schemars(range(min = 1))]
     pub per_source: usize,
