@@ -76,7 +76,8 @@ fn seller(f: &Flight) -> String {
 fn skipped(site: &str, e: &anyhow::Error) -> Skipped {
     Skipped {
         site: site.to_owned(),
-        error: Failure::of(e),
+        // The answer's own `via` says how its pages loaded.
+        error: Failure::of(e).without_via(),
     }
 }
 
@@ -448,6 +449,8 @@ mod tests {
             (skipped[0].error.code, skipped[0].error.status),
             (Code::HttpStatus, Some(500))
         );
+        // The answer's `via` says how its pages loaded: one inside it repeats none.
+        assert!(skipped[0].error.via.is_none(), "{:?}", skipped[0].error);
         assert!(got.partial());
         assert!(
             got.warnings
