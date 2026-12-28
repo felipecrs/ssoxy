@@ -665,6 +665,20 @@ async function settle(tabId, ready, stop, watch, deadline) {
 function probe(ready, stop) {
   const segs = (p) => p.toLowerCase().split("/").filter(Boolean);
   const have = segs(location.pathname);
+  // The open shadow trees' text, which `innerText` leaves out: a page drawn only in them has no
+  // text without it.
+  const shadowText = (n) => {
+    let len = 0;
+    for (const e of n.querySelectorAll("*")) {
+      if (!e.shadowRoot) continue;
+      for (const c of e.shadowRoot.childNodes) {
+        if (c.nodeType === 3) len += c.data.trim().length;
+        else if (!/^(STYLE|SCRIPT|TEMPLATE)$/.test(c.nodeName)) len += c.innerText?.length ?? 0;
+      }
+      len += shadowText(e.shadowRoot);
+    }
+    return len;
+  };
   return {
     stopped: stop.some((m) => {
       const want = segs(m);
@@ -676,7 +690,7 @@ function probe(ready, stop) {
     arrived:
       document.readyState !== "loading" ||
       (globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseEnd ?? 0) > 0,
-    len: document.body?.innerText.length ?? 0,
+    len: document.body?.innerText.length || shadowText(document),
     // Only once the page is parsed: while it streams in, `ready` can match its first result.
     ready: !!ready && document.readyState !== "loading" && !!document.querySelector(ready),
     html: document.contentType.includes("html"),

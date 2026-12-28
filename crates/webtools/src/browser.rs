@@ -104,6 +104,21 @@ const QUIET: Duration = Duration::from_millis(1200);
 const SHOT_SETTLE: Duration = Duration::from_secs(12);
 /// The quality of a JPEG picture: a page's text stays readable, at about half the PNG's size.
 const JPEG_QUALITY: u32 = 80;
+/// The length of the text in the open shadow trees under a node, which `innerText` leaves out: a
+/// page drawn only in them has no text without it.
+const SHADOW_TEXT_JS: &str = "(function text(n) { \
+    let len = 0; \
+    for (const e of n.querySelectorAll('*')) { \
+        if (!e.shadowRoot) continue; \
+        for (const c of e.shadowRoot.childNodes) { \
+            if (c.nodeType === 3) len += c.data.trim().length; \
+            else if (!/^(STYLE|SCRIPT|TEMPLATE)$/.test(c.nodeName)) len += c.innerText?.length ?? 0; \
+        } \
+        len += text(e.shadowRoot); \
+    } \
+    return len; \
+})";
+
 /// Readies a `full_page` picture, called as `(selector, SHOT_SIDE)` (ADR 0069). Its pane is the
 /// selector's match, or else the one scroll container that holds a page whose document is no
 /// taller than the window (a dashboard, a mail app): the only one over a quarter of the window,
@@ -2372,7 +2387,7 @@ impl Tab {
         let stops = serde_json::to_string(&load.marks.stops()).expect("strings serialize");
         let at = crate::page::AT_PATH_JS;
         let probe = format!(
-            "[document.readyState, document.body?.innerText.length ?? 0, {ready}, \
+            "[document.readyState, document.body?.innerText.length || {SHADOW_TEXT_JS}(document), {ready}, \
              {at}({stops}, location.pathname), document.contentType, \
              (globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseEnd ?? 0) > 0]"
         );
@@ -3433,6 +3448,34 @@ pub(crate) mod tests {
             "{}",
             page.html
         );
+        b.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_drawn_only_in_shadow_trees_is_not_waited_out() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        // Nothing for `body.innerText`: the text is in a shadow tree inside a shadow tree.
+        let html = "<div></div><script>\
+                    const shadow = (e, html) => \
+                    (e.attachShadow({mode:'open'}).innerHTML = html, e.shadowRoot);\
+                    const app = shadow(document.querySelector('div'), \
+                    '<style>p{color:red}</style><div></div>');\
+                    shadow(app.querySelector('div'), '<p>Drawn ' + 'in shadow</p>')\
+                    </script>";
+        let (port, _) = serve_html(200, html.into()).await;
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let load = Load {
+            isolated: true,
+            ..Load::default()
+        };
+        let start = Instant::now();
+        let page = b.in_own(&url, &load).await.unwrap();
+        assert!(start.elapsed() < LOAD, "{:?}", start.elapsed());
+        assert!(page.html.contains("Drawn in shadow"), "{}", page.html);
         b.shutdown().await;
     }
 

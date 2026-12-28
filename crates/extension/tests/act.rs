@@ -126,6 +126,12 @@ fn lab() -> (u16, Hits) {
                         shadow('x-modal', '<p>pass' + 'word</p>'); shadow('x-wrap', '<p>wrap' + 'ped</p>');\
                         shadow('x-gone', '<p>van' + 'ished</p>'); shadow('x-date', 'long' + ' ago');</script>"
                         .into(),
+                    // Nothing for `body.innerText`: the text is in a shadow tree inside another.
+                    "/dark" => "<div></div><script>\
+                        const shadow = (e, html) => (e.attachShadow({mode:'open'}).innerHTML = html, e.shadowRoot);\
+                        const app = shadow(document.querySelector('div'), '<style>p{color:red}</style><div></div>');\
+                        shadow(app.querySelector('div'), '<p>Drawn ' + 'in shadow</p>');</script>"
+                        .into(),
                     "/covered" => "<button id=b>Add</button><div style='position:fixed;inset:0' id=cover></div>".into(),
                     "/opener" => format!(
                         "<button id=open onclick=\"window.open('{base}/page?new')\">Open</button>\
@@ -1248,7 +1254,11 @@ async fn a_page_read_holds_what_shadow_trees_show() {
   await run(kept, () => (document.querySelector("x-price").shadowRoot.querySelector("span").textContent += "0"));
   const after = (await look()).page;
   await letGo(kept);
-  return { read: has(read), look: before.html, changed: before.state !== after.state };
+  // A page drawn only in shadow trees: its text is there at once, not after the load limit.
+  const since = Date.now();
+  const dark = (await readPage("BASE/dark", {})).page.html.includes("Drawn in shadow");
+  const quick = Date.now() - since < LOAD_MS;
+  return { read: has(read), look: before.html, changed: before.state !== after.state, dark, quick };
 "#,
         )
         .await;
@@ -1259,6 +1269,8 @@ async fn a_page_read_holds_what_shadow_trees_show() {
                 "<noscript><b>bare</b></noscript>"],
             "look": "1149\nwrapped",
             "changed": true,
+            "dark": true,
+            "quick": true,
         })
     );
 }
