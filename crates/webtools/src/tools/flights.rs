@@ -301,10 +301,9 @@ impl<B: Browse + 'static> Web<B> {
                                     i.entry("url".into()).or_insert_with(|| url.to_string());
                                     i
                                 });
-                                (
-                                    items::flights(items.collect(), &s.id, s.style_for(requested)),
-                                    about,
-                                )
+                                let style = s.style_for(requested);
+                                let flights = items::flights(items.collect(), &s.id, style);
+                                (flights, about, requested)
                             });
                     anyhow::Ok((*s, Some(url), got))
                 }
@@ -316,7 +315,7 @@ impl<B: Browse + 'static> Web<B> {
                 let mut caveats = Vec::new();
                 caveats.extend(s.adults_caveat(journey.adults, adults_named, "passengers"));
                 let (found, total, price_level, error) = match got {
-                    Ok(((mut found, total), mut about)) => {
+                    Ok(((mut found, total), mut about, requested)) => {
                         let reads = |k: &str| s.fields.contains_key(k);
                         let leave = ("airport", "leave from");
                         caveats.extend(off_asked(
@@ -334,10 +333,22 @@ impl<B: Browse + 'static> Web<B> {
                         caveats.extend(off_asked(&found, reads("date"), &day, on, |f| {
                             f.date.map(|d| d.to_string())
                         }));
+                        let listed = found.iter().filter_map(|f| f.price).min_by(f64::total_cmp);
                         found.truncate(per_site);
                         let mut said = |k: &str| {
                             (about.remove(k)).map(|v| crate::page::line(&v, super::TITLE_MAX))
                         };
+                        // A fare the page offers elsewhere, such as under another tab.
+                        if let Some(text) = said("cheapest")
+                            && let Some((offered, _)) =
+                                crate::dom::money(&text, s.style_for(requested))
+                            && listed.is_some_and(|l| offered < l)
+                        {
+                            caveats.push(format!(
+                                "its page offers a fare from {text}, below any it lists: open its url \
+                                 to see it"
+                            ));
+                        }
                         if total == 0 {
                             caveats.push(none_listed(said("route").as_deref(), journey));
                         }
@@ -382,6 +393,25 @@ mod tests {
         ))
         .unwrap();
         Page::from_html("about:blank", html)
+    }
+
+    /// A fare on the page's other tab, below every flight listed (2859 here), is said.
+    #[tokio::test]
+    async fn a_cheaper_fare_under_another_tab_is_a_caveat() {
+        let trip = journey("cnf", "LIS", "2099-02-10", None, 1).unwrap();
+        for (price, said) in [("2.307", true), ("2.859", false)] {
+            let mut page = google_flights();
+            page.html += &format!(
+                r#"<div role="tab" aria-selected="false">Menores preços a partir de
+                <span role="text" aria-label="2307 Reais brasileiros">R$ {price}</span></div>"#
+            );
+            let w = web(vec![("www.google.com", page)]);
+            let got = (w.flights(&trip, false, &[], Sort::Price, 10))
+                .await
+                .unwrap();
+            let caveats = got.sites[0].caveats.join("\n");
+            assert_eq!(caveats.contains("from R$ 2.307, below"), said, "{caveats}");
+        }
     }
 
     #[tokio::test]

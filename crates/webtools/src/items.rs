@@ -512,7 +512,15 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
     {
         std::mem::swap(&mut price, &mut list);
     }
-    let card_price = (list.map(|l| l.0)).filter(|l| price.as_ref().is_some_and(|p| *l > p.0));
+    // A card price above what the interest-free installments add up to is a list price the
+    // store struck through, not the card's: the card pays their total.
+    let free = (i.get("interest_free")).and_then(|t| installments_total(t, how));
+    let card_price = (list.map(|l| l.0))
+        .map(|l| match free {
+            Some((total, lost)) if l > total + lost => total,
+            _ => l,
+        })
+        .filter(|l| price.as_ref().is_some_and(|p| *l > p.0));
     // A price before a discount is above what the buyer pays by card too.
     let above = card_price.or(price.as_ref().map(|p| p.0));
     let was_price = (money("was_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
@@ -550,6 +558,15 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         related: i.contains_key("related"),
         loose: false,
     })
+}
+
+/// What installments such as "12x de R$ 60,75" add up to, and the most their rounding to the
+/// cent can leave that under the price.
+fn installments_total(text: &str, how: dom::Style) -> Option<(f64, f64)> {
+    let (count, each) = text.split_once('x')?;
+    let count: f64 = count.split_whitespace().last()?.parse().ok()?;
+    let total = count * dom::money(each, how)?.0;
+    Some(((total * 100.0).round() / 100.0, count / 100.0))
 }
 
 /// The first [`ITEMS_MAX`] flights with an airline (`title`) and a URL, each `id` (or else URL)
@@ -1000,6 +1017,26 @@ mod tests {
         assert_eq!((got[4].price, got[4].card_price), (Some(559.19), None));
         // A best price by Magalu's own card (set by hand) isn't the PIX price.
         assert_eq!((got[5].price, got[5].card_price), (Some(559.19), None));
+    }
+
+    #[test]
+    fn casasbahia_in_a_narrow_window() {
+        let got = shop(
+            "casasbahia",
+            "casasbahia-mobile.html",
+            "https://www.casasbahia.com.br/air-fryer-4-litros/b",
+            "air fryer",
+        );
+        assert_eq!(got.len(), 3, "{got:#?}");
+        assert_eq!(
+            (got[1].price, got[1].card_price, got[1].was_price),
+            (Some(269.0), Some(298.89), Some(351.16))
+        );
+        // Not drawn yet: no price, which `ready` waits for on the real page.
+        assert_eq!(got[2].price, None);
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Shop, "casasbahia").unwrap();
+        assert!(site.ready.as_deref().is_some_and(|r| r.contains("price")));
     }
 
     #[test]
@@ -1761,7 +1798,13 @@ mod tests {
         assert_eq!(p.was_price, None);
         let pix = got.iter().filter(|p| p.card_price.is_some()).count();
         let was = got.iter().filter(|p| p.was_price.is_some()).count();
-        assert_eq!((pix, was), (11, 0), "{got:#?}");
+        // One has the list price struck: its installments add up to 1.249,80, not 1.399,99.
+        assert_eq!((pix, was), (11, 1), "{got:#?}");
+        let list = got.iter().find(|p| p.was_price.is_some()).unwrap();
+        assert_eq!(
+            (list.price, list.card_price, list.was_price),
+            (Some(1187.4), Some(1249.8), Some(1399.99))
+        );
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.rating, Some(4.7));
         // As an MCP client gets it: rmcp serializes through `serde_json::to_value`.
@@ -1780,6 +1823,32 @@ mod tests {
         assert_eq!(patriot.reviews, Some(5_546));
         assert_eq!(patriot.sold, Some(50));
         assert!(got.iter().all(|p| p.price.is_none_or(|v| v > 1.0)));
+    }
+
+    /// A price struck through above what the interest-free installments add up to is the list
+    /// price: the card pays the installments' total.
+    #[test]
+    fn amazon_struck_list_price() {
+        let url = "https://www.amazon.com.br/s?k=kingston+nv3+500gb";
+        let got = shop(
+            "amazon",
+            "amazon-list-price.html",
+            url,
+            "kingston nv3 500gb",
+        );
+        let prices: Vec<_> = got
+            .iter()
+            .map(|p| (p.price, p.card_price, p.was_price))
+            .collect();
+        assert_eq!(
+            prices,
+            [
+                (Some(692.55), Some(729.0), Some(1659.34)),
+                // 12 × 90,98 is the card's 1.090,99, rounded up.
+                (Some(1036.44), Some(1090.99), None),
+            ],
+            "{got:#?}"
+        );
     }
 
     #[test]

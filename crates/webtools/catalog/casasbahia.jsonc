@@ -12,8 +12,11 @@
       // results (measured 2026-12-05: 20 and 12 products for two searches).
       "browser": "user",
       "url": "https://www.casasbahia.com.br/{query:slug}/b",
-      // Its Next.js data has the products without their prices: the cards have them.
-      "each": "[data-testid='product-card-desktop']",
+      // Its Next.js data has the products without their prices: the cards have them. A narrow
+      // window has `-mobile` cards, the first ones drawn before their prices are in (a
+      // skeleton in their place): wait for a price.
+      "ready": "[data-testid='product-card-highlight-price-section']",
+      "each": "[data-testid='product-card-desktop'], [data-testid='product-card-mobile']",
       "fields": {
         "title": "h3 a",
         // An ad and its listing are one product: ".../p/1558876004?idLojista=14785".

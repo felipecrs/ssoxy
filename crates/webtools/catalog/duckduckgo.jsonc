@@ -11,8 +11,10 @@
       // Only its results pages get the session: any other path could forward it elsewhere.
       "session_paths": ["/html"],
       // The HTML-only version: every result in the first page load.
+      // No `paging`: a GET of `s=10` gives the first page again, and its "Next" is a POST with a
+      // token of the page's own (`vqd`); a GET with the rest of that form gets HTTP 403
+      // (2026-12-28).
       "url": "https://html.duckduckgo.com/html/?q={query}",
-      "paging": { "param": "s" },
       "ready": ".result, .no-results",
       "each": ".result:not(.result--ad)",
       "fields": {
