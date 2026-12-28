@@ -81,18 +81,23 @@ An expired session is one of these:
 - a redirect to the site's own login page (a path with a `login`, `signin`, `sign-in`, `sign_in`,
   `log-in` or `logon` segment, with or without a page's extension, as in `login.aspx`, or a path
   ending in `oauth2/start`), for a client that asked for JSON, and for an MCP server run with
-  `--mcp` that asked for no type in particular: it would follow the redirect by itself and take the
-  page for the answer,
+  `--mcp` that named no type (no `Accept`, or `*/*` alone): it would follow the redirect by itself
+  and take the page for the answer,
 - an HTML page served with `2xx` to a client that asked for JSON,
 - a sign-in form served with `2xx` in place of the answer, to an MCP server run with `--mcp` that
-  asked for no type in particular.
+  named no type.
+
+A write (`POST`, `PUT`, `DELETE` and the like) takes a login page's name only without an extension.
+The site may have handled it, and an expired session sends it again.
 
 ssoxy takes a page for that sign-in form only when all of these hold. The path is an API's (it has
 an `api`, `apis`, `rest` or `graphql` segment). The answer is `text/html` and no download
-(`Content-Disposition`). The first 256 KiB of the page, plain or gzipped, hold a password field or a
-SAML request field outside its scripts, styles, templates and comments. A sign-in page that only its
-scripts draw, as a single-page app's is, passes through, and so does one that asks for a user name
-alone.
+(`Content-Disposition`). The page holds a password field or a SAML request field outside its
+scripts, styles, templates and comments. A sign-in page that only its scripts draw, as a single-page
+app's is, passes through, and so does one that asks for a user name alone.
+
+To look, ssoxy holds such an answer back until it ends, 256 KiB of it have come (plain or gzipped)
+or 2 seconds have passed, and judges what came.
 
 A redirect to the login page passes through for any other client that did not ask for JSON, such as
 a browser's page load, and for a request through `{proxy}`'s tunnel. So does the login page itself, served with `2xx`, to a client that asked for no

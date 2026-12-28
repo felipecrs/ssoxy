@@ -1,8 +1,9 @@
 //! Tests for session-expiry detection and the login dedupe.
 use ssoxy_core::expiry::detect::{
-    Observed, Verdict, has_sign_in_form, is_api_path, is_login_page, judge,
+    Observed, SIGN_IN_READ, Verdict, has_sign_in_form, is_api_path, is_login_page, judge,
 };
 use ssoxy_core::expiry::login::open_once;
+use std::time::Duration;
 use url::Url;
 
 /// The verdict on a response with `status`, `location` and `content_type`, to a client that asked
@@ -141,6 +142,23 @@ fn a_write_is_only_unsure_of_an_answer_that_says_nothing_about_the_login() {
             Expired,
         ),
         (302, Some("/login?next=%2Fapi"), None, true, Expired),
+        // A name with a page's extension says so for a read only: a write would be sent again.
+        (302, Some("/login.jsp"), None, false, Expired),
+        (302, Some("/login.jsp"), None, true, Fine),
+        (
+            302,
+            Some("https://pay.example.org/login.do"),
+            None,
+            true,
+            Unsure,
+        ),
+        (
+            302,
+            Some("https://pay.example.org/Login.aspx"),
+            None,
+            true,
+            Unsure,
+        ),
         (
             302,
             Some("https://idp.example.org/authorize?x=1"),
@@ -288,6 +306,16 @@ fn grafana_s_rotation_answer_and_where_to_rotate() {
 }
 
 #[test]
+fn a_page_of_unclosed_inputs_is_read_once() {
+    // 256 KiB of `<input `, which gzips to a few hundred bytes: a scan to the next `>` from each
+    // one takes minutes.
+    let page = "<input ".repeat(SIGN_IN_READ / 7);
+    let (done, scanned) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(has_sign_in_form(page.as_bytes(), None)));
+    assert_eq!(scanned.recv_timeout(Duration::from_secs(10)), Ok(false));
+}
+
+#[test]
 fn a_sign_in_form_is_a_password_field_or_a_saml_request_that_the_page_shows() {
     for (html, is) in [
         (r#"<input type="password" name="p">"#, true),
@@ -297,6 +325,7 @@ fn a_sign_in_form_is_a_password_field_or_a_saml_request_that_the_page_shows() {
             r#"<input type="hidden" name="SAMLRequest" value="fZ"/>"#,
             true,
         ),
+        ("<input name=a <input type=password>", true),
         // No field, or one the page does not show.
         (r#"<input type="text" data-type="password">"#, false),
         (r#"<label>type=password</label>"#, false),

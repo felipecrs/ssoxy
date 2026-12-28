@@ -88,7 +88,7 @@ pub fn judge(o: &Observed) -> Verdict {
         300..=399 => match o.location.and_then(|l| o.target.join(l).ok()) {
             Some(to) if to.has_host() && host_of(&to) != host_of(o.target) => {
                 let to_login = !o.write
-                    || is_login_path(to.path())
+                    || is_login_path(to.path(), false)
                     || o.login.is_some_and(|login| host_of(login) == host_of(&to));
                 if to_login {
                     Verdict::Expired
@@ -99,8 +99,8 @@ pub fn judge(o: &Observed) -> Verdict {
             // The client would follow it by itself and take the login page for the answer.
             Some(to)
                 if (o.client_accepts_json || o.untyped_mcp)
-                    && is_login_path(to.path())
-                    && !is_login_path(o.path) =>
+                    && is_login_path(to.path(), !o.write)
+                    && !is_login_path(o.path, true) =>
             {
                 Verdict::Expired
             }
@@ -125,14 +125,15 @@ pub fn judge(o: &Observed) -> Verdict {
 pub fn is_login_page(status: u16, content_type: Option<&str>, path: &str) -> bool {
     (200..300).contains(&status)
         && content_type.map(media_type).as_deref() == Some("text/html")
-        && is_login_path(path)
+        && is_login_path(path, true)
 }
 
 /// Whether `path` is a login page's: one of its segments is `login`, `signin`, `sign-in`,
-/// `sign_in`, `log-in` or `logon`, with or without a page's extension (`login.aspx`, `login.jsp`),
-/// or it ends in `oauth2/start`, which is how an app, or the gateway in front of it, sends a
-/// visitor without a session to sign in.
-fn is_login_path(path: &str) -> bool {
+/// `sign_in`, `log-in` or `logon`, or it ends in `oauth2/start`, which is how an app, or the gateway
+/// in front of it, sends a visitor without a session to sign in. With `pages`, a segment with a
+/// page's extension (`login.aspx`, `login.jsp`) is one too. A write is judged without: the site may
+/// have handled it, and [`Verdict::Expired`] sends it again.
+fn is_login_path(path: &str, pages: bool) -> bool {
     let path = path.to_ascii_lowercase();
     path.ends_with("/oauth2/start")
         || path.split('/').any(|segment| {
@@ -140,7 +141,7 @@ fn is_login_path(path: &str) -> bool {
                 Some((
                     name,
                     "action" | "aspx" | "do" | "htm" | "html" | "jsp" | "jspa" | "php",
-                )) => name,
+                )) if pages => name,
                 _ => segment,
             };
             matches!(
@@ -193,7 +194,8 @@ pub fn has_sign_in_form(body: &[u8], content_encoding: Option<&str>) -> bool {
         let Some(input) = rest.strip_prefix("input") else {
             continue;
         };
-        let input = input.split('>').next().unwrap_or_default();
+        // To the next tag at most, so that a page of unclosed ones is read once.
+        let input = input.split(['>', '<']).next().unwrap_or_default();
         let signs_in = input
             .split(|c: char| c.is_ascii_whitespace() || c == '/')
             .any(|attribute| {

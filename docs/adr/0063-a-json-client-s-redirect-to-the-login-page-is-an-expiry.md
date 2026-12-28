@@ -106,7 +106,8 @@ answer is an expired session (a write: unsure, ADR 0075) when all of these hold:
 
 - the path has an `api`, `apis`, `rest` or `graphql` segment,
 - it is `text/html` with no `Content-Disposition`,
-- its first 256 KiB, plain or gzipped, hold an `<input>` of `type=password` or `name=SAMLRequest`
+- what comes of it within 2 seconds, up to 256 KiB, plain or gzipped, holds an `<input>` of
+  `type=password` or `name=SAMLRequest`
   ([SAML's POST binding](https://docs.oasis-open.org/security/saml/v2.0/saml-bindings-2.0-os.pdf),
   which posts itself to the identity provider) outside comments, scripts, styles and templates.
 
@@ -125,10 +126,19 @@ passes through its own API (Grafana's data source proxy), or a stored HTML form 
 `Content-Disposition`. A JSON client's request already takes all of these for an expiry.
 
 The body is read ahead only when the path and headers match, and goes to the command unchanged.
+The command waits for those 2 seconds at most: a page that trickles in or stays open is judged by
+what came.
+
+**Naming no type** is no `Accept`, or `*/*` alone, for this rule and the redirect rule above. The
+redirect rule also took a list that holds `*/*`, such as `text/html, */*`, which names types.
 
 **Login pages named as pages.** ASP.NET redirects to `login.aspx`, Jira to `login.jsp`, Confluence
 to `login.action`. A segment of the login words with a page's extension (`action`, `aspx`, `do`,
 `htm`, `html`, `jsp`, `jspa`, `php`) is a login page too; `login.js` and `login.png` are not.
+
+Not for a write. A `POST` answered `302` to another host's `login.do`, or to `/login.jsp` after a
+password change, may have been handled, and `Expired` sends it again. So a write keeps the words
+without extensions: the other host's page is unsure (ADR 0075), and the site's own passes through.
 
 **Not chosen.**
 
