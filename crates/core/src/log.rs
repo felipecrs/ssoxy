@@ -351,7 +351,7 @@ impl Command<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitFor {
-    /// Click Allow for the site in the extension (ADR 0049).
+    /// Allow the site, in the extension (ADR 0049) or on ssoxy's card (ADR 0095).
     Allow,
     /// Sign in to the site, so that ssoxy can read the session (ADR 0057).
     SignIn,

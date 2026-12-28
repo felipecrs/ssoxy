@@ -120,8 +120,8 @@ a sample config file and log.
   process id. They write a `running` line to the log once they have run for a second; a command that
   was killed wrote no ending, and one whose process is gone (or was started at another time than the
   line says, as when the system reuses its process id) is not listed.
-- **Waiting now** shows what waits for you right now: a command that needs you to allow a site in
-  the extension, or to sign in. Each wait is a `waiting` line in the [log](/reference/log/) with the
+- **Waiting now** shows what waits for you right now: a command that needs you to allow a site, or
+  to sign in. Each wait is a `waiting` line in the [log](/reference/log/) with the
   site's host and a `waiting` field of `allow` or `sign_in` (any other word is ignored), and the
   strip names the site, what it waits for and for how long the wait has lasted, not the command
   (an `mcp` that serves for hours can have waited a minute). It goes away when the same process

@@ -88,7 +88,7 @@ impl Proc {
     /// What the wait is for, in words.
     pub fn waits_for(&self) -> String {
         match self.reason.as_str() {
-            "allow" => "you to allow the site in the extension".to_owned(),
+            "allow" => "you to allow the site".to_owned(),
             "sign_in" => "you to sign in".to_owned(),
             _ => String::new(),
         }
@@ -946,7 +946,7 @@ mod tests {
         let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
         for want in [
             "Waiting now: ssoxy needs you",
-            "wiki.example.com waits for you to allow the site in the extension",
+            "wiki.example.com waits for you to allow the site",
             "grafana.example.com waits for you to sign in",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
@@ -1253,7 +1253,7 @@ mod tests {
         assert_eq!(running, [7002], "the call that was allowed goes on");
         let text = crate::view::screen(&a, 120, 40, &crate::theme::Theme::new(true, true));
         assert!(
-            text.contains("wiki.example.com waits for you to allow the site in the extension"),
+            text.contains("wiki.example.com waits for you to allow the site"),
             "{text}"
         );
         // The age is the wait's own: the command began at 11:30 and the wait at 11:58.

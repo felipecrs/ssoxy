@@ -97,8 +97,8 @@ dashboard, and the line of that process's end closes them all.
 A command, long-lived or not, that waits for you writes a line with `outcome: "waiting"`, a `waiting`
 field that says for what, its `pid` and the `command` and `at` of the line it writes when it ends.
 `since` is when the wait began: `at` is when the command did, which for an `mcp` that serves for
-a day can be hours before. Its `host` is the site it waits on. `waiting: "allow"` is a wait for you to allow the site in the
-extension (the card that says so), and `waiting: "sign_in"` a wait for you to sign in. The wait
+a day can be hours before. Its `host` is the site it waits on. `waiting: "allow"` is a wait for you to allow the site, with
+**Allow** on ssoxy's card or in the extension, and `waiting: "sign_in"` a wait for you to sign in. The wait
 ends with the next line of the same process: a `running` line when the command goes on (an `mcp`
 call that was allowed), or the line of its end. [The dashboard's](/guides/dashboard/) "Waiting now"
 reads them, whether the overlay card showed or not. Only a host is written: never a page, a query
