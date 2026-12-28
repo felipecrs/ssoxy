@@ -21,7 +21,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use futures_util::{StreamExt, stream};
+use http_body_util::{BodyExt, BodyStream, Full, LengthLimitError, Limited, StreamBody};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::Incoming,
@@ -1060,12 +1061,25 @@ async fn handle<U: Upstream>(
 
         let get = |name| resp.headers.get(name).and_then(|h| h.to_str().ok());
         let path = request.path_and_query.split('?').next().unwrap_or_default();
+        let untyped_mcp = state.args.mcp && accept == Accept::Any;
+        // A login page served in place of the data an MCP server asked for without naming a type:
+        // only its form tells, so look for one before passing the page on (ADR 0063). A download
+        // is no such page.
+        let sign_in_form = untyped_mcp
+            && !browser
+            && !quiet
+            && resp.status.is_success()
+            && get(header::CONTENT_TYPE).map(detect::media_type).as_deref() == Some("text/html")
+            && detect::is_api_path(path)
+            && !resp.headers.contains_key(header::CONTENT_DISPOSITION)
+            && detect::has_sign_in_form(&peek(&mut resp.body).await, get(header::CONTENT_ENCODING));
         let verdict = match detect::judge(&Observed {
             status: resp.status.as_u16(),
             location: get(header::LOCATION),
             content_type: get(header::CONTENT_TYPE),
             client_accepts_json: accept == Accept::Json,
-            untyped_mcp: state.args.mcp && accept == Accept::Any,
+            untyped_mcp,
+            sign_in_form,
             own_authorization,
             path,
             target: &state.target,
@@ -1653,6 +1667,25 @@ fn strip_hop_by_hop(h: &mut HeaderMap) {
     }
     h.remove("keep-alive");
     h.remove("proxy-connection");
+}
+
+/// The start of `body`, up to [`detect::SIGN_IN_READ`], read ahead and put back, so that all of
+/// it still streams to the command, a break off included.
+async fn peek(body: &mut RespBody) -> Vec<u8> {
+    let mut rest = std::mem::take(body);
+    let (mut frames, mut start, mut more) = (Vec::new(), Vec::new(), true);
+    while more && start.len() < detect::SIGN_IN_READ {
+        let frame = rest.frame().await;
+        more = matches!(frame, Some(Ok(_)));
+        if let Some(data) = frame.as_ref().and_then(|f| f.as_ref().ok()?.data_ref()) {
+            start.extend_from_slice(data);
+        }
+        frames.extend(frame);
+    }
+    // A body that ended is not asked for more.
+    let rest = stream::iter(more.then(|| BodyStream::new(rest))).flatten();
+    *body = BodyExt::boxed(StreamBody::new(stream::iter(frames).chain(rest)));
+    start
 }
 
 /// Headers forwarded upstream: inbound minus hop-by-hop, Host, Cookie and ssoxy's token, plus
@@ -2274,6 +2307,76 @@ mod tests {
             assert_eq!(call(&proxy, Method::GET, "/login").await.0, status);
             assert!(proxy.said().is_empty(), "{status} {content_type}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_form_served_to_an_mcp_server_s_api_call_is_an_expired_session() {
+        // A real local site, which gzips the page, as Go's client takes it. `*/*` names no type.
+        let (proxy, _dir, _site) = behind(session(), &["--mcp", "--no-open"]).await;
+        let (status, body) = get(&proxy, "/form/api/items").await;
+        assert_eq!(status, 401, "{body}");
+        assert!(body.contains(r#""error":"session_expired""#), "{body}");
+        // What is read ahead to look for the form still reaches the command, and all that follows.
+        let (status, body) = call(&proxy, Method::GET, "/form/api/report").await;
+        assert_eq!(status, 200);
+        assert!(body == crate::testkit::big_report(), "{} bytes", body.len());
+        // Without `--mcp` the command may show the page to a person, and gets it.
+        let (proxy, _dir, _site) = behind(session(), &["--no-open"]).await;
+        let (status, body) = call(&proxy, Method::GET, "/form/api/items").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("j_security_check"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn an_mcp_server_s_html_is_passed_on_unless_it_asks_to_sign_in_at_an_api() {
+        const FORM: &str = r#"<form><input name=p type=password></form>"#;
+        const SAML: &str = r#"<form><input type="hidden" name="SAMLRequest" value="x"/></form>"#;
+        // A single-page app's shell, which holds its dialogs in scripts.
+        const SHELL: &str = r#"<div id=root></div><script>t='<input type="password">'</script>"#;
+        const HTML: (&str, &str) = ("content-type", "text/html");
+        const FILE: (&str, &str) = ("content-disposition", "attachment; filename=a.html");
+        for (path, accept, headers, page, expired) in [
+            ("/api/x", "*/*", &[HTML][..], FORM, true),
+            ("/grafana/api/x", "*/*", &[HTML], SAML, true),
+            // A page with a password field that is no API's, such as an account's settings.
+            ("/account/password", "*/*", &[HTML], FORM, false),
+            // A download, a page asked for as one, and an app's shell served for any path.
+            ("/api/files/a.html", "*/*", &[HTML, FILE], FORM, false),
+            ("/api/x", "text/html", &[HTML], FORM, false),
+            ("/api/nothing", "*/*", &[HTML], SHELL, false),
+        ] {
+            let mut site = Fake::new(200);
+            (site.headers, site.body) = (headers.to_vec(), page);
+            let seen = site.seen.clone();
+            let flags = ["--mcp", "--no-open"];
+            let (proxy, _dir) = serve_with("http://app.test", site, &flags).await;
+            let (status, body) = call_accepting(&proxy, Method::GET, path, accept).await;
+            if expired {
+                assert_eq!(status, 401, "{path}: {body}");
+            } else {
+                assert_eq!((status, body.as_str()), (200, page), "{path} {accept}");
+            }
+            let reads = seen.refreshes.load(SeqCst);
+            assert_eq!(reads, usize::from(expired), "{path} {accept}");
+        }
+        // A write the site may have handled is not sent again for it.
+        let mut site = Fake::new(200);
+        (site.headers, site.body) = (vec![HTML], FORM);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_with("http://app.test", site, &["--mcp", "--no-open"]).await;
+        let (status, body) = call(&proxy, Method::POST, "/api/x").await;
+        assert_eq!((status, body.as_str()), (200, FORM));
+        assert_eq!(seen.sent.load(SeqCst), 1);
+        assert_eq!(proxy.said().len(), 1);
+        // A page that breaks off while it is read ahead still breaks off for the command.
+        let mut cut = Fake::new(200);
+        (cut.headers, cut.body, cut.broken) = (vec![HTML], "partial", true);
+        let (proxy, _dir) = serve_with("http://app.test", cut, &["--mcp", "--no-open"]).await;
+        let request = client()
+            .get(format!("http://127.0.0.1:{}/api/x", proxy.port))
+            .bearer_auth("s3cret");
+        let got = async { request.send().await?.bytes().await }.await;
+        assert!(got.is_err(), "a cut-short body read as complete: {got:?}");
     }
 
     /// What the site sent for a write, as `(status, headers)`, which `judge` takes for an unsure

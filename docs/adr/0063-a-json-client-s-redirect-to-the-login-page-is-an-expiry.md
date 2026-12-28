@@ -36,8 +36,8 @@ A `3xx` whose `Location` is on the same host and names a login page is `Expired`
 asked for JSON. A login page is a path with a segment `login`, `signin`, `sign-in`, `sign_in`,
 `log-in` or `logon`, or ending in `oauth2/start`: whole segments, compared in lower case, so
 `/loginfo` and `/docs?next=/login` don't match. No site is named; the words are what apps and
-gateways call that page. It is a heuristic: `login.html`, `login.jsp` or `/session/new` are not
-matched, a known limit.
+gateways call that page. It is a heuristic: `/session/new` is not matched, a known limit
+(`login.html` and `login.jsp` were not either, until the second amendment below).
 
 - **Only for a JSON client.** A browser's page load and a scraper that takes `*/*` are sent to
   `/login` by the site, and following it is their job: those answers pass as before. This also
@@ -89,3 +89,57 @@ Cost: a server that fetches a page whose redirect to the login page means "not a
 
 Not covered: a server run without `--mcp`, the tunnel, and a login page served in place with `2xx`
 on a path that is no login page. No live Grafana was measured.
+
+## Amendment: a sign-in form served in place, and login pages named as pages (2026-12-28)
+
+Two shapes of [issue 309](https://github.com/felipecrs/ssoxy/issues/309) were left.
+
+**A sign-in page in the place of the answer.** Some apps don't redirect. A Java servlet's
+[form login](https://jakarta.ee/specifications/servlet/6.0/jakarta-servlet-spec-6.0.html#form-based-authentication)
+sends the sign-in form as the answer, `200 text/html` at the path that was asked for.
+A JSON client is covered by the 2xx rule; an MCP server that names no type got the page, and not even
+the note of ADR 0075, since the path is no login page's. Measured in the proxy's tests with a local
+site.
+
+**Decision.** With `run --mcp`, for a request that names no type and is not a browser's, a `2xx`
+answer is an expired session (a write: unsure, ADR 0075) when all of these hold:
+
+- the path has an `api`, `apis`, `rest` or `graphql` segment,
+- it is `text/html` with no `Content-Disposition`,
+- its first 256 KiB, plain or gzipped, hold an `<input>` of `type=password` or `name=SAMLRequest`
+  ([SAML's POST binding](https://docs.oasis-open.org/security/saml/v2.0/saml-bindings-2.0-os.pdf),
+  which posts itself to the identity provider) outside comments, scripts, styles and templates.
+
+A wrong verdict opens a login tab, so each condition is there to rule out an answer that is data:
+
+| Answer the rule must not take | Ruled out by |
+| --- | --- |
+| A page with a password field that is no API's: account settings, a forum's header | the path |
+| A single-page app's `index.html` served for an unknown API path, with dialogs in scripts | no field in the markup |
+| API documentation drawn by scripts (Swagger UI) | no field in the markup |
+| An HTML file downloaded through an API | `Content-Disposition` |
+
+What it can still misread: a page under an API path that shows a password field to a signed-in
+client, such as a settings form rendered there, the sign-in page of a data source that the site
+passes through its own API (Grafana's data source proxy), or a stored HTML form served raw with no
+`Content-Disposition`. A JSON client's request already takes all of these for an expiry.
+
+The body is read ahead only when the path and headers match, and goes to the command unchanged.
+
+**Login pages named as pages.** ASP.NET redirects to `login.aspx`, Jira to `login.jsp`, Confluence
+to `login.action`. A segment of the login words with a page's extension (`action`, `aspx`, `do`,
+`htm`, `html`, `jsp`, `jspa`, `php`) is a login page too; `login.js` and `login.png` are not.
+
+**Not chosen.**
+
+- **Any `2xx` HTML page at an API path.** Apps serve `index.html` with `200` for unknown API paths,
+  and a server that calls an endpoint its app doesn't have would open the login page.
+- **A password field at any path.** Signed-in pages hold one too.
+- **`Suspect`, which never opens the login page.** The guidance is what the issue asks for, and
+  these conditions leave little to doubt.
+- **A new key in a site's definition for what its sign-in looks like.** Every user with a stale
+  session would have to know to set it first. Add it when a sign-in page shows that this rule misses.
+
+Still not covered: a server run without `--mcp`, a sign-in page drawn by scripts or asking for a
+user name alone, one at a path that names no API, `br`, `deflate` and `zstd` answers, and a redirect
+to a page no login word names (`/session/new`, `/sso/start`). No live app was measured.

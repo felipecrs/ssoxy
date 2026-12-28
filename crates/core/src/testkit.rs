@@ -270,6 +270,11 @@ fn gzip(text: &str) -> std::io::Result<Bytes> {
     Ok(Bytes::from(gzip.finish()?))
 }
 
+/// What `/form/api/report` answers: longer than [`crate::expiry::detect::SIGN_IN_READ`].
+pub fn big_report() -> String {
+    format!("<html>{}</html>", "<p>row</p>".repeat(60_000))
+}
+
 /// The value of the cookie `name` the request carries, or "".
 fn cookie<'a>(req: &'a Request<Incoming>, name: &str) -> &'a str {
     h(req, header::COOKIE)
@@ -402,6 +407,27 @@ async fn serve(
             }
         }
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
+        // A Java app's form login sends the sign-in page in the place of the API's answer:
+        // `200`, no redirect. Gzipped for a client that takes it.
+        (&Method::GET, "/form/api/items") => {
+            let page = r#"<html><script>var a = 1;</script><form action="j_security_check">
+                <input name="j_username"><input type="password" name="j_password"></form></html>"#;
+            let resp = Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "text/html;charset=UTF-8");
+            if !h(&req, header::ACCEPT_ENCODING).contains("gzip") {
+                return Ok(resp.body(Full::new(Bytes::from(page))).unwrap());
+            }
+            (resp.header(header::CONTENT_ENCODING, "gzip"))
+                .body(Full::new(gzip(page)?))
+                .unwrap()
+        }
+        // A large page of the API that asks for nothing, longer than what ssoxy reads ahead.
+        (&Method::GET, "/form/api/report") => Response::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "text/html")
+            .body(Full::new(Bytes::from(big_report())))
+            .unwrap(),
         // Jenkins under `/jenkins` and TeamCity under `/tc`, each refusing a write that lacks the
         // CSRF token tied to the session (the `JSESSIONID` cookie) with a 403 page, as theirs do.
         // A write to a `denied` job is refused whatever it carries, like a missing permission, and

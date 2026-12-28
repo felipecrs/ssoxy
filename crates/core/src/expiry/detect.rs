@@ -1,4 +1,5 @@
 //! Generic expiry detection. OWNER: expiry worker.
+use std::borrow::Cow;
 use url::Url;
 
 /// What the proxy knows about one upstream response.
@@ -12,6 +13,10 @@ pub struct Observed<'a> {
     /// Is the command a stdio MCP server (`--mcp`), and did this request name no type? It reads
     /// data all the same: mcp-grafana's Loki and Prometheus calls send no `Accept`.
     pub untyped_mcp: bool,
+    /// Is the answer a sign-in form served in the place of what was asked for
+    /// ([`has_sign_in_form`] for an [`is_api_path`])? The proxy reads the body for it only for an
+    /// MCP server that named no type (`untyped_mcp`).
+    pub sign_in_form: bool,
     /// Did the command's own `Authorization` go to the site, beside ssoxy's token in
     /// `Proxy-Authorization`?
     pub own_authorization: bool,
@@ -48,7 +53,8 @@ pub enum Verdict {
 /// Judges one upstream response.
 ///
 /// - 401, a redirect to another host, or an HTML page answering a JSON client's request with 2xx
-///   is an expired session. SSO gateways answer an expired session that way: Google IAP sends 401
+///   is an expired session, as is a sign-in form (`Observed::sign_in_form`) served so to an MCP
+///   server. SSO gateways answer an expired session that way: Google IAP sends 401
 ///   to XHR, oauth2-proxy sends it to clients that accept `application/json` (and on its API
 ///   routes), others redirect to their login host, and an app that redirects to its own `/login`
 ///   serves that page as 200.
@@ -101,7 +107,7 @@ pub fn judge(o: &Observed) -> Verdict {
             _ => Verdict::Fine,
         },
         403 if !json => Verdict::Suspect,
-        200..=299 if o.client_accepts_json && html => {
+        200..=299 if (o.client_accepts_json || o.sign_in_form) && html => {
             if o.write {
                 Verdict::Unsure
             } else {
@@ -123,38 +129,114 @@ pub fn is_login_page(status: u16, content_type: Option<&str>, path: &str) -> boo
 }
 
 /// Whether `path` is a login page's: one of its segments is `login`, `signin`, `sign-in`,
-/// `sign_in`, `log-in`, `logon`, or it ends in `oauth2/start`, which is how an app, or the gateway
-/// in front of it, sends a visitor without a session to sign in.
+/// `sign_in`, `log-in` or `logon`, with or without a page's extension (`login.aspx`, `login.jsp`),
+/// or it ends in `oauth2/start`, which is how an app, or the gateway in front of it, sends a
+/// visitor without a session to sign in.
 fn is_login_path(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     path.ends_with("/oauth2/start")
         || path.split('/').any(|segment| {
+            let name = match segment.rsplit_once('.') {
+                Some((
+                    name,
+                    "action" | "aspx" | "do" | "htm" | "html" | "jsp" | "jspa" | "php",
+                )) => name,
+                _ => segment,
+            };
             matches!(
-                segment,
+                name,
                 "login" | "signin" | "sign-in" | "sign_in" | "log-in" | "logon"
             )
         })
+}
+
+/// Whether `path` is an API's, where data is asked for and not a page: one of its segments is
+/// `api`, `apis`, `rest` or `graphql`.
+pub fn is_api_path(path: &str) -> bool {
+    path.split('/').any(|segment| {
+        ["api", "apis", "rest", "graphql"]
+            .iter()
+            .any(|name| segment.eq_ignore_ascii_case(name))
+    })
+}
+
+/// How much of an answer [`has_sign_in_form`] looks through: a sign-in page is a small one.
+pub const SIGN_IN_READ: usize = 256 * 1024;
+
+/// Whether the HTML `body`, as sent with `content_encoding`, holds a form to sign in with: a
+/// password field, or a SAML request to post to the identity provider ([SAML bindings, 3.5]). What
+/// a comment, script, style or template holds is no field the page shows, such as the sign-in
+/// dialog a single-page app builds later.
+///
+/// [SAML bindings, 3.5]: https://docs.oasis-open.org/security/saml/v2.0/saml-bindings-2.0-os.pdf
+pub fn has_sign_in_form(body: &[u8], content_encoding: Option<&str>) -> bool {
+    let Some(html) = decoded(body, content_encoding, SIGN_IN_READ) else {
+        return false;
+    };
+    let html = String::from_utf8_lossy(&html).to_ascii_lowercase();
+    let mut rest = html.as_str();
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let hidden = [
+            ("<!--", "-->"),
+            ("<script", "</script"),
+            ("<style", "</style"),
+            ("<template", "</template"),
+        ];
+        if let Some((open, close)) = hidden.iter().find(|(open, _)| rest.starts_with(open)) {
+            rest = rest[open.len()..]
+                .split_once(close)
+                .map_or("", |(_, after)| after);
+            continue;
+        }
+        rest = &rest[1..];
+        let Some(input) = rest.strip_prefix("input") else {
+            continue;
+        };
+        let input = input.split('>').next().unwrap_or_default();
+        let signs_in = input
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .any(|attribute| {
+                let attribute = attribute.replace(['"', '\''], "");
+                attribute == "type=password" || attribute == "name=samlrequest"
+            });
+        if signs_in {
+            return true;
+        }
+    }
+    false
+}
+
+/// `body` without its `content_encoding`, at most `max` bytes of it, or `None` for an encoding
+/// ssoxy doesn't decode. A body cut short decodes as far as it goes.
+fn decoded<'a>(
+    body: &'a [u8],
+    content_encoding: Option<&str>,
+    max: usize,
+) -> Option<Cow<'a, [u8]>> {
+    match content_encoding.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("identity") => Some(Cow::Borrowed(&body[..body.len().min(max)])),
+        // Gzip is what a client such as Go's mcp-grafana takes.
+        Some("gzip" | "x-gzip") => {
+            use std::io::Read;
+            let mut plain = Vec::new();
+            let mut unzip = flate2::read::GzDecoder::new(body).take(max as u64);
+            let _ = unzip.read_to_end(&mut plain);
+            Some(Cow::Owned(plain))
+        }
+        // shortcut: gzip is all Grafana and Go's client use; decode others if a front end sends
+        // them.
+        Some(_) => None,
+    }
 }
 
 /// Whether a 401's body, as sent with `content_encoding`, is Grafana's `session.token.rotate`: the
 /// session is valid, but its token is due for rotation, which only Grafana's web page does
 /// (`public/app/core/services/backend_srv.ts`, `rotateToken()`).
 pub fn grafana_wants_rotation(body: &[u8], content_encoding: Option<&str>) -> bool {
-    let mut plain = Vec::new();
-    let body = match content_encoding.map(str::to_ascii_lowercase).as_deref() {
-        None | Some("identity") => body,
-        // Grafana gzips its answers for a client that takes gzip, as Go's mcp-grafana does.
-        Some("gzip" | "x-gzip") => {
-            use std::io::Read;
-            let mut unzip = flate2::read::GzDecoder::new(body).take(64 * 1024);
-            let _ = unzip.read_to_end(&mut plain);
-            &plain
-        }
-        // shortcut: gzip is all Grafana and Go's client use; decode others if a front end sends them.
-        Some(_) => return false,
-    };
-    serde_json::from_slice::<serde_json::Value>(body)
-        .is_ok_and(|v| v["messageId"] == "session.token.rotate")
+    decoded(body, content_encoding, 64 * 1024)
+        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+        .is_some_and(|v| v["messageId"] == "session.token.rotate")
 }
 
 /// Where Grafana rotates the session token for a request to `path_and_query`: under the same sub
