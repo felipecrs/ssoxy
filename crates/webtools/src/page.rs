@@ -319,13 +319,13 @@ fn readable(html: &str) -> dom_query::Document {
 fn characters(doc: &dom_query::Document) -> usize {
     (doc.select("main, article").nodes().iter())
         .filter(|n| !n.ancestors_it(None).any(|a| a.is("main, article")))
-        .map(|n| {
-            n.text()
-                .split_whitespace()
-                .map(|w| w.chars().count())
-                .sum::<usize>()
-        })
+        .map(|n| count(&n.text()))
         .sum()
+}
+
+/// The characters of `text`, spaces aside.
+fn count(text: &str) -> usize {
+    text.split_whitespace().map(|w| w.chars().count()).sum()
 }
 
 /// `html` parsed as a browser that runs scripts parses it: what a `noscript` holds stays in it,
@@ -354,9 +354,7 @@ fn own_characters(doc: &dom_query::Document) -> usize {
     )
     .remove();
     remove_page_header_footer(doc);
-    (doc.select("body").text().split_whitespace())
-        .map(|w| w.chars().count())
-        .sum()
+    count(&doc.select("body").text())
 }
 
 /// Removes the page's own `header` and `footer`: those outside its parts. A section's header is
@@ -636,10 +634,13 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
 /// ok, or only [`Refusal::Unfinished`]), it holds none of what was asked for, and it shows a
 /// reason in its markup: a `<noscript>` that asks for JavaScript, or an empty app root
 /// (`#root`, `#app`, `#__next`, `#__nuxt`) with scripts to fill it, on a page that shows next to
-/// no text of its own. Any other response that is no web page (JSON) is read by the browser its
-/// own way, except a PDF: a browser with no window downloads it. Any other short answer, a blank page, an empty `202` or a script-only stub that says
-/// nothing, may be a check no mark knows: it stays the answer, and the caller says it was short
-/// (ADR 0058).
+/// no text of its own. On a page with under [`PAGE`] characters in all, what counts is the text
+/// where the content is (`main`, else the body) when a `noscript` in `main` asks for JavaScript,
+/// or an empty custom element there waits for a module script. Any other response that is no web
+/// page (JSON) is read by the browser its own way, except a PDF: a browser with no window
+/// downloads it. Any other short answer, a blank page, an empty `202` or a script-only stub that
+/// says nothing, may be a check no mark knows: it stays the answer, and the caller says it was
+/// short (ADR 0058).
 pub fn needs_scripts(
     page: &Page,
     found: &Result<bool, Refusal>,
@@ -680,16 +681,44 @@ pub(crate) fn blank(page: &Page) -> bool {
 /// Whether `html` shows the signs of a page its scripts fill in, and next to no text without them.
 fn asks_for_scripts(html: &str) -> bool {
     let doc = scripted(html);
-    let noscript = (doc.select("noscript").text())
-        .to_lowercase()
-        .contains("javascript");
+    let asks = |sel: &str| (doc.select(sel).text().to_lowercase()).contains("javascript");
+    let noscript = asks("noscript");
+    // The content says so itself, as a search page's results do (Sphinx).
+    let main_asks = asks("main noscript, [role=main] noscript");
     let root = doc
         .select("#root, #app, #__next, #__nuxt, #app-root")
         .nodes()
         .iter()
         .any(|n| n.text().trim().is_empty())
         && doc.select("script[type=module], script[src]").exists();
-    (noscript || root) && own_characters(&doc) < ARTICLE
+    // Components with nothing in them, not even a server-rendered shadow root, that a module
+    // script would draw (`<site-search></site-search>`). Read before `template`s are removed.
+    let module = doc.select("script[type=module]").exists();
+    let empty: Vec<_> = (doc.select("body *").nodes().iter())
+        .filter(|n| {
+            module
+                && n.node_name().is_some_and(|name| name.contains('-'))
+                && n.element_children().is_empty()
+                && n.text().trim().is_empty()
+        })
+        .map(|n| n.id)
+        .collect();
+    // All the page's text, links included: one with that much is there, whatever its signs.
+    doc.select("script, style, noscript").remove();
+    let all = count(&doc.select("body").text());
+    let own = own_characters(&doc);
+    if (noscript || root) && own < ARTICLE {
+        return true;
+    }
+    // Where the content is, when the page says: a footer outside it is not the content.
+    let main = doc.select("main, [role=main]");
+    let content = match main.exists() {
+        true => main,
+        false => doc.select("body"),
+    };
+    all < PAGE
+        && count(&content.text()) < ARTICLE
+        && (main_asks || (content.select("*").nodes().iter()).any(|n| empty.contains(&n.id)))
 }
 
 /// [`Refusal::Unfinished`] for `page`: without `wait`, it lacked the data its results come from.
@@ -800,6 +829,38 @@ mod tests {
         // Text of its own beside the signs: the page is there.
         let text = format!("<main>{}</main>{SPA}", "A kettle for sale. ".repeat(30));
         assert!(!needs(&quiet(200, "text/html", &text)));
+        // A footer's text outside `main` is not the page's content (a Sphinx search page).
+        let footer = format!("<div>{}</div>", "Licensed text. ".repeat(30));
+        let search = format!(
+            "<main><h1>Search</h1><noscript>Please activate JavaScript.</noscript></main>{footer}"
+        );
+        assert!(needs(&quiet(200, "text/html", &search)));
+        // A component its scripts draw, with next to nothing else (MDN's search).
+        let empty = "<body><h1>Search</h1><site-search></site-search>\
+                     <script type=module src=/a.js></script></body>";
+        assert!(needs(&quiet(200, "text/html", empty)));
+        // Not one the server rendered into, nor without scripts to draw it.
+        let ssr = "<body><h1>Search</h1><site-search><template shadowrootmode=open><p>x</p>\
+                   </template></site-search><script type=module src=/a.js></script></body>";
+        assert!(!needs(&quiet(200, "text/html", ssr)));
+        let none = "<body><h1>Search</h1><site-search></site-search></body>";
+        assert!(!needs(&quiet(200, "text/html", none)));
+        // Server-rendered pages stay: a list of links with an icon in the header, and a page
+        // whose text, however short its `main`, is there.
+        let links = "<a href=/k>A long title of an article about kettles</a>".repeat(3);
+        let icon = format!(
+            "<header><x-icon></x-icon></header><main>{links}</main><script type=module src=/a.js></script>"
+        );
+        assert!(!needs(&quiet(200, "text/html", &icon)));
+        let long = "<div>A kettle for sale. </div>".repeat(150);
+        let results = format!(
+            "<main><p>No results.</p><noscript>Enable JavaScript to sort.</noscript></main>{long}"
+        );
+        assert!(!needs(&quiet(200, "text/html", &results)));
+        let banner = format!(
+            "<noscript>Enable JavaScript.</noscript><main><p>No results.</p></main>{footer}"
+        );
+        assert!(!needs(&quiet(200, "text/html", &banner)));
         // Found: it has its content, whatever else it holds.
         let spa = quiet(200, "text/html", SPA);
         assert!(!needs_scripts(&spa, &Ok(true), &Ok(())));

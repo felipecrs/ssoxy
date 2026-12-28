@@ -51,6 +51,40 @@ const TABS: usize = 4;
 
 /// The desktop's screen that ssoxy's own browser shows pages ([`Browser::launch`]'s `--screen-info`).
 const SCREEN: (u32, u32) = (1920, 1080);
+
+/// The page as it was, with what each displayed open shadow root shows added after its host's
+/// own children. Only additions: `outerHTML` when there is no shadow root. `composed` in the
+/// extension's background.js is the same.
+// shortcut: shadow text reads after the host's slotted text, not in its slot's place.
+const COMPOSED: &str = r#"() => {
+    const root = document.documentElement;
+    try {
+        const all = [...root.querySelectorAll("*")];
+        if (!all.some((e) => e.shadowRoot)) return root.outerHTML;
+        const out = document.implementation.createHTMLDocument("");
+        const copy = out.importNode(root, true);
+        const copies = copy.querySelectorAll("*");
+        // A shadow tree's node as the page shows it. A slot's assigned nodes stay in their host.
+        const shown = (n) => {
+            if (n.nodeType !== Node.ELEMENT_NODE) return out.importNode(n);
+            if (getComputedStyle(n).display === "none") return "";
+            const e = out.importNode(n);
+            if (n.localName !== "slot" || !n.assignedNodes().length) for (const k of n.childNodes) e.append(shown(k));
+            if (n.shadowRoot) for (const k of n.shadowRoot.childNodes) e.append(shown(k));
+            return e;
+        };
+        all.forEach((host, i) => {
+            // A hidden host shows nothing; `display: contents` has no box for `checkVisibility` to see.
+            if (!host.shadowRoot || !(host.checkVisibility() || getComputedStyle(host).display === "contents")) return;
+            for (const k of host.shadowRoot.childNodes) copies[i].append(shown(k));
+        });
+        return copy.outerHTML;
+    } catch {
+        // Too deep, or a form control named like a property: the page without its shadow trees.
+        return root.outerHTML;
+    }
+}"#;
+
 /// How long a page stands still before a picture is taken of it, and the most it waits for that.
 const QUIET: Duration = Duration::from_millis(1200);
 const SHOT_SETTLE: Duration = Duration::from_secs(12);
@@ -2291,11 +2325,11 @@ impl Tab {
             tokio::time::sleep(Duration::from_millis(600)).await;
         }
         let mut v = self
-            .eval_again(
-                "({url: location.href, title: document.title, html: document.documentElement.outerHTML, \
+            .eval_again(&format!(
+                "({{url: location.href, title: document.title, html: ({COMPOSED})(), \
                   status: globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseStatus ?? 0, \
-                  type: document.contentType})",
-            )
+                  type: document.contentType}})"
+            ))
             .await?;
         if let Some(sel) = &load.linked {
             let read = format!(
@@ -3331,6 +3365,46 @@ pub(crate) mod tests {
             tab.close().await;
             b.shutdown().await;
         }
+    }
+
+    #[test]
+    fn the_extension_composes_as_composed_does() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../extension/extension/background.js"
+        );
+        let js = std::fs::read_to_string(path).unwrap();
+        let (_, rest) = js.split_once("const composed = ").unwrap();
+        let (body, _) = rest.split_once("\n  };").unwrap();
+        let trimmed = |s: &str| s.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+        assert_eq!(trimmed(&format!("{body}\n}}")), trimmed(COMPOSED));
+    }
+
+    /// What [`COMPOSED`] reads: the page as it was, and what its shadow trees show.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_holds_what_shadow_trees_show() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let html = "<x-price></x-price><form><input name=childNodes></form><script>\
+                    document.querySelector('x-price').attachShadow({mode:'open'}).innerHTML = \
+                    '<style>.d{display:none}</style><span>11' + '49</span><span class=d>7</span>'\
+                    </script>";
+        let (port, _) = serve_html(200, html.into()).await;
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let load = Load {
+            isolated: true,
+            ..Load::default()
+        };
+        let page = b.in_own(&url, &load).await.unwrap();
+        assert!(
+            page.html.contains("<x-price><span>1149</span></x-price>"),
+            "{}",
+            page.html
+        );
+        b.shutdown().await;
     }
 
     /// The guard remembers what it was asked, so a browser started later has to ask again.
