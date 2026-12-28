@@ -54,9 +54,8 @@ const MIN_ARTICLE: usize = 500;
 /// under its block none reaches what the blocks share. It can cut shallower ones too, but there
 /// identical blocks are as likely a promo's. Looking twice as deep bounds the work.
 const OUT_OF_REACH: usize = 4;
-/// A picture and its caption, and not a quote, a table, code or prose put in a `figure`.
-const ILLUSTRATION: &str =
-    "figure:not(:has(pre, table, blockquote, ul, ol, > p, :not(figcaption) > p))";
+/// What is the article's text even in a `figure`, whose other words are credits and labels.
+const PROSE: [&str; 6] = ["p", "ul", "ol", "blockquote", "table", "pre"];
 
 /// `html` as Markdown, without what `drop`'s selectors match.
 pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc {
@@ -361,30 +360,28 @@ fn runs(block: NodeRef<'_>) -> Vec<(NodeRef<'_>, u64)> {
 }
 
 /// Whether `runs` read on from one another: in document order, no text lies between the first
-/// and the last outside them, but what is no text of the article's, [`FURNITURE`] and pictures
-/// with their captions.
+/// and the last outside them, but [`FURNITURE`]'s, a caption's, and in a `figure` what is no
+/// [`PROSE`].
 fn reads_on(parent: &NodeRef, runs: &[NodeRef]) -> bool {
-    let aside = Selection::from(*parent);
-    let aside: HashSet<_> = [FURNITURE, ILLUSTRATION]
-        .iter()
-        .flat_map(|s| aside.select(s).nodes().to_vec())
-        .map(|n| n.id)
-        .collect();
+    let furniture = Selection::from(*parent).select(FURNITURE);
+    let furniture: HashSet<_> = furniture.nodes().iter().map(|n| n.id).collect();
     let ids: HashSet<_> = runs.iter().map(|run| run.id).collect();
     let mut left = ids.len();
-    let mut stack = vec![*parent];
-    while let Some(n) = stack.pop() {
+    // Each node, and whether it is in a picture's part of a `figure`.
+    let mut stack = vec![(*parent, false)];
+    while let Some((n, picture)) = stack.pop() {
         if ids.contains(&n.id) {
             left -= 1;
             if left == 0 {
                 break;
             }
         } else if n.is_text() {
-            if left < ids.len() && !n.text().trim().is_empty() {
+            if left < ids.len() && !picture && !n.text().trim().is_empty() {
                 break;
             }
-        } else if !aside.contains(&n.id) {
-            stack.extend(n.children_it(true));
+        } else if !furniture.contains(&n.id) && !n.has_name("figcaption") {
+            let picture = n.has_name("figure") || picture && !PROSE.iter().any(|p| n.has_name(p));
+            stack.extend(n.children_it(true).map(|c| (c, picture)));
         }
     }
     left == 0
