@@ -13,20 +13,23 @@ ssoxy web download https://example.com/report.pdf
 ssoxy web download https://example.com/report.pdf --output reports/march.pdf
 ```
 
-Without `--output` the file goes into the current folder, under the name the server gives it, or
-else the last part of the address. `--output` takes a new file, or a folder. The MCP tool
-`download` takes the `url` alone and saves into ssoxy's `downloads` folder:
-`%LOCALAPPDATA%\ssoxy\downloads` on Windows, `~/.local/share/ssoxy/downloads` on macOS and Linux, or
-`downloads` under `SSOXY_HOME`. The answer gives the `path`, the `size` in bytes, the `type` the
-server claims, the `host` it came from and whether your `session` went with it.
+Without `--output` the file goes into the current folder, under the last part of the address you
+typed, as `curl -O` names it. The server gets no say, so it can't leave a `CLAUDE.md` or a
+`Makefile` where you work. `--output` takes a new file, or a folder. In a folder you name, the file
+takes the name the server gives it, or else the last part of the address it came from.
+
+The MCP tool `download` takes the `url` alone and saves into ssoxy's `downloads` folder, under the
+server's name: `%LOCALAPPDATA%\ssoxy\downloads` on Windows, `~/.local/share/ssoxy/downloads` on
+macOS and Linux, or `downloads` under `SSOXY_HOME`. The answer gives the `path`, the `size` in
+bytes, the `type` the server claims, the `host` it came from and whether your `session` went with it.
 
 ## Your session
 
 A file behind your sign-in comes with your session when its site is in
 [`allow`](/reference/configuration/), as for [`ssoxy request`](/guides/request/): under
 `extension`, you also allow it in the extension. Everywhere else the request has no cookie and
-reaches public addresses only. A redirect that leaves `allow` ends the session: the rest of the way
-goes without it.
+reaches public addresses only. A redirect that leaves `allow`, or goes from https to http, ends the
+session: the rest of the way goes without it.
 
 ```sh
 ssoxy allow add files.example.com
@@ -35,7 +38,7 @@ ssoxy allow add files.example.com
 ## What it does with the file
 
 - It never writes over a file. Where the name is taken, it saves `report (1).pdf`.
-- It cleans the server's name: no folder, no hidden file, no leading dash, no control or direction
+- It cleans the name: no folder, no hidden file, no leading dash, no control or direction
   characters, no name Windows takes for a device.
 - It stops at 1 GiB. A download that fails or breaks off leaves nothing behind.
 - It never opens or runs the file. On Windows the file is marked as from the internet, so Windows

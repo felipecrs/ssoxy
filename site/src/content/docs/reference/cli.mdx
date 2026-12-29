@@ -565,7 +565,7 @@ Arguments:
 
 Options:
       --output <PATH>
-          A new file, or a folder to put it in [default: the current folder]. No file is ever written over
+          A new file, or a folder to put it in, under the name the server gives [default: the current folder, under the last part of URL, as `curl -O` does]. No file is ever written over
 
       --method <METHOD>
           Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`

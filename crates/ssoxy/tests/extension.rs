@@ -214,12 +214,14 @@ fn web_download_saves_a_file_with_the_cookies_the_extension_answers_with() {
     let ep = endpoint(&dir);
     let mut ext = FakeExtension::connect(&ep, Some("chrome"));
     ext.recv(); // ready
-    let file = dir.path().join("echo.json");
+    // No `--output`: the current folder, under the end of the address typed, not of the one it
+    // redirects to (`/echo`).
+    let file = dir.path().join("redirect");
     let download = Command::new(BIN)
         .args([
             "web",
             "download",
-            &format!("{}/echo?token=hunter2", up.origin()),
+            &format!("{}/redirect?token=hunter2", up.origin()),
         ])
         .args([
             "--method",
@@ -230,8 +232,7 @@ fn web_download_saves_a_file_with_the_cookies_the_extension_answers_with() {
             "never",
             "--json",
         ])
-        .arg("--output")
-        .arg(&file)
+        .current_dir(dir.path())
         .env("SSOXY_NO_OPEN", "1")
         .env("SSOXY_ENDPOINT", &ep)
         .env("SSOXY_HOME", dir.path())

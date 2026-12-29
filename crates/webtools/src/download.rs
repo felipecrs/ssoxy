@@ -51,12 +51,18 @@ pub struct Downloads {
     /// The addresses a request with no session may reach whatever their range: a test's server.
     #[cfg(test)]
     pub(crate) reachable: &'static [&'static str],
+    /// The DER certificate to trust, of a test's TLS server.
+    #[cfg(test)]
+    pub(crate) root: Option<Vec<u8>>,
 }
 
 /// Where the file goes. No existing file is ever written over.
 pub(crate) enum Dest {
     /// Into this folder, under the file's own name.
     In(PathBuf),
+    /// Into this folder, under the end of the address given, as `curl -O` names it: a name the
+    /// server chose could plant a `CLAUDE.md` or a `Makefile` where the user works.
+    Typed(PathBuf),
     /// As exactly this new file.
     As(PathBuf),
 }
@@ -85,6 +91,8 @@ struct Asked<'a> {
     mine: bool,
     /// The first host on the way that `allow` lacks: no session went there or after.
     outside: Option<String>,
+    /// A redirect went from https to http: no session went there or after.
+    plain: bool,
     session: bool,
 }
 
@@ -132,11 +140,13 @@ impl Downloads {
         #[cfg(not(test))]
         let quiet = Quiet::new(self.browser, config.lang.as_deref())?;
         #[cfg(test)]
-        let quiet = Quiet::with_reachable(self.browser, self.reachable)?;
+        let quiet = Quiet::lab(self.browser, self.root.as_deref(), self.reachable)?;
         let mine = allow.allows(given.host_str().unwrap_or_default());
         let mut at = given.clone();
         // The session stops at the first host outside `allow`, and does not come back after it.
         let mut outside = None;
+        // Nor after a redirect from https to http, where anyone on the way reads it.
+        let mut plain = false;
         let mut read: HashMap<String, bool> = HashMap::new();
         for _ in 0..=HOPS {
             let host = at.host_str().unwrap_or_default().to_owned();
@@ -152,8 +162,9 @@ impl Downloads {
             if outside.is_none() && !allow.allows(&host) {
                 outside = Some(host.clone());
             }
+            let with_session = outside.is_none() && !plain;
             let mut session = false;
-            if outside.is_none() {
+            if with_session {
                 limits.check("GET", &at)?;
                 if let Some(source) = &self.cookies {
                     session = match read.get(&host) {
@@ -173,10 +184,11 @@ impl Downloads {
                     };
                 }
             }
-            let response = tokio::time::timeout(IDLE, quiet.get(&at, outside.is_none()))
+            let response = tokio::time::timeout(IDLE, quiet.get(&at, with_session))
                 .await
                 .map_err(|_| silent(&at))??;
             if let Some(to) = location(&response, &at)? {
+                plain |= at.scheme() == "https" && to.scheme() == "http";
                 at = to;
                 continue;
             }
@@ -185,6 +197,7 @@ impl Downloads {
                 at,
                 mine,
                 outside,
+                plain,
                 session,
             };
             let saved = keep(response, asked, dest).await?;
@@ -245,6 +258,7 @@ async fn keep(response: wreq::Response, asked: Asked<'_>, dest: Dest) -> Result<
     }
     let (mut file, path) = match &dest {
         Dest::In(folder) => create_in(folder, &file_name(disposition.as_deref(), &asked.at))?,
+        Dest::Typed(folder) => create_in(folder, &file_name(None, asked.given))?,
         Dest::As(path) => (create(path)?.ok_or_else(|| exists(path))?, path.clone()),
     };
     // Gone again unless the whole body lands: on an error, and when the call is dropped.
@@ -296,6 +310,7 @@ fn refused(response: &wreq::Response, asked: &Asked<'_>) -> Failure {
     if matches!(status, 401 | 403) {
         let mut f = match &asked.outside {
             Some(outside) => not_sent(&answered, outside),
+            None if asked.plain => left_https(&answered, host),
             None => Failure::needs_user(
                 Reason::SignIn,
                 match asked.session {
@@ -325,11 +340,12 @@ fn refused(response: &wreq::Response, asked: &Asked<'_>) -> Failure {
         _ => Failure::new(Code::HttpStatus, answered),
     };
     // A private file often answers 404 to a visitor with no session.
-    if let Some(outside) = &asked.outside {
-        f.message = format!(
-            "{}. ssoxy sent no session: `allow` lacks {outside}",
-            f.message
-        );
+    let why = match &asked.outside {
+        Some(outside) => Some(format!("`allow` lacks {outside}")),
+        None => asked.plain.then(|| LEFT_HTTPS.to_owned()),
+    };
+    if let Some(why) = why {
+        f.message = format!("{}. ssoxy sent no session: {why}", f.message);
     }
     f.status = Some(status);
     f.host(host)
@@ -349,10 +365,24 @@ fn not_sent(what: &str, host: &str) -> Failure {
     ))
 }
 
+const LEFT_HTTPS: &str = "a redirect went from https to http";
+
+/// What needs the session, past a redirect that left https: signing in again would not help.
+fn left_https(what: &str, host: &str) -> Failure {
+    Failure::new(
+        Code::Unsupported,
+        format!("{what}, and ssoxy sent no session: {LEFT_HTTPS}"),
+    )
+    .host(host)
+    .agent("Download the file's https address, or ask the user to get it in their browser.")
+}
+
 /// HTML that is not an attachment is a page, never saved: a sign-in page would pass for the file.
 async fn web_page(response: wreq::Response, asked: &Asked<'_>) -> anyhow::Error {
     let at = short(asked.at.as_str());
-    let page = match crate::quiet::page(response, asked.at.clone()).await {
+    let read = crate::quiet::page(response, asked.at.clone());
+    let read = tokio::time::timeout(IDLE, read).await;
+    let page = match read.unwrap_or_else(|_| Err(silent(&asked.at))) {
         Ok(page) => page,
         Err(e) => return e,
     };
@@ -371,6 +401,7 @@ async fn web_page(response: wreq::Response, asked: &Asked<'_>) -> anyhow::Error 
     let what = format!("{at} is a sign-in page, not a file");
     match &asked.outside {
         Some(outside) if !asked.mine => not_sent(&what, outside).into(),
+        _ if asked.plain => left_https(&what, host).into(),
         _ => {
             let site = asked.given.host_str().unwrap_or_default();
             Failure::needs_user(Reason::SignIn, what)
@@ -626,6 +657,15 @@ mod tests {
                 let said = match path.split('?').next().unwrap_or_default() {
                     "/open" => reply("200 OK", "Content-Type: application/zip\r\n", "PK open"),
                     "/go" => reply("302 Found", "Location: /report\r\n", ""),
+                    // Out of `allow`, and straight back.
+                    "/there" => {
+                        let to = format!("Location: http://127.0.0.1:{port}/back\r\n");
+                        reply("302 Found", &to, "")
+                    }
+                    "/back" => {
+                        let to = format!("Location: http://localhost:{port}/report\r\n");
+                        reply("302 Found", &to, "")
+                    }
                     "/away" => {
                         let to = format!("Location: http://localhost:{port}/open\r\n");
                         reply("302 Found", &to, "")
@@ -658,7 +698,42 @@ mod tests {
             attended: false,
             log: dir.join("log.jsonl"),
             reachable: &["127.0.0.1"],
+            root: None,
         }
+    }
+
+    /// An https server that sends its one visitor on to `to`, and the certificate to trust.
+    async fn https_redirect(to: String) -> (u16, Vec<u8>) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let config = rustls::ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+            let mut stream = acceptor.accept(tcp).await.unwrap();
+            let _ = stream.read(&mut [0; 8192]).await;
+            let said = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\n\
+                 Content-Length: 0\r\n\r\n"
+            );
+            let _ = stream.write_all(said.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        });
+        (port, cert.der().to_vec())
     }
 
     async fn failed(d: &Downloads, url: &str) -> Failure {
@@ -716,6 +791,37 @@ mod tests {
         let f = failed(&d, &format!("http://127.0.0.1:{port}/away")).await;
         assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
         assert_eq!(seen.lock().unwrap().last().unwrap().0, "/away");
+    }
+
+    #[tokio::test]
+    async fn the_session_does_not_come_back_after_leaving_allow() {
+        let seen = Seen::default();
+        let port = lab(seen.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        // `localhost` is allowed and 127.0.0.1 is not. Back at `localhost` with no session, the
+        // request is refused as any anonymous one to this machine is.
+        let d = downloads(dir.path(), r#""localhost""#);
+        let f = failed(&d, &format!("http://localhost:{port}/there")).await;
+        assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
+        let asked = [("/there", true), ("/back", false)];
+        let asked = asked.map(|(path, signed_in)| (path.to_owned(), signed_in));
+        assert_eq!(*seen.lock().unwrap(), asked);
+        assert_eq!(files(&d), 0);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_from_https_to_http_drops_the_session() {
+        let seen = Seen::default();
+        let plain = lab(seen.clone()).await;
+        let (port, root) = https_redirect(format!("http://127.0.0.1:{plain}/report")).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = downloads(dir.path(), r#""127.0.0.1""#);
+        d.root = Some(root);
+        let f = failed(&d, &format!("https://127.0.0.1:{port}/file")).await;
+        assert_eq!((f.code, f.status), (Code::Unsupported, Some(401)), "{f}");
+        assert!(f.message.contains("from https to http"), "{f}");
+        assert_eq!(*seen.lock().unwrap(), [("/report".to_owned(), false)]);
+        assert_eq!(files(&d), 0);
     }
 
     #[tokio::test]

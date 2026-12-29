@@ -23,15 +23,18 @@ Never a tab, never a download in the user's browser, under any method.
 - **Elsewhere there is no cookie**, and the request reaches public addresses only, as for a page
   outside `allow` ([ADR 0066](0066-anonymous-first-under-the-extension.md),
   [ADR 0094](0094-pages-that-need-no-session-never-ask.md)). The session stops at the first hop outside
-  `allow` and does not come back after it.
+  `allow`, or at a redirect from https to http, and does not come back after it.
 - **A site only the user's browser opens** ([ADR 0085](0085-a-site-of-the-users-browser-loads-there-whatever-allow-says.md))
   is never requested.
 - **HTML that is not an attachment is not a file.** An expired session answers 200 with a sign-in
   page, which would be saved as `report.pdf`. It is `needs_user` when the page asks for a password
   or an allowed address led to another site, else `wrong_tool`.
 - **On disk:** over MCP into `downloads` in ssoxy's data folder, under a cleaned name; on the
-  command line into the current folder or `--output`. The file is created with `create_new`, so
-  nothing is written over, a link included. 1 GiB at most, 60 s of silence at most, and a partial
+  command line into the current folder or `--output`. Without `--output` the name is the last part of
+  the address as typed, as `curl -O` has it: the current folder is often a project, where a name the
+  server chose (`Content-Disposition`, or where it redirects) could plant a `CLAUDE.md`, a
+  `conftest.py` or a `Makefile`. The file is created with `create_new`, so nothing is written over, a
+  link included. 1 GiB at most, 60 s of silence at most, and a partial
   file is deleted. On Windows it gets the `Zone.Identifier` mark a browser gives a download.
 - **The log** gets a `download` line: the address through `redact_url`
   ([ADR 0044](0044-rotation-reader-and-events.md)), the host, the size and whether the session went. Never the

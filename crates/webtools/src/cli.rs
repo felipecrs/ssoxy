@@ -68,8 +68,9 @@ pub enum Command {
     /// run.
     Download {
         url: String,
-        /// A new file, or a folder to put it in [default: the current folder]. No file is ever
-        /// written over.
+        /// A new file, or a folder to put it in, under the name the server gives [default: the
+        /// current folder, under the last part of URL, as `curl -O` does]. No file is ever written
+        /// over.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
         #[command(flatten)]
@@ -1830,6 +1831,8 @@ fn downloads(b: &BrowserArgs, attended: bool) -> Result<Downloads> {
         log,
         #[cfg(test)]
         reachable: &[],
+        #[cfg(test)]
+        root: None,
     })
 }
 
@@ -1842,7 +1845,7 @@ async fn download(url: &str, output: Option<PathBuf>, out: &Out) -> Result<u8> {
     let dest = match output {
         Some(path) if path.is_dir() => Dest::In(path),
         Some(path) => Dest::As(path),
-        None => Dest::In(std::env::current_dir().context("finding the current folder")?),
+        None => Dest::Typed(std::env::current_dir().context("finding the current folder")?),
     };
     let got = Box::pin(downloads.save(url, dest)).await?;
     let session = if got.session { "with" } else { "without" };

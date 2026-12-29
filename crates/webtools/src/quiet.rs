@@ -180,8 +180,15 @@ impl Quiet {
     /// `127.0.0.1`) whatever their address: a test's servers on the loopback.
     #[cfg(test)]
     pub(crate) fn with_reachable(kind: BrowserKind, reachable: &[&str]) -> Result<Quiet> {
+        Quiet::lab(kind, None, reachable)
+    }
+
+    /// [`Quiet::with_reachable`] that, given the DER certificate `root`, trusts only it.
+    #[cfg(test)]
+    pub(crate) fn lab(kind: BrowserKind, root: Option<&[u8]>, reachable: &[&str]) -> Result<Quiet> {
+        let roots = root.map(|der| CertStore::from_der_certs([der]));
         let reachable = reachable.iter().map(|h| (*h).to_owned()).collect();
-        Quiet::build_with(kind, None, None, reachable)
+        Quiet::build_with(kind, None, roots.transpose()?, reachable)
     }
 
     fn build(kind: BrowserKind, lang: Option<&str>, roots: Option<CertStore>) -> Result<Quiet> {
