@@ -1350,7 +1350,8 @@ fn hop_not_allowed(url: &Url, to: Option<&Url>) -> Failure {
         None => (
             ", which the browser doesn't name".to_owned(),
             "Call again once first: a page that is slow or fails to load can look like this. If \
-             it is refused again, ask the user (see `user`) to allow the site, or use another \
+             it is refused again, `screenshot` of the address needs no permission and its `url` \
+             says where it ends: ask the user (see `user`) to allow that site, or use another \
              source.",
             format!(
                 "open {asked} in your browser, see which site it ends on, open that site, click \
@@ -3301,6 +3302,8 @@ pub(crate) mod tests {
             (f.agent.as_deref()).is_some_and(|a| a.starts_with("Call again once")),
             "{f}"
         );
+        // And the agent can find the site itself, in a browser that needs no permission.
+        assert!((f.agent.as_deref()).is_some_and(|a| a.contains("`screenshot`")), "{f}");
         assert!(f.agent.is_some_and(|a| a.contains("`user`")));
         assert!(f.user.is_some_and(|u| u.contains("click \"Allow\"")));
         let to = Url::parse("https://b.example/").unwrap();
