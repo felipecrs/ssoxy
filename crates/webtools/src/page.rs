@@ -76,7 +76,7 @@ pub struct Page {
     /// ssoxy's own browser took it. `None` when it was not asked, or the element it asked for was
     /// not there.
     pub shot: Option<Box<Picture>>,
-    /// The bytes of a PDF the quiet client fetched, for its text (ADR 0097). A tab never opens
+    /// The bytes of a PDF the quiet client fetched, for its text (ADR 0098). A tab never opens
     /// on a file (ADR 0096), so a browser gives none.
     pub pdf: Option<Pdf>,
     /// Read with no session because the extension refused its site (ADR 0066, 0094).
@@ -93,20 +93,23 @@ impl std::fmt::Debug for Pdf {
     }
 }
 
-/// A picture of a page, as ssoxy's own browser took it: the bytes of a PNG or a JPEG.
+/// A picture of a page, as ssoxy's own browser took it: the bytes of a PNG or a JPEG, or an
+/// `<svg>` element of the page as an SVG file of its own (ADR 0097).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Picture {
     pub data: Vec<u8>,
-    /// `image/png` or `image/jpeg`.
+    /// `image/png`, `image/jpeg` or `image/svg+xml`.
     pub mime: &'static str,
     /// Its size in pixels, one per CSS pixel.
     pub width: u32,
     pub height: u32,
     /// The page or the element was larger than ssoxy takes, so the picture is its top left.
     pub cut: bool,
-    /// What a `full_page` picture doesn't hold of a part that scrolls on its own, as the answer
-    /// says it.
-    pub left_out: Option<&'static str>,
+    /// What it doesn't hold, as the answer says it: of a part that scrolls on its own, for
+    /// `full_page`, or what an SVG can't carry.
+    pub left_out: Vec<String>,
+    /// Why an SVG was asked for and there is none; `data` is then empty.
+    pub no_svg: Option<String>,
 }
 
 /// Its size and format, not its bytes: a `{:?}` of a page would print a megabyte of them.

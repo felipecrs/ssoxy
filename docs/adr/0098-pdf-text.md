@@ -1,4 +1,4 @@
-# ADR 0097: ssoxy reads a PDF's text with pdf_oxide, in a child process
+# ADR 0098: ssoxy reads a PDF's text with pdf_oxide, in a child process
 
 Status: accepted (2026-12-28).
 

@@ -316,7 +316,7 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
         "{landing}"
     );
     assert!(!landing.contains("self.quiet()"), "{landing}");
-    // And `pdf`, which fetches with no session a file no tab may open (ADR 0097).
+    // And `pdf`, which fetches with no session a file no tab may open (ADR 0098).
     let pdf = &functions(&file, "pdf")[0];
     assert!(
         pdf.contains("self.anonymous_quiet()") && !pdf.contains("self.quiet()"),

@@ -86,7 +86,7 @@ wreq-util = { version = "0.2.1", features = ["emulation-compression"] }
 encoding_rs = "0.8.44"
 # The machine's language, for `Accept-Language` when the config sets none, as the browser takes it.
 sys-locale = "0.3.2"
-# A PDF's text (ADR 0097, measured against four others). Its defaults add Office files and colour
+# A PDF's text (ADR 0098, measured against four others). Its defaults add Office files and colour
 # profiles; `legacy-crypto` opens the files that datasheet publishers lock against editing.
 pdf_oxide = { version = "0.3.81", default-features = false, features = ["legacy-crypto"] }
 

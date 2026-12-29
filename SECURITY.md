@@ -761,7 +761,7 @@ A PDF is downloaded by the quiet client, never in a tab: with no session under t
 as a page is under `cookies` and `capture`. Its text comes from a library that parses the file in a
 child process (`ssoxy pdf-text`) with limits on size, time and, on Windows and Linux, memory, so
 that a file made to crash or exhaust the parser ends only that process
-([ADR 0097](docs/adr/0097-pdf-text.md)). The process runs as your user with no sandbox: a flaw in
+([ADR 0098](docs/adr/0098-pdf-text.md)). The process runs as your user with no sandbox: a flaw in
 the library that runs code would run it there. The text is content a page wrote, like any other.
 
 Pages of a site the user's own browser would have to open (`"browser": "user"`), an action's pages

@@ -2,7 +2,7 @@
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25). A failed call answers `isError` with
 //! `{"error": Failure}` the same way, which the output schemas also describe.
 use crate::act::Acts;
-use crate::browser::{Shoot, Theme};
+use crate::browser::{Shoot, ShotFormat, Theme};
 use crate::failure::Failure;
 use crate::items::Detail;
 use crate::markdown::Extract;
@@ -125,7 +125,9 @@ pub struct ScreenshotArgs {
     /// a `selector`, the element, in a window grown by what it hides.
     #[serde(default)]
     pub full_page: bool,
-    /// `png` is sharp; `jpeg` is about half the size, for a busy page.
+    /// `png` is sharp; `jpeg` is about half the size, for a busy page. `svg` gives the `<svg>`
+    /// element of `selector` (a chart, an icon) as SVG markup in the answer's `svg`; a canvas or
+    /// HTML has none.
     #[serde(default)]
     pub format: ShotFormat,
     /// The window's width in pixels, as a person's screen would give the page: 375 for a phone.
@@ -140,14 +142,6 @@ pub struct ScreenshotArgs {
     /// browser's own scheme.
     #[serde(default)]
     pub theme: Option<Theme>,
-}
-
-#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ShotFormat {
-    #[default]
-    Png,
-    Jpeg,
 }
 
 fn shot_width() -> u32 {
@@ -808,7 +802,7 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     #[tool(
-        description = "A picture of a page, or of one element of it, taken in a real browser with the user's session where `fetch` has it: to see what the user sees, or to take a chart or a panel. About 1,400 tokens at the default size: read the page with `fetch` when text will do. Needs a Chromium-based browser installed.",
+        description = "A picture of a page, or of one element of it, taken in a real browser with the user's session where `fetch` has it: to see what the user sees, or to take a chart or a panel. About 1,400 tokens at the default size: read the page with `fetch` when text will do. `format: svg` gives an `<svg>` element as SVG, to restyle or put in a document. Needs a Chromium-based browser installed.",
         annotations(
             title = "Screenshot a page",
             read_only_hint = true,
@@ -828,7 +822,8 @@ impl<B: Acts + 'static> Server<B> {
         let shoot = Shoot {
             selector: a.selector,
             full_page: a.full_page,
-            jpeg: matches!(a.format, ShotFormat::Jpeg),
+            format: a.format,
+            file: false,
             width: a.width,
             height: a.height,
             theme: a.theme,
@@ -839,8 +834,11 @@ impl<B: Acts + 'static> Server<B> {
             |_| false,
             |s| {
                 use base64::Engine as _;
-                let data = base64::engine::general_purpose::STANDARD.encode(&s.image);
-                Some(ContentBlock::image(data, s.mime.as_str()))
+                // An SVG is text, in the JSON's `svg`: a host may show a model no other text block.
+                (s.svg.is_none()).then(|| {
+                    let data = base64::engine::general_purpose::STANDARD.encode(&s.image);
+                    ContentBlock::image(data, s.mime.as_str())
+                })
             },
         )
         .await
@@ -1556,7 +1554,9 @@ mod tests {
     #[tokio::test]
     async fn a_picture_is_image_content_and_its_json_holds_no_bytes() {
         let page = crate::tools::tests::pictured("https://grafana.test/d/ops", 1280, 800);
-        let (web, shots) = crate::tools::tests::web_shots(vec![("grafana.test", page)]);
+        let chart = crate::tools::tests::drawn("https://chart.test/", 4);
+        let (web, shots) =
+            crate::tools::tests::web_shots(vec![("grafana.test", page), ("chart.test", chart)]);
         let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
         let host = asking(false, None);
         let info = rmcp::ClientHandler::get_info(&host);
@@ -1586,9 +1586,32 @@ mod tests {
         let call = rmcp::model::CallToolRequestParams::new("screenshot")
             .with_arguments(serde_json::from_value(args).unwrap());
         client.call_tool(call).await.unwrap();
+        // An SVG is text in the JSON, with no block of its own: a host may show a model only
+        // the JSON.
+        let args = serde_json::json!(
+            { "url": "https://chart.test/", "format": "svg", "selector": "svg" }
+        );
+        let call = rmcp::model::CallToolRequestParams::new("screenshot")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        let svg = client.call_tool(call).await.unwrap();
+        assert!(
+            svg.content.iter().all(|c| c.as_image().is_none()),
+            "{svg:?}"
+        );
+        assert_eq!(svg.structured_content.unwrap()["svg"], "<<<<");
         s.abort();
-        let themes: Vec<_> = shots.lock().unwrap().iter().map(|s| s.theme).collect();
-        assert_eq!(themes, [None, Some(crate::browser::Theme::Dark)]);
+        let asked: Vec<_> = (shots.lock().unwrap().iter())
+            .map(|s| (s.theme, s.format, s.file))
+            .collect();
+        let png = crate::browser::ShotFormat::Png;
+        assert_eq!(
+            asked,
+            [
+                (None, png, false),
+                (Some(crate::browser::Theme::Dark), png, false),
+                (None, crate::browser::ShotFormat::Svg, false),
+            ]
+        );
         assert_eq!(got.is_error, Some(false), "{got:?}");
         let image = got
             .content

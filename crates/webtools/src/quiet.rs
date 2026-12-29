@@ -768,7 +768,7 @@ async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         .to_owned();
     let content_type = media_type(&raw);
     let html = content_type.contains("html");
-    // Its bytes are kept for its text (ADR 0097); `ssoxy pdf-text` reads them.
+    // Its bytes are kept for its text (ADR 0098); `ssoxy pdf-text` reads them.
     let is_pdf = content_type.ends_with("pdf");
     let cap = if is_pdf {
         crate::pdf::MAX_PDF

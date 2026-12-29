@@ -1,6 +1,6 @@
 //! The text of a PDF. The library parses in a child process (`ssoxy pdf-text`): the file is
 //! anyone's, and the release build aborts on a panic, so a parser fed a hostile file must not run
-//! in ssoxy itself. See docs/adr/0097-pdf-text.md.
+//! in ssoxy itself. See docs/adr/0098-pdf-text.md.
 
 use crate::failure::{Code, Failure};
 use anyhow::{Context, Result};

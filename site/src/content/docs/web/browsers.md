@@ -287,7 +287,7 @@ down. The answer starts with the number of pages, and each page with text is und
   is no OCR), one served as another type, such as `application/octet-stream`, and any PDF with
   `"web": {"quiet": false}` or behind a proxy.
 
-([ADR 0097](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0097-pdf-text.md).)
+([ADR 0098](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0098-pdf-text.md).)
 
 ### Sites you haven't allowed in the extension
 

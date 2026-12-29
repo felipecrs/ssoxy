@@ -6,8 +6,11 @@
 //! extract holds a fair share of the page's text: the "gated" method of
 //! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
 //! its 15-page set against 73% for dom_smoothie alone.
-use dom_query::{Document, NodeRef, Selection};
+use dom_query::{Document, NodeId, NodeRef, Selection};
 use htmd::element_handler::{Context, ContextKind, Element, HandlerResult, Handlers};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{Hash, Hasher};
 use url::Url;
 
 /// What [`convert`] keeps.
@@ -47,6 +50,13 @@ const FURNITURE: &str = "nav, aside, input, select, textarea, datalist, button, 
 /// characters, or the cleaned page is the answer.
 const SHARE: f64 = 0.25;
 const MIN_ARTICLE: usize = 500;
+/// Readability passes a paragraph's score five elements up, so from a run of paragraphs this far
+/// under its block none reaches what the blocks share. It can cut shallower ones too, but there
+/// identical blocks are as likely a promo's. Looking twice as deep bounds the work.
+const OUT_OF_REACH: usize = 4;
+/// What is the article's text even in a `figure` with a picture, whose other words are its
+/// credit and labels.
+const PROSE: [&str; 6] = ["p", "ul", "ol", "blockquote", "table", "pre"];
 
 /// `html` as Markdown, without what `drop`'s selectors match.
 pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc {
@@ -74,18 +84,23 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     let hollow = hollow(&doc);
     lift_captions(&doc);
     absolutize(&doc, &base);
+    // Noted while the pictures are still there.
+    let pictured = pictured(&doc);
     name_links(&doc);
     flatten_links(&doc);
     let article = (extract == Extract::Auto)
         .then(|| article(&doc, url))
-        .flatten();
+        .flatten()
+        .filter(|&(_, len)| len >= MIN_ARTICLE)
+        // Read now, before the page's furniture goes.
+        .map(|(html, len)| (alike_runs(&doc, &html, &pictured), html, len));
     doc.select(FURNITURE).remove();
     crate::page::remove_page_header_footer(&doc);
     let page_html = doc.select("body").html().to_string();
     let page_text_len = doc.select("body").text().trim().chars().count();
     let html = match article {
-        Some((html, len)) if len >= MIN_ARTICLE && len as f64 >= SHARE * page_text_len as f64 => {
-            html
+        Some((runs, html, len)) if len as f64 >= SHARE * page_text_len as f64 => {
+            with_runs(html, runs, url)
         }
         _ => page_html,
     };
@@ -259,6 +274,156 @@ fn hollow(doc: &Document) -> bool {
     main.exists()
         && (main.nodes().iter()).all(|n| crate::dom::words(n).is_empty())
         && !main.select("img[alt]:not([alt=''])").exists()
+}
+
+/// The article's runs of paragraphs as a page, and the longest paragraph of each.
+type Runs = (String, Vec<String>);
+
+/// The extract `html`, or what readability makes of `runs` alone when that holds all of it and
+/// more. Read by itself, nothing around the runs can come with them.
+fn with_runs(html: String, runs: Option<Runs>, url: &Url) -> String {
+    let Some((runs, each)) = runs else {
+        return html;
+    };
+    let had = texts(&html);
+    (article(&Document::from(runs), url).map(|(all, _)| all))
+        .filter(|all| {
+            // Every run, too: one that readability drops would be left out unsaid.
+            let kept = paragraphs(all);
+            had.is_subset(&texts(all)) && each.iter().all(|p| kept.contains(p))
+        })
+        .unwrap_or(html)
+}
+
+/// A page of the article's runs of paragraphs, when readability would keep only some of them:
+/// each is too far down wrappers of its own. They are those under sibling `div`s that lead down
+/// to theirs through the very same elements, alike in name and attributes (a promo's or a
+/// comment list's differ), where the extract `html` holds one of them.
+fn alike_runs(doc: &Document, html: &str, pictured: &HashSet<NodeId>) -> Option<Runs> {
+    let had = paragraphs(html);
+    let holds = |(_, run): &(usize, NodeRef)| longest(run).is_some_and(|p| had.contains(&p));
+    let found = doc.select("*").nodes().iter().find_map(|parent| {
+        let mut blocks = parent.element_children();
+        blocks.retain(|c| c.has_name("div"));
+        if blocks.len() < 2 {
+            return None;
+        }
+        // Each way's runs, in document order, with the block each is in.
+        let mut alike: BTreeMap<u64, Vec<(usize, NodeRef)>> = BTreeMap::new();
+        for (i, block) in blocks.into_iter().enumerate() {
+            for (run, way) in runs(block) {
+                alike.entry(way).or_default().push((i, run));
+            }
+        }
+        // Of more than one block, one the extract holds and one it lacks: else there is
+        // nothing to add. Of several such, the one with the most text, which holds the others.
+        let found = (alike.into_values())
+            .filter(|a| a[0].0 != a[a.len() - 1].0 && a.iter().any(holds) && !a.iter().all(holds))
+            .max_by_key(|a| a.iter().map(|(_, run)| run.text().len()).sum::<usize>())?;
+        let found: Vec<NodeRef> = found.into_iter().map(|(_, run)| run).collect();
+        // The first parent with such runs decides: a part of them would be no whole article.
+        Some(reads_on(parent, &found, pictured).then(|| {
+            let page: String = found.iter().map(|run| run.html().to_string()).collect();
+            let each = found.iter().filter_map(longest).collect();
+            (format!("<article>{page}</article>"), each)
+        }))
+    });
+    found.flatten()
+}
+
+/// Each element [`OUT_OF_REACH`] or more levels under `block` with paragraphs of its own, and
+/// the way down to it: a hash of the name and attributes of each element from `block` to it.
+/// Bare `div`s tell nothing apart, so a way with no class or `data-` attribute is none.
+fn runs(block: NodeRef<'_>) -> Vec<(NodeRef<'_>, u64)> {
+    let mut found = Vec::new();
+    let mut level = vec![(block, DefaultHasher::new(), false)];
+    for depth in 0..=2 * OUT_OF_REACH {
+        let mut below = Vec::new();
+        for (n, mut way, mut named) in level {
+            if let Some(e) = n.element_ref() {
+                e.name.local.hash(&mut way);
+                for a in &e.attrs {
+                    named |= a.name.local.starts_with("data-")
+                        || (&*a.name.local == "class" && !a.value.trim().is_empty());
+                    a.name.local.hash(&mut way);
+                    a.value.hash(&mut way);
+                }
+            }
+            if depth >= OUT_OF_REACH && named && longest(&n).is_some() {
+                found.push((n, way.finish()));
+            }
+            if depth < 2 * OUT_OF_REACH {
+                let children = n.element_children().into_iter();
+                below.extend(children.map(|c| (c, way.clone(), named)));
+            }
+        }
+        level = below;
+    }
+    found
+}
+
+/// The `figure`s that hold a picture.
+fn pictured(doc: &Document) -> HashSet<NodeId> {
+    let (mut seen, mut figures) = (HashSet::new(), HashSet::new());
+    for img in doc.select("img").nodes() {
+        // Up to its figure, or to where another picture's way up has been.
+        let up = img.ancestors_it(None).take_while(|a| seen.insert(a.id));
+        figures.extend(up.filter(|a| a.has_name("figure")).take(1).map(|a| a.id));
+    }
+    figures
+}
+
+/// Whether `runs` read on from one another: in document order, no text lies between the first
+/// and the last outside them, but [`FURNITURE`]'s, a caption's, and in a `pictured` figure
+/// what is no [`PROSE`].
+fn reads_on(parent: &NodeRef, runs: &[NodeRef], pictured: &HashSet<NodeId>) -> bool {
+    let furniture = Selection::from(*parent).select(FURNITURE);
+    let furniture: HashSet<_> = furniture.nodes().iter().map(|n| n.id).collect();
+    let ids: HashSet<_> = runs.iter().map(|run| run.id).collect();
+    let mut left = ids.len();
+    // Each node, and whether its text is a picture's credit or label.
+    let mut stack = vec![(*parent, false)];
+    while let Some((n, credit)) = stack.pop() {
+        if ids.contains(&n.id) {
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        } else if n.is_text() {
+            if left < ids.len() && !credit && !n.text().trim().is_empty() {
+                break;
+            }
+        } else if !furniture.contains(&n.id) && !n.has_name("figcaption") {
+            let credit = pictured.contains(&n.id) || credit && !PROSE.iter().any(|p| n.has_name(p));
+            stack.extend(n.children_it(true).map(|c| (c, credit)));
+        }
+    }
+    left == 0
+}
+
+/// The text of the longest of `n`'s own paragraphs, which tells whether an extract holds it.
+fn longest(n: &NodeRef) -> Option<String> {
+    (n.element_children().into_iter())
+        .filter(|c| c.has_name("p"))
+        .map(|p| p.text().trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .max_by_key(String::len)
+}
+
+/// The text of each paragraph in `html`.
+fn paragraphs(html: &str) -> HashSet<String> {
+    (Document::fragment(html).select("p").nodes().iter())
+        .map(|p| p.text().trim().to_owned())
+        .collect()
+}
+
+/// What an extract says, one entry a text node.
+fn texts(html: &str) -> HashSet<String> {
+    (Document::fragment(html).root().descendants_it())
+        .filter(|n| n.is_text())
+        .map(|n| n.text().trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .collect()
 }
 
 /// The readability extract's HTML and text length, when the page reads like an article.
@@ -454,6 +619,153 @@ mod tests {
         assert!(!doc.markdown.contains("Stale session"));
         assert!(doc.markdown.contains(r"\[1\]"), "{}", doc.markdown);
         assert!(!doc.markdown.contains("#fn1"), "{}", doc.markdown);
+    }
+
+    const WRAPPERS: [&str; 4] = ["layout", "grid", "item", "text"];
+
+    /// A run of `n` paragraphs under `div`s with these classes, in a block of its own, as a
+    /// client-rendered news page draws each part of its article.
+    fn run_block(name: &str, n: usize, classes: &[&str]) -> String {
+        let mut html: String = (1..=n)
+            .map(|i| {
+                format!(
+                    "<p>{name} {i}: the ministry said on Monday that the firm, its two directors \
+                     and a supplier had been charged, and would appear in court.</p>"
+                )
+            })
+            .collect();
+        for class in classes.iter().rev() {
+            html = format!("<div class='{class}'>{html}</div>");
+        }
+        format!("<div>{html}</div>")
+    }
+
+    fn article_of(blocks: &str) -> String {
+        let html = format!(
+            "<html><head><title>Charges</title></head><body><main><article>\
+             <div><h1>Charges</h1></div>{blocks}</article></main></body></html>"
+        );
+        convert(&html, &url(), Extract::Auto, &[]).markdown
+    }
+
+    #[test]
+    fn an_article_in_separate_chains_of_wrappers_is_kept_whole() {
+        // Further apart than readability's scores reach: it would keep one run alone.
+        let blocks = ["First", "Second", "Third"].map(|name| run_block(name, 6, &WRAPPERS));
+        let md = article_of(&blocks.concat());
+        for part in ["First 1:", "Second 6:", "Third 6:"] {
+            assert!(md.contains(part), "{part} is missing: {md}");
+        }
+    }
+
+    #[test]
+    fn only_blocks_like_the_articles_own_are_gathered() {
+        let article = run_block("First", 6, &WRAPPERS) + &run_block("Second", 6, &WRAPPERS);
+        // One class apart.
+        let promo = run_block("Promo", 6, &["layout", "grid", "item", "newsletter"]);
+        let md = article_of(&(article + &promo));
+        assert!(md.contains("Second 6:") && !md.contains("Promo"), "{md}");
+        // Nothing tells bare `div`s apart, and shallower blocks are left to readability.
+        for classes in [["", "", "", ""].as_slice(), &["layout", "grid", "text"]] {
+            let blocks = run_block("First", 9, classes) + &run_block("Promo", 3, classes);
+            let md = article_of(&blocks);
+            assert!(md.contains("First 9:") && !md.contains("Promo"), "{md}");
+        }
+        // Nor two chains within one block: what is gathered is under sibling blocks.
+        let chain = &["grid", "item", "text"];
+        let chains = run_block("First", 8, chain) + &run_block("Promo", 2, chain);
+        let md = article_of(&format!("<div><div class='layout'>{chains}</div></div>"));
+        assert!(md.contains("First 8:") && !md.contains("Promo"), "{md}");
+    }
+
+    #[test]
+    fn an_extract_that_holds_more_than_its_run_is_kept() {
+        let first = run_block("First", 6, &WRAPPERS).replacen(
+            "<div class='grid'>",
+            "<p>Lede: only the first block has this line, and it sits beside its run.</p>\
+             <div class='grid'>",
+            1,
+        );
+        let md = article_of(&(first + &run_block("Second", 6, &WRAPPERS)));
+        assert!(md.contains("Lede:") && md.contains("First 6:"), "{md}");
+    }
+
+    #[test]
+    fn an_article_in_sections_of_runs_keeps_every_run() {
+        // One run clearly the largest in each section.
+        let section = |s: &str| {
+            let runs = run_block(&format!("{s}a"), 8, &WRAPPERS)
+                + &run_block(&format!("{s}b"), 2, &WRAPPERS)
+                + &run_block(&format!("{s}c"), 2, &WRAPPERS);
+            format!("<div class='section'>{runs}</div>")
+        };
+        let md = article_of(&(section("S1") + &section("S2")));
+        let at = ["S1a 8:", "S1b 2:", "S1c 2:", "S2a 8:", "S2b 2:", "S2c 2:"].map(|p| md.find(p));
+        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{md}");
+    }
+
+    #[test]
+    fn runs_with_text_between_them_are_left_as_readability_reads_them() {
+        let around = |between: String| {
+            let first = run_block("First", 6, &WRAPPERS);
+            article_of(&(first + &between + &run_block("Third", 6, &WRAPPERS)))
+        };
+        let linked = "<p><a href='/more'>Read more about the charges, the firm and its \
+                      directors in our other coverage.</a></p>";
+        // Other wrappers, a shallow paragraph, a list, a headline, and a paragraph in the very
+        // same wrappers that readability takes for links: gathering would skip each unsaid.
+        for between in [
+            run_block("Second", 6, &["layout", "grid", "item", "quote"]),
+            "<div><p>Second: a short turn.</p></div>".into(),
+            "<div><ul><li>Second: a listed point.</li></ul></div>".into(),
+            "<div><h2>Second: what happened next</h2></div>".into(),
+            "<div><figure><p>Second: a line set in a figure.</p></figure></div>".into(),
+            "<div><figure><div>Second: a line loose in a figure.</div></figure></div>".into(),
+            "<div><figure><img src='a.png'><p>Second: under a picture.</p></figure></div>".into(),
+            run_block("Second", 0, &WRAPPERS).replacen(
+                "<div class='text'>",
+                &format!("<div class='text'>{linked}"),
+                1,
+            ),
+        ] {
+            let md = around(between);
+            assert!(
+                !(md.contains("First 1:") && md.contains("Third 1:")),
+                "{md}"
+            );
+        }
+        // A picture, its credit and caption, and furniture are not the article's text.
+        for between in [
+            "<div><figure><img src='a.png' alt='Office'><span>Reuters</span>\
+             <figcaption><p>The firm's office.</p></figcaption></figure></div>",
+            "<div><aside><p>Sign up for our newsletter.</p></aside></div>",
+        ] {
+            let md = around(between.into());
+            assert!(md.contains("First 1:") && md.contains("Third 1:"), "{md}");
+        }
+    }
+
+    #[test]
+    fn of_runs_inside_runs_the_outer_ones_are_gathered() {
+        // The quotes are runs of their own, with the runs' text between them.
+        let quoting = |name: &str| {
+            let quote = format!("<blockquote><p>{name}: we will answer it all.</p></blockquote>");
+            let text = "<div class='text'>";
+            run_block(name, 6, &WRAPPERS).replacen(text, &format!("{text}{quote}"), 1)
+        };
+        let md = article_of(&(quoting("First") + &quoting("Third")));
+        assert!(md.contains("First 6:") && md.contains("Third 6:"), "{md}");
+    }
+
+    #[test]
+    fn what_readability_drops_inside_a_run_does_not_stop_the_gathering() {
+        let boxed = run_block("Third", 6, &WRAPPERS).replacen(
+            "<div class='text'>",
+            "<div class='text'><aside><p>Sign up for our newsletter.</p></aside>",
+            1,
+        );
+        let md = article_of(&(run_block("First", 6, &WRAPPERS) + &boxed));
+        assert!(md.contains("First 6:") && md.contains("Third 6:"), "{md}");
     }
 
     #[test]
