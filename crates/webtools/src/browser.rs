@@ -298,7 +298,10 @@ pub struct Shoot {
     /// The whole page from its top, as far as [`SHOT_SIDE`] allows, not the window's part of it.
     /// With a selector, its match, in a window grown by what it hides ([`UNROLL_JS`]).
     pub full_page: bool,
-    pub jpeg: bool,
+    pub format: ShotFormat,
+    /// It goes to a file, not into an answer that an agent reads: an SVG then carries the web
+    /// fonts its text uses, and may be larger ([`SVG_FILE`]).
+    pub file: bool,
     pub width: u32,
     pub height: u32,
     /// The colour scheme the page is asked for. `None` leaves it as the browser has it.
@@ -331,7 +334,8 @@ impl Default for Shoot {
         Shoot {
             selector: None,
             full_page: false,
-            jpeg: false,
+            format: ShotFormat::Png,
+            file: false,
             width: 1280,
             height: 800,
             theme: None,
@@ -343,6 +347,28 @@ impl Default for Shoot {
 /// miles long would be megabytes. A larger page or element is cut at its top left, and says so
 /// ([`Picture::cut`]).
 pub const SHOT_SIDE: u32 = 6000;
+
+/// What `screenshot` hands back (ADR 0097).
+// Not doc comments on the variants: those go into the MCP tool's schema, token by token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShotFormat {
+    #[default]
+    Png,
+    Jpeg,
+    // The `<svg>` element of the selector as a file of its own ([`SVG_JS`]).
+    Svg,
+}
+
+/// The most bytes of an SVG that goes to a file.
+pub const SVG_FILE: usize = 2 * 1024 * 1024;
+/// The most bytes of an SVG in an answer an agent reads, as much of its context as a list of an
+/// API tool takes ([`crate::api::map::RESULT_BYTES`]).
+pub const SVG_ANSWER: usize = crate::api::map::RESULT_BYTES;
+/// The most elements of an `<svg>` whose styles are copied.
+const SVG_ELEMENTS: usize = 20_000;
+/// The `<svg>` of a selector as a standalone SVG, called as `(selector, SVG_ELEMENTS, bytes)`.
+const SVG_JS: &str = include_str!("svg.js");
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
 pub trait Browse: Send + Sync + 'static {
@@ -2150,7 +2176,10 @@ impl Tab {
             return Err(Escaped { to: page.url }.into());
         }
         let shot = self.shoot(shoot).await?;
-        page.shot = shot.map(|p| Box::new(Picture { left_out, ..p }));
+        page.shot = shot.map(|mut p| {
+            p.left_out.extend(left_out.map(str::to_owned));
+            Box::new(p)
+        });
         Ok(page)
     }
 
@@ -2280,6 +2309,14 @@ impl Tab {
             await wait(new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), 500); \
         })()";
         self.eval_again(ready).await?;
+        if shoot.format == ShotFormat::Svg {
+            let room = if shoot.file { SVG_FILE } else { 0 };
+            let selector = json!(shoot.selector);
+            let call = format!("({SVG_JS})({selector}, {SVG_ELEMENTS}, {room})");
+            let got = self.eval_again(&call).await?;
+            return Ok((!got.is_null()).then(|| svg_picture(&got)));
+        }
+        let jpeg = shoot.format == ShotFormat::Jpeg;
         let side = f64::from(SHOT_SIDE);
         // The region in the page's own coordinates, and its size before the cut.
         let (x, y, w, h, beyond) = match (&shoot.selector, shoot.full_page) {
@@ -2334,12 +2371,12 @@ impl Tab {
             ((y + h.min(side)).ceil() - y0).min(side),
         );
         let mut params = json!({
-            "format": if shoot.jpeg { "jpeg" } else { "png" },
+            "format": if jpeg { "jpeg" } else { "png" },
             "clip": { "x": x0, "y": y0, "width": cw, "height": ch, "scale": 1 },
             "captureBeyondViewport": beyond,
             "fromSurface": true,
         });
-        if shoot.jpeg {
+        if jpeg {
             params["quality"] = json!(JPEG_QUALITY);
         }
         let got = self.call("Page.captureScreenshot", params).await?;
@@ -2350,15 +2387,12 @@ impl Tab {
             .context("the browser's picture was not base64")?;
         Ok(Some(Picture {
             data,
-            mime: if shoot.jpeg {
-                "image/jpeg"
-            } else {
-                "image/png"
-            },
+            mime: if jpeg { "image/jpeg" } else { "image/png" },
             width: cw as u32,
             height: ch as u32,
             cut: w > side || h > side,
-            left_out: None,
+            left_out: Vec::new(),
+            no_svg: None,
         }))
     }
 
@@ -2520,6 +2554,65 @@ pub(crate) async fn pace(paced: &Mutex<HashMap<String, Instant>>, host: &str, ga
         next - now
     };
     tokio::time::sleep(wait).await;
+}
+
+/// What [`SVG_JS`] gave: the SVG with what it leaves out, or why there is none. Tag and font names
+/// are the page's own words, so they are cut.
+fn svg_picture(got: &Value) -> Picture {
+    let count = |key: &str| got[key].as_u64().unwrap_or_default();
+    let side = |key: &str| got[key].as_f64().unwrap_or_default().ceil() as u32;
+    let name = |v: &Value| crate::page::line(v.as_str().unwrap_or_default(), 60);
+    let no_svg = if got["not_svg"].is_string() {
+        let tag = name(&got["not_svg"]);
+        Some(match count("inside") {
+            _ if got["within"] == true => {
+                format!("its element is <{tag}>, inside an <svg>: name the <svg>")
+            }
+            _ if tag == "canvas" => "it is a <canvas>, which holds only pixels".to_owned(),
+            0 => format!("its element is <{tag}>"),
+            n => format!("its element is <{tag}>, with {n} <svg> inside it: name one"),
+        })
+    } else {
+        (count("too_many") > 0).then(|| format!("it has more than {SVG_ELEMENTS} elements"))
+    };
+    let mut left_out = Vec::new();
+    if count("elements") > 0 {
+        left_out.push(format!(
+            "{} parts of the SVG that can't be copied safely (a frame, a form, an image in HTML) \
+             were left out.",
+            count("elements")
+        ));
+    }
+    if count("outside") > 0 {
+        left_out.push(format!(
+            "{} references to files outside the SVG, or style values that could load one, were \
+             left out.",
+            count("outside")
+        ));
+    }
+    if count("links") > 0 {
+        left_out.push("its links were taken off.".to_owned());
+    }
+    let fonts: Vec<String> = (got["fonts_missing"].as_array().into_iter().flatten())
+        .take(5)
+        .map(name)
+        .collect();
+    if !fonts.is_empty() {
+        left_out.push(format!(
+            "its text is set in fonts the page loads, which are not in the SVG: {}. Without them \
+             a viewer shows another font at the same width.",
+            fonts.join(", ")
+        ));
+    }
+    Picture {
+        data: got["svg"].as_str().unwrap_or_default().as_bytes().to_vec(),
+        mime: "image/svg+xml",
+        width: side("width"),
+        height: side("height"),
+        cut: false,
+        left_out,
+        no_svg,
+    }
 }
 
 /// The pattern that has `Fetch` pause each document request.

@@ -1,9 +1,9 @@
 //! `screenshot` in ssoxy's own browser: a real headless Chrome over its pipe, on its throwaway
-//! profile, never a window, against a local page (ADR 0069). It needs Chrome and runs only when
+//! profile, never a window, against a local page (ADR 0069, and ADR 0097 for SVG). It needs Chrome and runs only when
 //! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). `SSOXY_TEST_BROWSER` names another Chromium-based
 //! browser to run it in (`brave`).
 use ssoxy_core::config::BrowserKind;
-use ssoxy_webtools::browser::{Browse, Browser, Load, SHOT_SIDE, Shoot, Theme, Via};
+use ssoxy_webtools::browser::{Browse, Browser, Load, SHOT_SIDE, Shoot, ShotFormat, Theme, Via};
 use ssoxy_webtools::failure::{Code, Failure};
 use ssoxy_webtools::page::{Page, Picture};
 use std::io::{BufRead, BufReader, Write};
@@ -49,6 +49,24 @@ fn answer(mut conn: TcpStream) {
     }
     if let Some((_, p)) = host.rsplit_once(':') {
         port = p;
+    }
+    // What a picture of an SVG must never ask for.
+    if path.starts_with("/evil") {
+        HITS.lock().unwrap().push(path.clone());
+    }
+    if path == "/inter.ttf" {
+        let font = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../overlay/assets/Inter-Regular-subset.ttf"
+        ))
+        .expect("the overlay's font");
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: font/ttf\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+            font.len()
+        );
+        let _ = conn.write_all(head.as_bytes());
+        let _ = conn.write_all(&font);
+        return;
     }
     let style = "<style>body{margin:0;background:#fff}div{position:absolute}</style>";
     let body = match path.as_str() {
@@ -172,6 +190,105 @@ fn answer(mut conn: TcpStream) {
              if (scrollY + 2 * innerHeight > document.body.scrollHeight) \
              document.body.append(document.createElement('div')) })</script>"
             .to_owned(),
+        // A chart that only this page's styles draw: a variable, `currentColor`, classes, a
+        // gradient that an outside style sheet names, a `<symbol>` and a sprite file from
+        // elsewhere, a web font and HTML in a `foreignObject`, on a dark page.
+        "/svg" => "<title>svg</title><meta name=color-scheme content=dark>\
+             <link rel=stylesheet href=/svg.css><style>:root{--accent:#00f}\
+             body{margin:0;background:#123456}</style>\
+             <svg width=0 height=0 style=position:absolute><linearGradient id=grad><stop offset=0 stop-color='#f00'/>\
+             <stop offset=1 stop-color='#0f0'/></linearGradient><symbol id=ico viewBox='0 0 10 10'>\
+             <rect width=10 height=10 /></symbol></svg>\
+             <div><svg id=chart width=300 height=200>\
+             <rect x=10 y=10 width=50 height=50 fill='var(--accent)'/>\
+             <rect class=paint x=70 y=10 width=50 height=50 />\
+             <rect x=130 y=10 width=50 height=50 fill=currentColor />\
+             <rect class=grad x=190 y=10 width=100 height=50 />\
+             <use class=used href='#ico' x=10 y=70 width=40 height=40 />\
+             <use href='/sprite.svg#s' x=70 y=70 width=40 height=40 />\
+             <text class=label x=10 y=140>Revenue 1234</text>\
+             <foreignObject x=10 y=150 width=200 height=40><div class=tag>Label</div>\
+             </foreignObject></svg></div>"
+            .to_owned(),
+        "/svg.css" => "#chart{color:#0ff}.paint{fill:#ff0;stroke:#fff;stroke-width:4px}\
+             .grad{fill:url(#grad)}.used{fill:#f0f}@font-face{font-family:'Lab Inter';\
+             src:url(/inter.ttf)}.label{font:24px 'Lab Inter';fill:#fff}\
+             .tag{background:#800;color:#fff;font:14px sans-serif;width:80px;padding:4px}"
+            .to_owned(),
+        "/sprite.svg" => "<svg xmlns='http://www.w3.org/2000/svg'><symbol id='s' \
+             viewBox='0 0 10 10'><circle cx='5' cy='5' r='5' fill='url(#dot) #fa0'/></symbol>\
+             <linearGradient id='dot'><stop stop-color='#fa0'/></linearGradient></svg>"
+            .to_owned(),
+        "/out.svg" => OUT.lock().unwrap().clone(),
+        // Everything that would run or load from outside, and elements that are no `<svg>`.
+        "/hostile" => r##"<title>hostile</title>
+             <svg id=evil width=100 height=100 onload="window.x=1">
+             <script>window.ran=1</script>
+             <style>rect{stroke:url(//evil.invalid/s.svg#s)}</style>
+             <rect width=100 height=100 onclick="window.x=1" style="fill:url(http://evil.invalid/p.svg#p)"/>
+             <a href="javascript:alert(2)" xlink:href="javascript:alert(3)"><text y=20>link</text></a>
+             <image href="http://evil.invalid/i.png" width=10 height=10></image>
+             <image href="data:image/svg+xml,<svg onload=alert(4)/>"></image>
+             <animate attributeName=href to="javascript:alert(5)"></animate>
+             <set attributeName=onmouseover to="alert(6)"></set>
+             <path fill="u\72l(http://evil.invalid/e.svg#e)" d="M0 0h1"/>
+             <circle filter="url(http://evil.invalid/f.svg#f)" r=1 />
+             <use href="data:image/svg+xml;base64,PHN2Zy8+#x"></use>
+             <use href="http://evil.invalid/sprite.svg#s"></use>
+             <foreignObject width=100 height=50><div onmouseover="window.x=7">
+             <img src="http://evil.invalid/j.png" onerror="window.x=8">
+             <iframe src="http://evil.invalid/"></iframe>
+             <table background="http://evil.invalid/bg.png"><tr><td>cell</td></tr></table>
+             </div></foreignObject></svg>
+             <canvas id=cv width=10 height=10></canvas>
+             <div id=wrap><svg width=10 height=10><g id=inner><rect width=1 height=1 /></g></svg></div>"##
+            .to_owned(),
+        // What an author wrote in a form that hides its address from a search for `url(`, on
+        // what is brought along from the page and from a sprite file, with attributes of HTML,
+        // an element of HTML that a reference names, and text that only a `<symbol>` has.
+        "/leak" => "<title>leak</title><style>.t{font:30px monospace}</style>\
+             <div id=account><span>balance 9999</span></div>\
+             <svg width=0 height=0 style=position:absolute><symbol id=s viewBox='0 0 10 10'>\
+             <rect width=10 height=10 style='mask-image: v\\61r(--n, u\\72l(/evil1.png))'/>\
+             <rect width=10 height=10 style='mask-image: image-set(\"/evil2.png\" 1x)'/></symbol>\
+             <symbol id=word overflow=visible><text class=t y=30>Hello</text></symbol></svg>\
+             <svg id=chart width=200 height=100><use href='#s' width=50 height=50 />\
+             <use href='/leak.svg#t' x=50 width=50 height=50 /><use href='#word' y=50 />\
+             <rect width=10 height=10 fill='url(#account) red' ping='javascript:alert(1)' \
+             srcset='/evil3.png' formaction='javascript:alert(2)'/></svg>"
+            .to_owned(),
+        "/leak.svg" => "<svg xmlns='http://www.w3.org/2000/svg'><symbol id='t' viewBox='0 0 10 10'>\
+             <rect width='10' height='10' mask='var(--n, u\\72l(/evil4.png))'/>\
+             <rect width='10' height='10' style='mask-image: env(nope, u\\72l(/evil5.png))'/>\
+             <rect width='10' height='10' mask='v\\61r(--n, u\\72l(/evil6.png))'/>\
+             <rect width='10' height='10' mask='var(--n, image\\2dset(\"/evil7.png\" 1x))'/>\
+             <rect width='10' height='10' mask='var(--n, url(/evil8.png))'/>\
+             <rect width='10' height='10' style='--n: url(/evil9.png); mask-image: var(--n)'/>\
+             </symbol></svg>"
+            .to_owned(),
+        // Centred by moving itself back half its size, in a style sheet and in an attribute.
+        "/centred" => "<title>centred</title><style>body{margin:0}div{position:relative;\
+             width:200px;height:200px}svg{position:absolute;left:50%;top:50%}\
+             #css{transform:translate(-50%,-50%) rotate(180deg)}\
+             #turn{translate:-50% -50%;rotate:180deg}#flip{translate:-50% -50%;scale:1 -1}</style>\
+             <div><svg id=turn width=100 height=100><rect width=100 height=50 fill='#f00'/></svg></div>\
+             <div><svg id=flip width=100 height=100><rect width=100 height=50 fill='#f00'/></svg></div>\
+             <div><svg id=css width=100 height=100><rect width=100 height=50 fill='#f00'/></svg></div>\
+             <div><svg id=attr width=100 height=100 transform='translate(-50 -50)'>\
+             <rect width=100 height=50 fill='#f00'/></svg></div>"
+            .to_owned(),
+        // A sprite file that takes its colours from a variable, with a colour to fall back to.
+        "/vars" => "<title>vars</title><style>body{margin:0}</style><svg id=v width=100 height=100>\
+             <use href='/vars.svg#i' width=100 height=100 /></svg>"
+            .to_owned(),
+        "/vars.svg" => "<svg xmlns='http://www.w3.org/2000/svg'><symbol id='i' viewBox='0 0 10 10'>\
+             <rect width='10' height='5' fill='var(--one, #f00)'/>\
+             <rect y='5' width='10' height='5' style='fill: var(--two, #0a0)'/></symbol></svg>"
+            .to_owned(),
+        // A page that is itself an SVG file.
+        "/doc.svg" => "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>\
+             <style>rect{fill:#0a0}</style><rect width='50' height='50'/></svg>"
+            .to_owned(),
         "/red.svg" => "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>\
              <rect width='100' height='100' fill='#f00'/></svg>"
             .to_owned(),
@@ -181,6 +298,8 @@ fn answer(mut conn: TcpStream) {
     };
     let kind = if path.ends_with(".svg") {
         "image/svg+xml"
+    } else if path.ends_with(".css") {
+        "text/css"
     } else {
         "text/html"
     };
@@ -350,7 +469,8 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     // with it, and the lazy image at its end.
     let page = take("/app", whole(None)).await;
     let got = shot(&page);
-    assert_eq!((got.width, got.height, got.left_out), (1280, 3080, None));
+    assert_eq!((got.width, got.height), (1280, 3080));
+    assert!(got.left_out.is_empty());
     let px = pixels(&got.data);
     assert_eq!((at(&px, 250, 3030), at(&px, 450, 3030)), (red, red));
 
@@ -359,10 +479,11 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     let page = take("/panes", whole(None)).await;
     let got = shot(&page);
     assert_eq!((got.width, got.height), (1280, 800));
-    assert!(got.left_out.is_some_and(|l| l.contains("`selector`")));
+    assert!(got.left_out.iter().any(|l| l.contains("`selector`")));
     let page = take("/panes", whole(Some("#left"))).await;
     let got = shot(&page);
-    assert_eq!((got.width, got.height, got.left_out), (640, 2000, None));
+    assert_eq!((got.width, got.height), (640, 2000));
+    assert!(got.left_out.is_empty());
     assert_eq!(at(&pixels(&got.data), 300, 1950), green);
 
     // A box that stays as it is in a taller window leaves the window as asked for, not a picture
@@ -371,14 +492,14 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         let page = take(path, whole(None)).await;
         let got = shot(&page);
         assert_eq!((got.width, got.height), (1280, 800), "{path}");
-        assert!(got.left_out.is_some(), "{path}");
+        assert!(!got.left_out.is_empty(), "{path}");
     }
 
     // Lists that never end stop, in a box of the page or in its document, and say so.
     let page = take("/feed", whole(None)).await;
     let got = shot(&page);
     assert!(got.height > 2000 && got.height <= SHOT_SIDE, "{got:?}");
-    assert!(got.left_out.is_some(), "{got:?}");
+    assert!(!got.left_out.is_empty(), "{got:?}");
     let page = take("/endless", whole(None)).await;
     let got = shot(&page);
     assert_eq!((got.height, got.cut), (SHOT_SIDE, true));
@@ -401,7 +522,7 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
     let page = take(
         "/page",
         Shoot {
-            jpeg: true,
+            format: ShotFormat::Jpeg,
             ..Shoot::default()
         },
     )
@@ -494,6 +615,185 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         let page = take("/frame", themed(theme)).await;
         let got = at(&pixels(&shot(&page).data), 300, 200);
         assert_eq!(got, box_, "{theme:?}: the frame's box");
+    }
+
+    browser.shutdown().await;
+}
+
+/// The requests for `/evil…`, which only a load from outside makes.
+static HITS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The SVG that `/out.svg` serves.
+static OUT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The share of pixels that differ by more than the edge of a letter would.
+fn differing(a: &[u8], b: &[u8]) -> f64 {
+    let (a, b) = (pixels(a), pixels(b));
+    assert_eq!((a.0, a.1), (b.0, b.1));
+    let far = (a.2.chunks(4).zip(b.2.chunks(4)))
+        .filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 48))
+        .count();
+    far as f64 / f64::from(a.0 * a.1)
+}
+
+/// ADR 0097: an `<svg>` element comes back as a file that draws the same on its own, with nothing
+/// in it that runs or loads.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_svg_element_stands_alone() {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return;
+    }
+    let port = lab();
+    let browser = Browser::new(kind(), None, Via::Own);
+    let take = async |path: &str, selector: &str, format: ShotFormat, file: bool| {
+        let url = Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+        let shoot = Shoot {
+            selector: Some(selector.into()),
+            format,
+            file,
+            ..Shoot::default()
+        };
+        let load = Load {
+            ready: shoot.selector.clone(),
+            shoot: Some(Box::new(shoot)),
+            isolated: true,
+            ..Load::default()
+        };
+        let page = browser.open(&url, load).await.unwrap();
+        shot(&page).clone()
+    };
+    let text = |p: &Picture| String::from_utf8(p.data.clone()).unwrap();
+
+    let original = take("/svg", "#chart", ShotFormat::Png, false).await;
+    // A file carries the font; an answer pins the text's width instead, and names the font.
+    let saved = take("/svg", "#chart", ShotFormat::Svg, true).await;
+    assert_eq!(
+        (saved.width, saved.height, saved.mime, &saved.no_svg),
+        (300, 200, "image/svg+xml", &None)
+    );
+    assert!(saved.left_out.is_empty(), "{:?}", saved.left_out);
+    let file = text(&saved);
+    for has in [
+        r#"@font-face{font-family:"Lab Inter""#,
+        "src:url(data:font/ttf;base64,",
+        r#"<linearGradient id="grad">"#,
+        r#"<symbol id="ico""#,
+        r#"<symbol id="s""#,
+        // What the sprite file itself names.
+        r#"<linearGradient id="dot">"#,
+        r##"href="#s""##,
+        "url(&quot;#grad&quot;)",
+    ] {
+        assert!(
+            file.contains(has),
+            "{has}: {}",
+            &file[..file.len().min(3000)]
+        );
+    }
+    assert!(
+        !file.contains("var(") && !file.contains("127.0.0.1"),
+        "{file:.3000}"
+    );
+    let answered = take("/svg", "#chart", ShotFormat::Svg, false).await;
+    let answer = text(&answered);
+    assert!(
+        !answer.contains("base64") && answer.contains("textLength=\""),
+        "{answer}"
+    );
+    assert!(
+        answered.left_out.iter().any(|w| w.contains("Lab Inter")),
+        "{answered:?}"
+    );
+
+    // Alone, it draws what the page drew.
+    for svg in [file, answer] {
+        let fonts = svg.contains("base64");
+        *OUT.lock().unwrap() = svg;
+        let alone = take("/out.svg", "svg", ShotFormat::Png, false).await;
+        let far = differing(&original.data, &alone.data);
+        // Without the font, the letters' shapes differ.
+        assert!(
+            far < if fonts { 0.01 } else { 0.05 },
+            "fonts {fonts}: {far}"
+        );
+    }
+
+    // Nothing that runs or loads comes along.
+    let got = take("/hostile", "#evil", ShotFormat::Svg, true).await;
+    let svg = text(&got);
+    assert!(svg.starts_with("<svg") && svg.contains(">cell<"), "{svg}");
+    for bad in [
+        "<script",
+        "<style",
+        "onload",
+        "onclick",
+        "onmouseover",
+        "onerror",
+        "javascript:",
+        "evil.invalid",
+        "<iframe",
+        "<img",
+        "<animate",
+        "<set",
+        "background=",
+        "data:image/svg",
+    ] {
+        assert!(!svg.contains(bad), "{bad}: {svg}");
+    }
+    for said in ["can't be copied", "outside the SVG", "links were taken off"] {
+        assert!(
+            got.left_out.iter().any(|w| w.contains(said)),
+            "{said}: {:?}",
+            got.left_out
+        );
+    }
+
+    // What has no SVG says why.
+    for (selector, why) in [
+        ("#cv", "<canvas>, which holds only pixels"),
+        ("#wrap", "with 1 <svg> inside"),
+        ("#inner", "inside an <svg>"),
+    ] {
+        let got = take("/hostile", selector, ShotFormat::Svg, false).await;
+        assert!(got.data.is_empty());
+        let said = got.no_svg.expect("a reason");
+        assert!(said.contains(why), "{selector}: {said}");
+    }
+
+    // However an address is written, opening the SVG asks for nothing.
+    let svg = text(&take("/leak", "#chart", ShotFormat::Svg, true).await);
+    // Time for what a style asks for after the load.
+    let settle = || tokio::time::sleep(std::time::Duration::from_secs(1));
+    settle().await;
+    assert!(!HITS.lock().unwrap().is_empty(), "the page itself asks");
+    *OUT.lock().unwrap() = svg.clone();
+    HITS.lock().unwrap().clear();
+    take("/out.svg", "svg", ShotFormat::Png, false).await;
+    settle().await;
+    assert_eq!(*HITS.lock().unwrap(), Vec::<String>::new(), "{svg}");
+    for bad in ["javascript:", "ping=", "srcset", "formaction", "balance"] {
+        assert!(!svg.contains(bad), "{bad}: {svg}");
+    }
+    // The text that came with the `<symbol>` keeps its font.
+    assert!(svg.contains("monospace"), "{svg}");
+
+    // Where the page put the `<svg>` is not part of it, and a page that is an SVG is one too.
+    for (path, selector) in [
+        ("/centred", "#css"),
+        ("/centred", "#attr"),
+        ("/centred", "#turn"),
+        ("/centred", "#flip"),
+        ("/vars", "#v"),
+        ("/doc.svg", "svg"),
+    ] {
+        let page = take(path, selector, ShotFormat::Png, false).await;
+        let got = take(path, selector, ShotFormat::Svg, false).await;
+        assert_eq!(got.no_svg, None, "{path} {selector}");
+        *OUT.lock().unwrap() = text(&got);
+        let alone = take("/out.svg", "svg", ShotFormat::Png, false).await;
+        let far = differing(&page.data, &alone.data);
+        assert!(far < 0.01, "{path} {selector}: {far} {}", text(&got));
     }
 
     browser.shutdown().await;
