@@ -65,6 +65,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../catalog/google-hotels.jsonc"),
     ),
     ("meliuz", include_str!("../catalog/meliuz.jsonc")),
+    ("github", include_str!("../catalog/github.jsonc")),
     // API tools (ADR 0076): served only once the user allows their hosts.
     ("google-home", include_str!("../catalog/google-home.jsonc")),
 ];
@@ -3597,6 +3598,7 @@ mod tests {
                 "google_flights",
                 "google_hotels",
                 "meliuz",
+                "github",
                 "google-home"
             ]
         );

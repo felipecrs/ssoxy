@@ -30,6 +30,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     ("capture/src/", "google", "Chrome's install folder"),
     ("ui/src/", "google", "Chrome's window name"),
+    (
+        "extension/extension/scopes.js",
+        "github",
+        "a doc comment links the Public Suffix List's wiki and gives `github.io` as a suffix",
+    ),
     // TODO: remove once the site format can say how compare_prices treats a site's offers (its
     // steps 3 and 4: an offer whose link opens the aggregator's page keeps its listed price, and
     // is looked up for cashback by its seller, not by a store id). No issue tracks this yet.
@@ -39,6 +44,10 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "compare_prices' steps tell the agent how to treat Google Shopping offers",
     ),
 ];
+
+/// The project's own addresses, which hold a site's name and say nothing of that site: its
+/// repository, and the reverse-DNS name of the extension's native host.
+const OWN: &[&str] = &["github.com/felipecrs/ssoxy", "io.github.felipecrs.ssoxy"];
 
 /// Lines that may name a site, as `(file under crates/, text the line contains, why)`.
 const ALLOWED_LINES: &[(&str, &str, &str)] = &[
@@ -104,7 +113,10 @@ fn shipped_code_names_no_built_in_site() {
             .collect();
         let registry = REGISTRY.iter().filter(|(f, _)| *f == rel).map(|(_, m)| *m);
         for (n, line) in shipped(source, &registry.collect::<Vec<_>>()) {
-            let line_lower = line.to_lowercase();
+            let mut line_lower = line.to_lowercase();
+            for own in OWN {
+                line_lower = line_lower.replace(own, "");
+            }
             let hit = names
                 .iter()
                 .filter(|name| !allowed.contains(&name.as_str()))
