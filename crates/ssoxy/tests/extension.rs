@@ -205,6 +205,69 @@ fn run_sends_the_cookies_the_extension_answers_with() {
     ext.disconnect();
 }
 
+/// `web download` reads the session through the real native host, and saves what the site
+/// answers with it.
+#[test]
+fn web_download_saves_a_file_with_the_cookies_the_extension_answers_with() {
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
+    ext.recv(); // ready
+    let file = dir.path().join("echo.json");
+    let download = Command::new(BIN)
+        .args([
+            "web",
+            "download",
+            &format!("{}/echo?token=hunter2", up.origin()),
+        ])
+        .args([
+            "--method",
+            "extension",
+            "--ask",
+            "never",
+            "--notify",
+            "never",
+            "--json",
+        ])
+        .arg("--output")
+        .arg(&file)
+        .env("SSOXY_NO_OPEN", "1")
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env(
+            "SSOXY_CONFIG",
+            common::allow_hosts(dir.path(), &["127.0.0.1"]),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let req = ext.recv();
+    assert_eq!(req["type"], "cookies", "request: {req}");
+    ext.send(json!({
+        "type": "cookies",
+        "id": req["id"],
+        "cookies": [chrome_cookie("session", "/", None)],
+    }));
+    let out = download.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let saved: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(saved["data"]["session"], true, "{saved}");
+    assert_eq!(saved["data"]["type"], "application/json", "{saved}");
+    let echo: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(echo["cookie"], "session=session-value");
+    let log = std::fs::read_to_string(dir.path().join("log.jsonl")).unwrap();
+    assert!(log.contains(r#""event":"download""#), "{log}");
+    let said = format!("{log}{}{saved}", stderr(&out));
+    assert!(
+        !said.contains("session-value") && !said.contains("hunter2"),
+        "{said}"
+    );
+    ext.disconnect();
+}
+
 #[test]
 fn run_stops_when_the_extension_may_not_read_the_site() {
     let up = common::start();

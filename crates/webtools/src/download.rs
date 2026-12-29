@@ -298,7 +298,10 @@ fn refused(response: &wreq::Response, asked: &Asked<'_>) -> Failure {
             Some(outside) => not_sent(&answered, outside),
             None => Failure::needs_user(
                 Reason::SignIn,
-                format!("{answered}: your session doesn't open it"),
+                match asked.session {
+                    true => format!("{answered}: your session doesn't open it"),
+                    false => format!("{answered}, and ssoxy found no session to send it"),
+                },
             )
             .host(host)
             .agent("Ask the user (see `user`), then call again.")
@@ -353,15 +356,15 @@ async fn web_page(response: wreq::Response, asked: &Asked<'_>) -> anyhow::Error 
         Ok(page) => page,
         Err(e) => return e,
     };
-    // An address of the user's site that led to another host led to where they sign in.
-    let signs_in =
-        asks_for_password(&page) || asked.mine && asked.at.host_str() != asked.given.host_str();
+    // An address of the user's site that led to another site led to where they sign in.
+    let host = asked.at.host_str().unwrap_or_default();
+    let signs_in = asks_for_password(&page) || asked.mine && !Scope::site(asked.given).allows(host);
     if !signs_in {
         return Failure::new(
             Code::WrongTool,
             format!("{at} is a web page, not a file: nothing was saved"),
         )
-        .host(asked.at.host_str().unwrap_or_default())
+        .host(host)
         .agent("Read it with `fetch`; if it links to the file, download that address.")
         .into();
     }

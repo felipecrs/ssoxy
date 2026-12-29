@@ -28,7 +28,7 @@ Never a tab, never a download in the user's browser, under any method.
   is never requested.
 - **HTML that is not an attachment is not a file.** An expired session answers 200 with a sign-in
   page, which would be saved as `report.pdf`. It is `needs_user` when the page asks for a password
-  or an allowed address led to another host, else `wrong_tool`.
+  or an allowed address led to another site, else `wrong_tool`.
 - **On disk:** over MCP into `downloads` in ssoxy's data folder, under a cleaned name; on the
   command line into the current folder or `--output`. The file is created with `create_new`, so
   nothing is written over, a link included. 1 GiB at most, 60 s of silence at most, and a partial
