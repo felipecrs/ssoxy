@@ -390,6 +390,7 @@ Usage: ssoxy web <COMMAND>
 Commands:
   search      Search the web
   fetch       Print a page as Markdown
+  download    Save a file to disk by ssoxy's own request, with no tab or download in your browser
   probe       Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
   screenshot  Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>` element of it as an SVG, taken in a browser that ssoxy starts without a window, with your session where `fetch` would use it
   products    Search stores for a product
@@ -501,6 +502,70 @@ Options:
           The most characters to print
           
           [default: 5000]
+
+      --method <METHOD>
+          Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
+
+          Possible values:
+          - cookies:   Read the browser's cookie store
+          - extension: Ask the ssoxy extension in your running browser
+          - capture:   Copy the session on screen through the browser's DevTools (experimental)
+
+      --browser <BROWSER>
+          The browser your session is in: the cookie store `cookies` reads, the browser `capture` drives, or, under `extension`, the one whose extension is asked, when it runs in more than one. Default: `web.browser` in the ssoxy config file, else `browser`; under `cookies` and `capture`, else the first Chromium-based browser that is installed
+          
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
+
+      --render <RENDER>
+          The browser ssoxy starts, without a window, to load the pages under `cookies` and `capture`, with your session copied in: read it from Chrome and load pages in Brave, where your organization's policy stops ssoxy from starting Chrome. Under `extension` it makes ssoxy start one too, and read your session through the extension, for the sites you allowed there, instead of your own browser loading the pages. Default: `web.render` in the ssoxy config file; else, under `cookies` and `capture`, the browser the session is in when it is Chromium-based, else the first Chromium-based browser that is installed; under `extension`, your own browser. `SSOXY_BROWSER_PATH`, when set, is the executable whichever browser this names
+          
+          [possible values: chrome, edge, brave, brave-origin, chromium, vivaldi]
+
+      --notify <NOTIFY>
+          The overlay card, such as the one saying a page needs you. `auto` turns it off when `CI` is set or there is no desktop (and `never` leaves only the line on stderr)
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or the session has no desktop to draw on
+          - always
+          - never
+          
+          [env: SSOXY_NOTIFY]
+          [default: auto]
+
+      --ask <ASK>
+          Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns them off when `CI` is set. With them and `--notify` off, and no terminal, nobody can be asked to answer a captcha, a sign-in or a consent page that stops a page in your own browser: the command then stops with `needs_user`. Otherwise its tab comes to the front, ssoxy says which site and what to do, and waits up to 5 minutes for you. ssoxy never answers one, and never looks for another way
+
+          Possible values:
+          - auto:   On, except when the `CI` environment variable is set or no desktop can show a dialog
+          - always
+          - never
+          
+          [env: SSOXY_ASK]
+          [default: auto]
+
+      --json
+          Print one JSON object on stdout, `{"ok", "data" or "error", "warnings"}`, and nothing else there. `data` is what the MCP tool answers as `structuredContent`. Messages for a person still go to stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `ssoxy web download`
+
+```text
+Save a file to disk by ssoxy's own request, with no tab or download in your browser.
+
+With your session on a site in `allow`, without it elsewhere. The file is never opened or run.
+
+Usage: ssoxy web download [OPTIONS] <URL>
+
+Arguments:
+  <URL>
+          
+
+Options:
+      --output <PATH>
+          A new file, or a folder to put it in [default: the current folder]. In a folder, the file takes the last part of URL as its name, as `curl -O` does. No file is ever written over
 
       --method <METHOD>
           Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`

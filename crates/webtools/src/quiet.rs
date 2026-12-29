@@ -33,7 +33,7 @@ use wreq::tls::trust::CertStore;
 use wreq_util::{Emulation, Platform, Profile};
 
 /// How many redirects one load follows.
-const HOPS: usize = 10;
+pub(crate) const HOPS: usize = 10;
 /// The most of a response's body that is read, as the client hands it over: decoded, so a small
 /// archive that unpacks to more stops here. A page past it is no page to parse.
 pub(crate) const MAX_BODY: usize = 8 << 20;
@@ -180,8 +180,15 @@ impl Quiet {
     /// `127.0.0.1`) whatever their address: a test's servers on the loopback.
     #[cfg(test)]
     pub(crate) fn with_reachable(kind: BrowserKind, reachable: &[&str]) -> Result<Quiet> {
+        Quiet::lab(kind, None, reachable)
+    }
+
+    /// [`Quiet::with_reachable`] that, given the DER certificate `root`, trusts only it.
+    #[cfg(test)]
+    pub(crate) fn lab(kind: BrowserKind, root: Option<&[u8]>, reachable: &[&str]) -> Result<Quiet> {
+        let roots = root.map(|der| CertStore::from_der_certs([der]));
         let reachable = reachable.iter().map(|h| (*h).to_owned()).collect();
-        Quiet::build_with(kind, None, None, reachable)
+        Quiet::build_with(kind, None, roots.transpose()?, reachable)
     }
 
     fn build(kind: BrowserKind, lang: Option<&str>, roots: Option<CertStore>) -> Result<Quiet> {
@@ -393,11 +400,44 @@ impl Quiet {
         bail!(too_many(url))
     }
 
-    async fn send(&self, client: &wreq::Client, at: &Url) -> Result<wreq::Response> {
-        let mut request = client.get(at.as_str());
-        if let Some(language) = &self.language {
-            request = request.header(ACCEPT_LANGUAGE, language.clone());
+    /// One request of a download (ADR 0099): with the session client where the user's session
+    /// may go, else with no cookie and, as [`Quiet::follow`] keeps such a hop, off this machine and
+    /// its network.
+    pub(crate) async fn get(&self, at: &Url, session: bool) -> Result<wreq::Response> {
+        let client = if session {
+            &self.session
+        } else {
+            let host = at.host_str().unwrap_or_default();
+            if !self.reachable.iter().any(|r| r == host) && crate::guard::private(at).await {
+                return Err(crate::guard::not_allowed_here(at));
+            }
+            &self.outside
+        };
+        // Its own words: `web.quiet`, which a page's failure names, does nothing for a download.
+        self.request(client, at).send().await.map_err(|e| {
+            let mut cause: &dyn std::error::Error = &e;
+            while let Some(next) = cause.source() {
+                cause = next;
+            }
+            let cause = cause.to_string().replace(at.as_str(), "");
+            anyhow!(
+                "{} could not be requested ({}). ssoxy asks for it directly, with no proxy",
+                short(at),
+                crate::page::cut(&cause, 200)
+            )
+        })
+    }
+
+    fn request(&self, client: &wreq::Client, at: &Url) -> wreq::RequestBuilder {
+        let request = client.get(at.as_str());
+        match &self.language {
+            Some(language) => request.header(ACCEPT_LANGUAGE, language.clone()),
+            None => request,
         }
+    }
+
+    async fn send(&self, client: &wreq::Client, at: &Url) -> Result<wreq::Response> {
+        let request = self.request(client, at);
         request.send().await.map_err(|e| failed(at, &e))
     }
 
@@ -487,7 +527,7 @@ impl Quiet {
 }
 
 /// Where a 3xx response sends the client, resolved against `at`.
-fn location(response: &wreq::Response, at: &Url) -> Result<Option<Url>> {
+pub(crate) fn location(response: &wreq::Response, at: &Url) -> Result<Option<Url>> {
     if !response.status().is_redirection() {
         return Ok(None);
     }
@@ -500,13 +540,13 @@ fn location(response: &wreq::Response, at: &Url) -> Result<Option<Url>> {
         .with_context(|| format!("{} sent the quiet client to no address", short(at)))
 }
 
-fn is_attachment(response: &wreq::Response) -> bool {
+pub(crate) fn is_attachment(response: &wreq::Response) -> bool {
     (response.headers().get(CONTENT_DISPOSITION))
         .is_some_and(|v| v.as_bytes().to_ascii_lowercase().starts_with(b"attachment"))
 }
 
 /// The media type of a `Content-Type` header, without its parameters.
-fn media_type(header: &str) -> String {
+pub(crate) fn media_type(header: &str) -> String {
     let kind = header.split(';').next().unwrap_or_default();
     kind.trim().to_ascii_lowercase()
 }
@@ -760,7 +800,7 @@ impl Resolve for PublicOnly {
 }
 
 /// The [`Page`] a response is: the HTML as sent, or no HTML for a response that isn't a web page.
-async fn page(response: wreq::Response, url: Url) -> Result<Page> {
+pub(crate) async fn page(response: wreq::Response, url: Url) -> Result<Page> {
     let status = response.status().as_u16();
     let raw = (response.headers().get(wreq::header::CONTENT_TYPE))
         .and_then(|v| v.to_str().ok())

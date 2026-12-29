@@ -5294,6 +5294,7 @@ dependencies = [
  "jsonc-parser",
  "md-5",
  "pdf_oxide",
+ "percent-encoding",
  "png",
  "psl",
  "quote",

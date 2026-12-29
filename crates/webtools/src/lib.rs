@@ -8,6 +8,7 @@ pub mod case;
 pub mod check;
 pub mod cli;
 mod dom;
+pub mod download;
 pub mod draft;
 mod embedded;
 mod extensions;

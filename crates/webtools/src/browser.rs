@@ -1395,7 +1395,7 @@ fn no_page(url: &Url) -> Failure {
         ),
     )
     .host(url.host_str().unwrap_or_default())
-    .agent("Use another source, or a tool that downloads files.")
+    .agent("Save the file with `download`, or use another source.")
 }
 
 /// A PDF whose bytes ssoxy does not hold, so there is no text of it to give (ADR 0098).
@@ -1410,7 +1410,7 @@ pub(crate) fn a_pdf(url: &Url) -> Failure {
     .host(url.host_str().unwrap_or_default())
     .agent(
         "ssoxy reads a PDF its quiet client fetched: not with `web.quiet` off or behind a proxy, \
-         and not one a browser loaded. Read it with another tool, or use another source.",
+         and not one a browser loaded. Save it with `download` and read it with another tool, or use another source.",
     )
 }
 
@@ -1441,7 +1441,7 @@ fn a_file(url: &Url, seen: Option<&Landing>, asked: bool) -> Option<Failure> {
                     ),
                 )
                 .host(url.host_str().unwrap_or_default())
-                .agent("Read it with a tool that reads PDFs, or use another source."),
+                .agent("Save it with `download` and read it with a tool that reads PDFs, or use another source."),
             )
         }
         _ => None,

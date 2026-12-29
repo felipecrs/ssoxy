@@ -182,7 +182,13 @@ fn only_the_quiet_module_uses_the_quiet_http_client() {
         if file == "webtools/src/quiet.rs" {
             continue;
         }
-        let text = shipped(&text);
+        let mut text = shipped(&text);
+        // `download` (ADR 0099) reads the responses `Quiet::get` gives it, and builds no client.
+        if file == "webtools/src/download.rs" {
+            text = text
+                .replace("wreq::Response", "")
+                .replace("wreq::header", "");
+        }
         assert!(
             !text.contains("wreq"),
             "{file} names the quiet tier's HTTP client: it belongs in webtools/src/quiet.rs, which \
@@ -332,7 +338,15 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
     }
     // No other file builds or reads the quiet tier.
     for (file, text) in sources() {
-        if file == "webtools/src/browser.rs" || file == "webtools/src/quiet.rs" {
+        // `download` is ssoxy's own request for a file, never a page of a tool: it sends the
+        // session only to a host of `allow` (ADR 0099, `download::tests`).
+        if [
+            "webtools/src/browser.rs",
+            "webtools/src/quiet.rs",
+            "webtools/src/download.rs",
+        ]
+        .contains(&file.as_str())
+        {
             continue;
         }
         let text = shipped(&text);

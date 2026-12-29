@@ -95,6 +95,13 @@ element named by `--selector` comes back [as SVG](/web/screenshot/#a-chart-or-an
 answer's `svg` for the MCP tool. It takes none of a captcha, a sign-in or a consent
 page, which are `needs_user` as for `fetch`: [Take a screenshot](/web/screenshot/).
 
+## A file
+
+`ssoxy web download <url>` (the MCP tool `download`) saves a file, with the user's session where its
+site is in `allow`, and answers with its `path`, `size` and `type`. No tab opens in their browser,
+and nothing is written over, opened or run. Read a web page with `fetch`: [Download a
+file](/web/download/).
+
 ## What a command takes and changes
 
 ```sh

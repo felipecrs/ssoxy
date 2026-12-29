@@ -549,6 +549,12 @@ pub(crate) fn answer_by() -> Option<tokio::time::Instant> {
     CALL.try_with(|c| c.answer_by).ok().flatten()
 }
 
+/// When what the running call loads has to be in, unless it is a task by now: see [`in_time`].
+pub(crate) fn loads_by() -> Option<tokio::time::Instant> {
+    let call = CALL.try_with(Arc::clone).ok()?;
+    call.loads_by.filter(|_| !(call.is_task)())
+}
+
 /// The running call waits for the user, until this drops.
 pub(crate) struct Pending(Option<Arc<Call>>, Code);
 
