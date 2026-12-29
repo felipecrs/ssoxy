@@ -42,7 +42,8 @@ Two settings decide it, and they are about different things:
   with your session copied in for the sites you allowed, started without a window on the first
   request that needs it, on a new temporary profile that ssoxy deletes
   when it exits (Ctrl-C included; a run that was killed has its profile deleted by the next one),
-  and closed after five idle minutes. Nothing shows on screen. Pages, their frames, the windows they open and their
+  and closed after five idle minutes. Nothing shows on screen, and a page's `alert`, `confirm` or
+  `prompt` is dismissed there, so it can't hold the load. Pages, their frames, the windows they open and their
   dedicated workers see no `navigator.webdriver`, no `HeadlessChrome` in its user agent, and a
   desktop's screen, and ssoxy reads a page in a JavaScript world of its own, which the page's
   scripts can't see into. Shared and service workers still see `HeadlessChrome` in
@@ -256,8 +257,8 @@ and only the redirects the tab may follow.
   Wikipedia `File:` page. A redirect to a sign-in, an error page or no answer opens none.
 
 The addresses a site's file builds or reads off its results, such as a search's or a hotel's page,
-are not asked about. The question is a request of its own, so a link that works only once is used
-up by it.
+are not asked about. Where one redirects on to a site the tab may not follow it to, that address is
+asked about. The question is a request of its own, so a link that works only once is used up by it.
 
 A file can still reach your downloads when:
 

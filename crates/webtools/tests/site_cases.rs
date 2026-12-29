@@ -28,6 +28,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("google_hotels", "google-hotels.html"),
     ("google_flights", "google-flights.html"),
     ("comparemania_promos", "comparemania-promos.html"),
+    ("github", "github.html"),
 ];
 
 #[test]
@@ -73,6 +74,24 @@ fn each_saved_page_meets_its_sites_case() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// GitHub can report its search page as loaded while its results are still coming, so the entry
+/// waits for a result: the filter column alone isn't ready (issue 441).
+#[test]
+fn github_waits_for_a_result_not_the_filters() {
+    let sites = Sites::built_in().unwrap();
+    let ready = sites.get(Kind::Site, "github").unwrap().ready.as_deref();
+    let html = include_str!("fixtures/github.html");
+    let (filters, _) = html
+        .split_once("<div data-testid=\"results-list\">")
+        .unwrap();
+    let is_ready = |html: &str| {
+        dom_query::Document::from(html)
+            .select(ready.unwrap())
+            .exists()
+    };
+    assert!(is_ready(html) && !is_ready(filters));
 }
 
 /// ADR 0081: Google's first response is a page of scripts with nothing in it that asks for them,

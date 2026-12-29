@@ -88,7 +88,8 @@ An expired session is one of these:
   named no type.
 
 A write (`POST`, `PUT`, `DELETE` and the like) takes a login page's name only without an extension.
-The site may have handled it, and an expired session sends it again.
+The site may have handled it, and an expired session sends it again. `ssoxy mcp` and `ssoxy serve`
+make no such difference: they take the name with an extension for a write too.
 
 ssoxy takes a page for that sign-in form only when all of these hold. The path is an API's (it has
 an `api`, `apis`, `rest` or `graphql` segment). The answer is `text/html` and no download

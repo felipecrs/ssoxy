@@ -194,7 +194,9 @@ see where it ends, allow that site, and ask again. If you said you had allowed i
 refuses, the call says so.
 
 A page that is slow or fails to load can look like such a redirect, so when ssoxy has no site to
-name, it tells your agent to call once more before asking you.
+name, it tells your agent to call once more before asking you, and then to take a `screenshot` of
+the address: it loads in ssoxy's own browser, which needs no permission, and its `url` says where it
+ends.
 
 `ssoxy run` and `ssoxy request` wait the same way, for the same five minutes, when somebody can be
 told (a terminal, a card or a dialog, and no `--ask never`): they say so once on stderr, look again
