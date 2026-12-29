@@ -1,8 +1,9 @@
 //! `ssoxy web`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
-use crate::browser::{Browser, Shoot, ShotFormat, Theme, Via};
+use crate::browser::{Browser, Scope, Shoot, ShotFormat, Theme, Via};
 use crate::check::{Checked, Env, Results, Run};
+use crate::download::{Dest, Downloads};
 use crate::draft;
 use crate::failure::{Code, Failure};
 use crate::items::Detail;
@@ -22,6 +23,7 @@ use ssoxy_core::notify::Notify;
 use ssoxy_core::output::Json;
 use ssoxy_core::settings::{Config, Method, Paths};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
 
@@ -57,6 +59,19 @@ pub enum Command {
         /// The most characters to print.
         #[arg(long, default_value_t = mcp::MAX_LENGTH)]
         max_length: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Save a file to disk by ssoxy's own request, with no tab or download in your browser.
+    ///
+    /// With your session on a site in `allow`, without it elsewhere. The file is never opened or
+    /// run.
+    Download {
+        url: String,
+        /// A new file, or a folder to put it in [default: the current folder]. No file is ever
+        /// written over.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
         #[command(flatten)]
         out: Out,
     },
@@ -467,6 +482,7 @@ impl Command {
             Command::Mcp(_) => "mcp",
             Command::Search { .. } => "web search",
             Command::Fetch { .. } => "web fetch",
+            Command::Download { .. } => "web download",
             Command::Probe { .. } => "web probe",
             Command::Screenshot { .. } => "web screenshot",
             Command::Products { .. } => "web products",
@@ -494,6 +510,7 @@ impl Command {
     pub fn host(&self) -> Option<String> {
         let address = match self {
             Command::Fetch { url, .. }
+            | Command::Download { url, .. }
             | Command::Probe { url, .. }
             | Command::Screenshot { url, .. }
             | Command::Catalog {
@@ -525,6 +542,7 @@ impl Command {
             },
             Command::Search { out, .. }
             | Command::Fetch { out, .. }
+            | Command::Download { out, .. }
             | Command::Probe { out, .. }
             | Command::Screenshot { out, .. }
             | Command::Products { out, .. }
@@ -607,6 +625,22 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             CatalogCommand::Check { .. } | CatalogCommand::New { .. } => {}
         }
     }
+    // Starts no browser: ssoxy makes the request itself.
+    if let Command::Download { url, output, out } = &command {
+        let got = tokio::select! {
+            got = download(url, output.clone(), out) => got,
+            // Dropping the download deletes what it had written.
+            code = stopped() => {
+                let error = serde_json::json!({
+                    "code": Code::Other,
+                    "message": "stopped before it was done, by Ctrl-C or a termination signal",
+                });
+                ssoxy_core::output::emit_error(out.json, &error, &[]);
+                return Ok(code);
+            }
+        };
+        return got;
+    }
     let args = match &command {
         Command::Mcp(b) => b,
         Command::Search { out, .. }
@@ -627,7 +661,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             | ActionsCommand::Notify { out }
             | ActionsCommand::Run { out, .. } => &out.browser,
         },
-        Command::Catalog { .. } => unreachable!("handled above"),
+        Command::Catalog { .. } | Command::Download { .. } => unreachable!("handled above"),
     };
     let pictures = matches!(command, Command::Screenshot { .. } | Command::Mcp(_));
     let (web, browsers) = web(args, pictures)?;
@@ -697,6 +731,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                 // The host keeps stderr as the server's log: say how each page went there.
                 (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
                 let server = Server::new(web, acting()?).with_control(control(&args)?);
+                let server = server.with_downloads(downloads(&args, false)?);
                 let server = match api(&args) {
                     Ok(Some(api)) => server.with_api(api),
                     Ok(None) => server,
@@ -756,6 +791,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             })
             .await
         }
+        Command::Download { .. } => unreachable!("handled in async_dispatch"),
         Command::Screenshot {
             url,
             output,
@@ -1764,6 +1800,60 @@ async fn add(source: &str, force: bool, yes: bool, json: Json) -> Result<u8> {
     Ok(0)
 }
 
+/// What `download` needs: where the session is, as `method` says, and which sites ssoxy never
+/// requests itself. `attended` is whether to wait for the user's **Allow** in the extension.
+fn downloads(b: &BrowserArgs, attended: bool) -> Result<Downloads> {
+    let paths = Paths::get()?;
+    let config = Config::load(&paths.config)?;
+    let method = b.method.unwrap_or_else(|| config.web_method());
+    let session = browsers(method, b.browser, None, &config, first_installed)?.session;
+    let cookies: Option<Arc<dyn CookieSource>> = match method {
+        Method::Extension => {
+            ssoxy_extension::use_browser(extension_browser(b.browser, &config)?);
+            Some(Arc::new(ssoxy_extension::ExtensionSource))
+        }
+        Method::Cookies => {
+            let browser = cookies_browser(b.browser, session, &config);
+            Some(Arc::new(cookie_source(browser)?))
+        }
+        Method::Capture => None,
+    };
+    let sites = Sites::load(&catalog(&paths))?;
+    let log = ssoxy_core::log::path(&paths);
+    Ok(Downloads {
+        config: paths.config,
+        folder: paths.data.join("downloads"),
+        cookies,
+        browser: session,
+        walled: Scope::new(sites.user_only_hosts()),
+        attended,
+        log,
+        #[cfg(test)]
+        reachable: &[],
+    })
+}
+
+async fn download(url: &str, output: Option<PathBuf>, out: &Out) -> Result<u8> {
+    let b = &out.browser;
+    ssoxy_core::notify::init(b.notify);
+    ssoxy_core::ask::init(b.ask);
+    let attended = ssoxy_core::ask::attended() && b.ask != ssoxy_core::ask::Ask::Never;
+    let downloads = downloads(b, attended)?;
+    let dest = match output {
+        Some(path) if path.is_dir() => Dest::In(path),
+        Some(path) => Dest::As(path),
+        None => Dest::In(std::env::current_dir().context("finding the current folder")?),
+    };
+    let got = Box::pin(downloads.save(url, dest)).await?;
+    let session = if got.session { "with" } else { "without" };
+    let text = format!(
+        "Saved {} ({} bytes, {}) from {}, {session} your session.",
+        got.path, got.size, got.kind, got.host
+    );
+    show(out, true, &got, &text, &[]);
+    Ok(0)
+}
+
 /// `pictures`: the command can take a picture, so it gets a browser of ssoxy's own for it besides
 /// the one that loads its pages (ADR 0069).
 fn web(b: &BrowserArgs, pictures: bool) -> Result<(Web<Browser>, Vec<Arc<Browser>>)> {
@@ -1826,16 +1916,8 @@ fn build(
             }
         }
         Method::Cookies => {
-            let src = ssoxy_cookies::SourceArgs {
-                // Unread: each read names its own target.
-                target: Url::parse("about:blank")?,
-                browser: cookies_browser(b.browser, session, config),
-                profile: None,
-            };
-            (
-                Via::Own,
-                Some(Arc::new(ssoxy_cookies::RookieSource::new(src))),
-            )
+            let browser = cookies_browser(b.browser, session, config);
+            (Via::Own, Some(Arc::new(cookie_source(browser)?)))
         }
         Method::Capture => (Via::Own, Some(Arc::new(Capture(session)))),
     };
@@ -1889,6 +1971,18 @@ fn build(
         Method::Extension => web.with_method("extension"),
     };
     Ok((web, browser))
+}
+
+/// The `cookies` method as the source of the user's cookies for any site, read from `browser`.
+fn cookie_source(browser: AnyBrowser) -> Result<ssoxy_cookies::RookieSource> {
+    Ok(ssoxy_cookies::RookieSource::new(
+        ssoxy_cookies::SourceArgs {
+            // Unread: each read names its own target.
+            target: Url::parse("about:blank")?,
+            browser,
+            profile: None,
+        },
+    ))
 }
 
 /// The capture method as the source of the user's cookies for any site: it copies the request for

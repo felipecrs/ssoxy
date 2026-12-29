@@ -147,7 +147,7 @@ impl Failure {
                 Code::Unsupported,
                 format!("{short} is {mime} content, which has no text for ssoxy web to read"),
             )
-            .agent("Use another source for it.");
+            .agent("Save the file with `download`, or use another source.");
         }
         let named = match title.trim().is_empty() {
             true => String::new(),

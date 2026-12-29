@@ -251,7 +251,7 @@ and only the redirects the tab may follow.
 
 - A PDF opens no tab: ssoxy downloads it itself and gives its text ([PDFs](#pdfs)).
 - An attachment, a sound, a video or any other type a tab shows no page of opens no tab. The call
-  fails as `unsupported`.
+  fails as `unsupported`: [`download`](/web/download/) saves it.
 - An address that ends in `.pdf` opens a tab only when there is an HTML page at it, as for a
   Wikipedia `File:` page. A redirect to a sign-in, an error page or no answer opens none.
 
@@ -279,7 +279,8 @@ down. The answer starts with the number of pages, and each page with text is und
 
 - **Behind a sign-in:** under `extension`, ssoxy downloads a PDF with no session, so one that only
   your signed-in visit gets is not read. Under `cookies` and `capture`, a site in `allow` gives its
-  PDFs with your session, as it does its pages.
+  PDFs with your session, as it does its pages. [`download`](/web/download/) saves a PDF with your
+  session under every method but `capture`.
 - **Limits:** 64 MiB of file, downloaded within the quiet fetch's 25 seconds, then 8 MiB of text,
   20 seconds of reading and, on Windows and Linux, 1 GiB of memory. When a limit stops the reading,
   the first line says at which page.

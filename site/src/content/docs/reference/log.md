@@ -72,6 +72,7 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `reload` | a running `ssoxy mcp`, with or without a site, that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tool` | each call of an MCP tool of `ssoxy mcp` with no site | `tool`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
 | `unread` | `ssoxy web` and `ssoxy mcp`, when a page of a site you haven't allowed couldn't be read with [no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) either, so the call ended as `site_not_allowed` | `command`, `host`, `why` (such as `a captcha or bot check`; left out when it was never tried) |
+| `download` | each file [`download`](/web/download/) saved, from the command line or the MCP tool | `url` (without its query), `host`, `size`, `session` |
 | `action` | [an action](/web/actions/) | see below |
 
 `ssoxy log`, `schema`, `tui`, `allow list`, `shim list`, `mcp config` and `web catalog list` only

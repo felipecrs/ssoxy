@@ -34,6 +34,7 @@ use std::time::Duration;
 mod actions;
 pub mod api;
 pub mod control;
+pub mod download;
 mod prompts;
 #[cfg(test)]
 mod skills_tests;
@@ -52,6 +53,8 @@ pub struct Server<B: Acts + 'static> {
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
     /// What the control tools work with, when they are served ([`Server::with_control`]).
     control: Option<Arc<control::Control>>,
+    /// What `download` needs (ADR 0099), when it is served.
+    downloads: Option<Arc<crate::download::Downloads>>,
 }
 
 impl<B: Acts + 'static> Clone for Server<B> {
@@ -64,6 +67,7 @@ impl<B: Acts + 'static> Clone for Server<B> {
             unread: self.unread.clone(),
             tool_router: self.tool_router.clone(),
             control: self.control.clone(),
+            downloads: self.downloads.clone(),
         }
     }
 }
@@ -690,6 +694,7 @@ impl<B: Acts + 'static> Server<B> {
             unread: Default::default(),
             tool_router,
             control: None,
+            downloads: None,
         }
     }
 
@@ -699,6 +704,15 @@ impl<B: Acts + 'static> Server<B> {
         slim(&mut router);
         self.tool_router.merge(router);
         self.control = Some(Arc::new(control));
+        self
+    }
+
+    /// Serves `download` (ADR 0099).
+    pub fn with_downloads(mut self, downloads: crate::download::Downloads) -> Self {
+        let mut router = Self::download_router();
+        slim(&mut router);
+        self.tool_router.merge(router);
+        self.downloads = Some(Arc::new(downloads));
         self
     }
 
@@ -1040,7 +1054,8 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     `search_flights`. Search inside one website \
     with `search_website`; a store or engine that another tool names is searched with that tool. \
     Check what cashback sites pay at a store with `search_cashback`, and which points promotions run \
-    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. To act for the user on a site (activate coupons, turn on cashback), \
+    with `search_promos`. See how a page can be read (its requests, JSON, selectors) with `probe`, and what it looks like, or one element of it, with `screenshot`. Save a file to disk (a PDF, \
+    an archive, an export) with `download`. To act for the user on a site (activate coupons, turn on cashback), \
     call `list_actions` with `site` to see what is open and run it with `run_action`: it changes \
     the user's accounts and always asks them first. When a site shows a captcha, a sign-in or a \
     consent page in the user's browser, ssoxy brings its tab to the front, says which site and \

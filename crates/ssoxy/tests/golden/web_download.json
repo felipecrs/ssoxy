@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "data": {
+    "path": "report.pdf",
+    "size": 11,
+    "type": "application/pdf",
+    "host": "127.0.0.1",
+    "session": true
+  },
+  "warnings": []
+}

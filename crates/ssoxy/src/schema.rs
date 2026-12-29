@@ -11,6 +11,7 @@ use ssoxy_core::output::CONTRACT;
 use ssoxy_extension::{Setup, Uninstalled};
 use ssoxy_webtools::check::Run;
 use ssoxy_webtools::cli::{Added, Listed};
+use ssoxy_webtools::download::Saved;
 use ssoxy_webtools::tools::actions::{Actions, Ran};
 use ssoxy_webtools::tools::{
     Cashback, Drafted, Fetched, Flown, Probed, Promos, Screenshot, Searched, Shopped, SiteSearched,
@@ -127,6 +128,11 @@ pub const CONTRACTS: &[Contract] = &[
         command: "web fetch",
         effects: &[LoadsPages, AsksUser],
         data: data!(Fetched),
+    },
+    Contract {
+        command: "web download",
+        effects: &[ReadsSession, WritesFiles, AsksUser],
+        data: data!(Saved),
     },
     Contract {
         command: "web probe",

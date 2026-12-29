@@ -764,6 +764,15 @@ that a file made to crash or exhaust the parser ends only that process
 ([ADR 0098](docs/adr/0098-pdf-text.md)). The process runs as your user with no sandbox: a flaw in
 the library that runs code would run it there. The text is content a page wrote, like any other.
 
+`download` writes a file that ssoxy requested itself, never through the browser
+([ADR 0099](docs/adr/0099-download.md)). The user's cookies go only to a host in `allow` (under the
+extension, one they also allowed there) and stop at the first host outside it; a request without
+them reaches public addresses only. So an agent can have any file that the session opens on an
+allowed site written where it can read it, as `request` already shows it any response. The name
+comes from the server and is cleaned, nothing is written over, opened or run, the size stops at
+1 GiB, and on Windows the file is marked as from the internet. Its content is untrusted, as a page's
+is.
+
 Pages of a site the user's own browser would have to open (`"browser": "user"`), an action's pages
 and a site whose entry says its results need the user signed in (`"sign_in": true`) never load
 without the session. The quiet client also follows the redirects of an address whose tab the
