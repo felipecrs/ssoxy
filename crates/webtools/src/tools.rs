@@ -1459,6 +1459,7 @@ impl<B: Browse> Web<B> {
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
         own: Option<Scope>,
     ) -> Result<(T, Page)> {
+        let mut load = load;
         let mut granted = None;
         // A host let in once keeps no session in ssoxy's browser past this call, even one
         // cancelled midway.
@@ -1503,6 +1504,9 @@ impl<B: Browse> Web<B> {
                 // Its own site's browser, not the first page's.
                 backend = self.sites.backend(&to);
                 at = to;
+                // Where a redirect went is no address a site's definition built: looked at
+                // before its tab, as a caller's is (ADR 0096).
+                load.vetted = false;
                 continue;
             }
             match got {
@@ -6343,6 +6347,27 @@ pub(crate) mod tests {
             .unwrap();
         let seen = lock(&w.browser.vetted).clone();
         assert!(!seen.is_empty() && seen.iter().all(|v| *v), "{seen:?}");
+
+        // Where a redirect went on from a site's address is looked at: it may be a file.
+        let fake = Fake {
+            pages: [
+                (
+                    "www.bing.com",
+                    Page::from_html("https://moved.example/a", String::new()),
+                ),
+                (
+                    "moved.example",
+                    fixture("bing.html", "https://moved.example/a"),
+                ),
+            ]
+            .into(),
+            stops: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let _ = w.search("rust html to markdown", Some("bing"), 1).await;
+        let seen = lock(&w.browser.vetted).clone();
+        assert_eq!(seen[..2], [true, false], "{seen:?}");
     }
 
     /// The dashboard's strip of what waits for you reads the log: a call that waits for the user to

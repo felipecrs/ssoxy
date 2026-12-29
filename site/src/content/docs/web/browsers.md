@@ -256,7 +256,7 @@ and only the redirects the tab may follow.
   Wikipedia `File:` page. A redirect to a sign-in, an error page or no answer opens none.
 
 The addresses a site's file builds or reads off its results, such as a search's or a hotel's page,
-are not asked about. The question is a request of its own, so a link that works only once is used
+are not asked about; where one redirects on to another site is. The question is a request of its own, so a link that works only once is used
 up by it.
 
 A file can still reach your downloads when:
