@@ -769,9 +769,9 @@ the library that runs code would run it there. The text is content a page wrote,
 extension, one they also allowed there) and stop at the first host outside it, or at a redirect
 from https to http; a request without them reaches public addresses only. So an agent can have any
 file that the session opens on an allowed site written where it can read it, as `request` already
-shows it any response. The name is cleaned. The server chooses it only in ssoxy's own folder or one
-named with `--output`: else it is the end of the address typed, so no server can plant a
-`CLAUDE.md` or a `Makefile` in the current folder. Nothing is written over, opened or run, the size
+shows it any response. The name is cleaned. The server chooses it only in ssoxy's own folder: else
+it is the end of the address typed, so no server can plant a `CLAUDE.md` or a `Makefile` in the
+current folder or one named with `--output`. Nothing is written over, opened or run, the size
 stops at 1 GiB, and on Windows the file is marked as from the internet. Its content is untrusted, as
 a page's is.
 
