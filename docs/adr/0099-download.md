@@ -30,7 +30,7 @@ Never a tab, never a download in the user's browser, under any method.
   page, which would be saved as `report.pdf`. It is `needs_user` when the page asks for a password
   or an allowed address led to another site, else `wrong_tool`.
 - **On disk:** over MCP into `downloads` in ssoxy's data folder, under a cleaned name; on the
-  command line into the current folder or `--output`. Without `--output` the name is the last part of
+  command line into the current folder or `--output`. Unless `--output` names the file, its name is the last part of
   the address as typed, as `curl -O` has it: the current folder is often a project, where a name the
   server chose (`Content-Disposition`, or where it redirects) could plant a `CLAUDE.md`, a
   `conftest.py` or a `Makefile`. The file is created with `create_new`, so nothing is written over, a

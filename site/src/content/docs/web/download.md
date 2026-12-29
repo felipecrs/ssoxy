@@ -13,10 +13,9 @@ ssoxy web download https://example.com/report.pdf
 ssoxy web download https://example.com/report.pdf --output reports/march.pdf
 ```
 
-Without `--output` the file goes into the current folder, under the last part of the address you
-typed, as `curl -O` names it. The server gets no say, so it can't leave a `CLAUDE.md` or a
-`Makefile` where you work. `--output` takes a new file, or a folder. In a folder you name, the file
-takes the name the server gives it, or else the last part of the address it came from.
+The file goes into the current folder, under the last part of the address you typed, as `curl -O`
+names it. The server gets no say, so it can't leave a `CLAUDE.md` or a `Makefile` where you work.
+`--output` takes a folder to put it in instead, or the name of a new file.
 
 The MCP tool `download` takes the `url` alone and saves into ssoxy's `downloads` folder, under the
 server's name: `%LOCALAPPDATA%\ssoxy\downloads` on Windows, `~/.local/share/ssoxy/downloads` on

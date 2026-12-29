@@ -68,8 +68,8 @@ pub enum Command {
     /// run.
     Download {
         url: String,
-        /// A new file, or a folder to put it in, under the name the server gives [default: the
-        /// current folder, under the last part of URL, as `curl -O` does]. No file is ever written
+        /// A new file, or a folder to put it in [default: the current folder]. In a folder, the
+        /// file takes the last part of URL as its name, as `curl -O` does. No file is ever written
         /// over.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
@@ -1843,7 +1843,7 @@ async fn download(url: &str, output: Option<PathBuf>, out: &Out) -> Result<u8> {
     let attended = ssoxy_core::ask::attended() && b.ask != ssoxy_core::ask::Ask::Never;
     let downloads = downloads(b, attended)?;
     let dest = match output {
-        Some(path) if path.is_dir() => Dest::In(path),
+        Some(path) if path.is_dir() => Dest::Typed(path),
         Some(path) => Dest::As(path),
         None => Dest::Typed(std::env::current_dir().context("finding the current folder")?),
     };
