@@ -2,6 +2,10 @@
 //! its id, so concurrent callers (one per tab) share one connection: the private pipe of a browser
 //! ssoxy starts. A tab's events go to whoever listens to its session ([`Mux::events`]), and the
 //! browser's own (no session) to every [`Mux::browser_events`] listener.
+//!
+//! A page's `alert`, `confirm` or `prompt` holds it until someone answers, so the connection
+//! dismisses each one, in a session that asked for them (`Page.enable`). This browser has no
+//! window and nobody to answer: it is never the person's.
 use crate::{Stop, start};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -119,11 +123,12 @@ impl Mux {
             mux.closed.clone(),
         );
         let from = started.from;
+        let out = mux.out.clone();
         std::thread::spawn(move || {
             let mut r = BufReader::new(from);
             let mut msg = Vec::new();
             while r.read_until(0, &mut msg).is_ok_and(|n| n > 0) && msg.pop() == Some(0) {
-                dispatch(&pending, &listeners, &String::from_utf8_lossy(&msg));
+                dispatch(&pending, &listeners, &out, &String::from_utf8_lossy(&msg));
                 msg.clear();
             }
             end(&pending, &listeners, &closed);
@@ -282,7 +287,12 @@ impl Drop for Mux {
 
 /// Hands a reply to the caller waiting for its id, an event (no id) to its session's listener,
 /// if any, and a browser event to every browser listener still there.
-fn dispatch(pending: &Pending, listeners: &Listeners, text: &str) {
+fn dispatch(
+    pending: &Pending,
+    listeners: &Listeners,
+    out: &mpsc::UnboundedSender<String>,
+    text: &str,
+) {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return;
     };
@@ -291,6 +301,14 @@ fn dispatch(pending: &Pending, listeners: &Listeners, text: &str) {
             let _ = tx.send(v);
         }
     } else if let Some(session) = v["sessionId"].as_str() {
+        if v["method"] == "Page.javascriptDialogOpening" {
+            // Leaving a page is what ssoxy asked for; anything else is answered "no". Id 0 is
+            // no caller's, so the reply is dropped.
+            let accept = v["params"]["type"] == "beforeunload";
+            let answer = json!({ "id": 0, "method": "Page.handleJavaScriptDialog",
+                                 "params": { "accept": accept }, "sessionId": session });
+            let _ = out.send(answer.to_string());
+        }
         let mut listeners = lock(listeners);
         if let Some(tx) = listeners.sessions.get(session)
             && tx.send(v.clone()).is_err()
@@ -341,7 +359,7 @@ mod tests {
             );
         }
         // Answered out of order, with an event in between.
-        let d = |text: &str| dispatch(&mux.pending, &mux.listeners, text);
+        let d = |text: &str| dispatch(&mux.pending, &mux.listeners, &mux.out, text);
         let mut events = mux.events("s");
         let mut browser = mux.browser_events();
         d(&json!({"id": ids["B"], "result": {"v": "b"}}).to_string());
@@ -363,6 +381,19 @@ mod tests {
             "Page.loadEventFired"
         );
         assert!(browser.try_recv().is_err());
+
+        // A dialog is answered at once, in its own session: "no", and leaving a page "yes".
+        for (kind, accept) in [("alert", false), ("confirm", false), ("beforeunload", true)] {
+            let ev = json!({"method": "Page.javascriptDialogOpening", "sessionId": "d",
+                            "params": {"type": kind}});
+            d(&ev.to_string());
+            let m: Value = serde_json::from_str(&sent.try_recv().unwrap()).unwrap();
+            assert_eq!(m["method"], "Page.handleJavaScriptDialog");
+            assert_eq!(
+                (&m["sessionId"], &m["params"]["accept"]),
+                (&json!("d"), &json!(accept))
+            );
+        }
 
         end(&mux.pending, &mux.listeners, &mux.closed);
         assert!(events.recv().await.is_none());

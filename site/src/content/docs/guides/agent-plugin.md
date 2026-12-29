@@ -94,9 +94,12 @@ What the author could run without starting a model, with Claude Code 2.1.341, Gi
 - the hook command, run as each host would run it, denies, lets the second try through and fails
   open, including through PowerShell with Copilot's `powershell` form.
 
-Not checked: any host calling the hook in a live session, so the deny formats, and the tool names
-(`WebFetch`, `web_fetch`, `fetch_webpage`, `webfetch`, Hermes' `web_extract`), are the hosts' documentation's and not yet
-seen working; and opencode 1, which was not available. If you try it, `ssoxy hook pre-tool-use
+In a live session, on 2026-12-28, Claude Code 2.1.358 on Linux called the hook and got its deny for
+`WebFetch` on an allowed site.
+
+Not checked: any other host calling the hook in a live session, so their deny formats and tool names
+(`web_fetch`, `fetch_webpage`, `webfetch`, Hermes' `web_extract`) are the hosts' documentation's and
+not yet seen working; and opencode 1, which was not available. If you try it, `ssoxy hook pre-tool-use
 --host claude-code` is the command each hook runs, and the
 [ADR](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0046-agent-plugins.md) says what to
 look for.

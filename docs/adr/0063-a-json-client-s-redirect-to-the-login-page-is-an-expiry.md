@@ -139,6 +139,8 @@ to `login.action`. A segment of the login words with a page's extension (`action
 Not for a write. A `POST` answered `302` to another host's `login.do`, or to `/login.jsp` after a
 password change, may have been handled, and `Expired` sends it again. So a write keeps the words
 without extensions: the other host's page is unsure (ADR 0075), and the site's own passes through.
+`mcp` and `serve` count no request as a write here (a JSON-RPC call is not one a site handles and
+sends on to pay), so theirs take the extensions too.
 
 **Not chosen.**
 

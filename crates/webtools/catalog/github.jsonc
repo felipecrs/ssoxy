@@ -1,0 +1,34 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+//
+// GitHub's repository search, for `search_website` with `github.com`. GitHub can report the page
+// as loaded while its results request is still running, so a generic read could get the filter
+// column alone (issue 441): `ready` waits for a result. A search with no result shows none, so
+// its empty answer takes that wait.
+//
+// Measured 2026-12-28, signed out, with a plain request: HTTP 200, ten results in the page.
+// Not checked: signed in, and other types of search (code, issues), which this entry doesn't run.
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "kind": "site",
+      "test": { "query": "rust markdown parser", "min": 5, "fields": ["title", "url"] },
+      "url": "https://github.com/search?q={query}&type=repositories",
+      "paging": { "param": "p", "first": 1, "step": 1 },
+      // The class names carry a build's hash, so the selectors go by the elements.
+      "ready": "[data-testid=results-list] h3 a",
+      "each": "[data-testid=results-list] > div",
+      "fields": {
+        "title": "h3 a",
+        "url": { "css": "h3 a", "attr": "href" },
+        // The line under the name; a repository with no description has none.
+        "snippet": "h3 + div > span",
+        "language": "[aria-label$=' language']",
+        "stars": "a[href$='/stargazers']",
+        "updated": { "css": "li span[title]", "attr": "title" }
+      }
+    }
+  ]
+}

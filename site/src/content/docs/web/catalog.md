@@ -75,6 +75,7 @@ Tools: `search_website`, `ssoxy web website`.
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
 | [Booking.com](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/booking.jsonc) (`booking`) | www.booking.com | yes | no | not checked yet | - |
+| [GitHub](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/github.jsonc) (`github`) | github.com | yes | no | not checked yet | - |
 
 ## Actions only
 
