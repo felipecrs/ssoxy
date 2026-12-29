@@ -1997,6 +1997,8 @@ impl Tab {
             session,
             open,
         };
+        // So the connection hears of the page's dialogs, and dismisses them.
+        tab.call("Page.enable", json!({})).await?;
         if let Some(d) = disguise {
             tab.disguise(d).await?;
         }
@@ -2788,12 +2790,18 @@ async fn disguise_windows(mux: &Arc<Mux>, disguise: Arc<Value>) -> Result<()> {
                     let _ = resume.await;
                     return;
                 }
+                // Dismisses its dialogs as a tab's are. Sent with the rest: a page in a process
+                // of its own answers only once it runs.
+                let dialogs = call("Page.enable", json!({}));
                 let set = call("Emulation.setUserAgentOverride", (*disguise).clone());
                 // Its frames and workers too, as a tab's: the session stays attached, which
                 // keeps what it set.
                 let framed =
                     disguise_frames(mux.clone(), session.clone(), disguise, frames.clone());
-                let both = async { tokio::join!(set, framed) };
+                let both = async {
+                    let (_, set, framed) = tokio::join!(dialogs, set, framed);
+                    (set, framed)
+                };
                 tokio::pin!(both);
                 // A page in its opener's process answers at once, and is resumed once it has the
                 // disguise; one in a process of its own answers only after it runs, so it is
@@ -3303,7 +3311,10 @@ pub(crate) mod tests {
             "{f}"
         );
         // And the agent can find the site itself, in a browser that needs no permission.
-        assert!((f.agent.as_deref()).is_some_and(|a| a.contains("`screenshot`")), "{f}");
+        assert!(
+            (f.agent.as_deref()).is_some_and(|a| a.contains("`screenshot`")),
+            "{f}"
+        );
         assert!(f.agent.is_some_and(|a| a.contains("`user`")));
         assert!(f.user.is_some_and(|u| u.contains("click \"Allow\"")));
         let to = Url::parse("https://b.example/").unwrap();
@@ -3857,6 +3868,32 @@ pub(crate) mod tests {
         assert!(asked.load(Ordering::Relaxed) >= 2);
         let files: Vec<_> = std::fs::read_dir(saved.path()).unwrap().collect();
         assert!(files.is_empty(), "{files:?}");
+        mux.kill();
+    }
+
+    /// A page's `alert` or `confirm` as it loads is dismissed, in a tab and in a private one, so
+    /// the load goes on instead of the browser not answering in time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dialog_does_not_stall_ssoxys_browser() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let body = "<script>alert('hi'); document.title = String(confirm('sure?'))</script>";
+        let (port, _) = serve_html(200, body.to_owned()).await;
+        let profile = Profile::new().unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let mux = Arc::new(b.launch(profile.dir.path()).await.unwrap());
+        for isolated in [false, true] {
+            let tab = Tab::open(mux.clone(), isolated, None).await.unwrap();
+            let url = format!("http://127.0.0.1:{port}/");
+            tab.call("Page.navigate", json!({ "url": url }))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(tab.eval("document.title").await.unwrap(), "false");
+            tab.close().await;
+        }
         mux.kill();
     }
 
