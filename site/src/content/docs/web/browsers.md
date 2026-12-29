@@ -280,8 +280,9 @@ down. The answer starts with the number of pages, and each page with text is und
 - **Behind a sign-in:** under `extension`, ssoxy downloads a PDF with no session, so one that only
   your signed-in visit gets is not read. Under `cookies` and `capture`, a site in `allow` gives its
   PDFs with your session, as it does its pages.
-- **Limits:** 64 MiB of file, 8 MiB of text, 20 seconds of reading and, on Windows and Linux, 1 GiB
-  of memory. When one of them stops the reading, the first line says at which page.
+- **Limits:** 64 MiB of file, downloaded within the quiet fetch's 25 seconds, then 8 MiB of text,
+  20 seconds of reading and, on Windows and Linux, 1 GiB of memory. When a limit stops the reading,
+  the first line says at which page.
 - **Not read:** a file that needs a password, one whose pages are only pictures (a scan, as there
   is no OCR), one served as another type, such as `application/octet-stream`, and any PDF with
   `"web": {"quiet": false}` or behind a proxy.

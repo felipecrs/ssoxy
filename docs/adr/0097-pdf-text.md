@@ -19,9 +19,9 @@ user's browser, so it has to fetch and read the file itself.
 - **It is parsed in a child process** (`ssoxy pdf-text`, hidden): the file is anyone's and the
   release build has `panic = "abort"`, so a panic in the parser would end ssoxy and every call it
   holds.
-- **Caps:** 64 MiB of file, 8 MiB of text, 20 s, and 1 GiB of memory (Windows and Linux; macOS
-  does not enforce it). Text read before a cap or a crash is returned, and its first line says where
-  it stops.
+- **Caps:** 64 MiB of file, downloaded within the quiet client's 25 s; then 8 MiB of text, 20 s of
+  reading and 1 GiB of memory (Windows and Linux; macOS does not enforce it). Text read before a cap
+  or a crash is returned, and its first line says where it stops.
 - A file that needs a password, a broken one and one whose pages are only pictures fail as
   `unsupported`. There is no OCR.
 
@@ -55,7 +55,13 @@ reference cycles, 100,000 pages), each with 20 s and 2 GB.
   to drop running headers loses 8% of the words of the Japanese sheet.
 - `pdf_oxide` had the best text on every file compared and no crash or timeout.
 
-In ssoxy's own release build the change adds TBD to the binary.
+In ssoxy's own release build for Windows x64 the change adds 5.9 MB to the binary (23.8 MB to
+29.6 MB).
+
+That build read five PDFs from their sites under `extension`, each in one `fetch` with nothing sent
+to the extension, download included: a TI data sheet (27 pages) in 0.9 s, an arXiv paper (15) in
+1.1 s, the Chinese ESP32 sheet (74) in 3.6 s, IRS publication 17 (142) in 4.1 s and a Microchip data
+sheet (653 pages, 33 MB) in 6.0 s.
 
 Not compared: PDFium, the reference here, is a C++ library that each release would have to build or
 ship for six targets.
