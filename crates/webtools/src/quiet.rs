@@ -3,8 +3,9 @@
 //!
 //! Under the methods `cookies` and `capture` it is the first try for a page whose content is in the
 //! response ([`Quiet::fetch`]). Under `extension` the user's browser loads every page it may, and
-//! this client loads one only after the extension refused the site, with no session at all
-//! ([`Anonymous`], ADR 0066): [`crate::browser::Browser`] is the only caller, and the
+//! this client only ever asks with no session at all ([`Anonymous`]): where an address leads, so
+//! that no file lands in the user's downloads (ADR 0096), and for a page after the extension
+//! refused the site (ADR 0066). [`crate::browser::Browser`] is the only caller, and the
 //! source test `tests/no_fallback.rs` keeps it so. It never answers a captcha, a bot check, a
 //! sign-in or a consent page: it returns the page as it came, and the tools judge it as they judge
 //! a browser's, so those stay `needs_user`. When a response says in its markup that it needs its
@@ -42,6 +43,9 @@ const TITLE_WITHIN: usize = 64 << 10;
 const CONNECT: Duration = Duration::from_secs(10);
 /// How long a page has to arrive, as the browser's own [`LOAD`](crate::browser).
 pub(crate) const TOTAL: Duration = Duration::from_secs(25);
+/// How long [`Anonymous::landing`] has for all it asks before a tab of the user's browser, which
+/// waits for it: it reads headers only (ADR 0096). Once the tab is gone it has [`TOTAL`].
+pub(crate) const LOOK: Duration = Duration::from_secs(5);
 
 /// The Chrome versions to send, from wreq-util's profiles. Older than the first is no browser a
 /// site still serves, and newer than the last is sent as the last: Chrome's TLS and HTTP/2
@@ -397,18 +401,19 @@ impl Quiet {
         request.send().await.map_err(|e| failed(at, &e))
     }
 
-    /// [`Anonymous::landing`], with [`TOTAL`] for the whole of it.
+    /// [`Anonymous::landing`], with `within` for the whole of it.
     async fn land_anonymous(
         &self,
         url: &Url,
         scope: &Scope,
         walled: &Scope,
         paced: &Mutex<HashMap<String, Instant>>,
+        within: Duration,
     ) -> Result<Landing> {
         let follow = async {
             let mut at = url.clone();
-            // The browser has just loaded the first host's page, so this request is paced too.
-            let mut host = String::new();
+            // The look is part of the load of a tab that the caller has paced the first host for.
+            let mut host = url.host_str().unwrap_or_default().to_owned();
             for _ in 0..=HOPS {
                 reach(&at, &self.reachable)?;
                 let there = at.host_str().unwrap_or_default();
@@ -419,15 +424,30 @@ impl Quiet {
                 let response = self.send(&self.anonymous, &at).await?;
                 let Some(to) = location(&response, &at)? else {
                     let ok = response.status().is_success();
+                    // With no type, one with no `/` or `*/*`, a browser sniffs the body and shows
+                    // what looks like a page (Chromium's `IsUnknownMimeType`).
                     let kind = (response.headers().get(wreq::header::CONTENT_TYPE))
-                        .and_then(|v| v.to_str().ok());
-                    let kind = media_type(kind.unwrap_or("text/html"));
+                        .and_then(|v| v.to_str().ok())
+                        .map(media_type)
+                        .filter(|k| k.contains('/') && k != "*/*");
+                    // A `.pdf` address has a page of its own only where HTML is said to be there:
+                    // not where it sends a visitor (a sign-in), nor with no known type.
+                    let paged = !pdf_path(url) || kind.is_some() && pdf_path(&at);
+                    let kind = kind.unwrap_or_else(|| "text/html".to_owned());
                     return Ok(match response.status().as_u16() {
-                        _ if at.host_str() != url.host_str() => Landing::At(at),
                         204 | 205 => Landing::NoPage,
+                        _ if ok && kind.ends_with("pdf") => Landing::Pdf,
                         _ if is_attachment(&response) || ok && !shown(&kind) => Landing::NoPage,
+                        _ if at.host_str() != url.host_str() => {
+                            // Such as `www` for the bare domain: the `.pdf` address has its page.
+                            let page = ok && pdf_path(url) && paged && kind.contains("html");
+                            match page && !response.headers().contains_key("refresh") {
+                                true => Landing::Moved(at),
+                                false => Landing::At(at),
+                            }
+                        }
                         // A `Refresh` header moves the page on, as a redirect would.
-                        _ if ok && kind.contains("html") => {
+                        _ if ok && paged && kind.contains("html") => {
                             if response.headers().contains_key("refresh") {
                                 bail!("{} moves on by itself", short(&at));
                             }
@@ -459,7 +479,7 @@ impl Quiet {
             }
             bail!(too_many(url))
         };
-        match tokio::time::timeout(TOTAL, follow).await {
+        match tokio::time::timeout(within, follow).await {
             Ok(found) => found,
             Err(_) => Err(anyhow!("{} timed out for the quiet client", short(url))),
         }
@@ -491,14 +511,78 @@ fn media_type(header: &str) -> String {
     kind.trim().to_ascii_lowercase()
 }
 
-/// Whether a browser shows a response of this media type in its tab, rather than saving it.
+/// Whether a tab shows a response of this media type as a page, and no download follows: what
+/// Chromium shows (`blink::IsSupportedMimeType`), less a PDF, sound and video, which its tab shows
+/// but a download manager takes.
 fn shown(kind: &str) -> bool {
-    ["text/", "image/", "audio/", "video/"]
-        .iter()
-        .any(|p| kind.starts_with(p))
-        || ["html", "json", "xml", "javascript", "pdf"]
-            .iter()
-            .any(|s| kind.ends_with(s))
+    match kind.split_once('/') {
+        // Text, but what Chromium saves (`kUnsupportedTextTypes`).
+        Some(("text", name)) => ![
+            "calendar",
+            "comma-separated-values",
+            "csv",
+            "directory",
+            "ldif",
+            "ofx",
+            "qif",
+            "rtf",
+            "tab-separated-values",
+            "tsv",
+            "vcalendar",
+            "vcard",
+            "vnd.sun.j2me.app-descriptor",
+            "x-calendar",
+            "x-csv",
+            "x-ms-contact",
+            "x-ms-iqy",
+            "x-ms-odc",
+            "x-ms-rqy",
+            "x-qif",
+            "x-vcalendar",
+            "x-vcard",
+            "x-vcf",
+        ]
+        .contains(&name),
+        Some(("image", name)) => [
+            "apng",
+            "avif",
+            "bmp",
+            "gif",
+            "jpeg",
+            "jpg",
+            "jxl",
+            "pjpeg",
+            "png",
+            "svg+xml",
+            "vnd.microsoft.icon",
+            "webp",
+            "x-icon",
+            "x-png",
+            "x-xbitmap",
+        ]
+        .contains(&name),
+        Some(("application", name)) => {
+            name.ends_with("+json")
+                || [
+                    "atom+xml",
+                    "ecmascript",
+                    "javascript",
+                    "json",
+                    "rss+xml",
+                    "x-ecmascript",
+                    "x-javascript",
+                    "xhtml+xml",
+                    "xml",
+                ]
+                .contains(&name)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `url`'s path ends in `.pdf`.
+pub(crate) fn pdf_path(url: &Url) -> bool {
+    url.path().to_ascii_lowercase().ends_with(".pdf")
 }
 
 fn too_many(url: &Url) -> String {
@@ -513,9 +597,14 @@ fn too_many(url: &Url) -> String {
 pub(crate) enum Landing {
     /// It goes to this address on another host.
     At(Url),
-    /// It answers with a file to download, or with nothing: a browser shows no page of it.
+    /// As `At`, for an address whose path ends in `.pdf`: the target was asked and has HTML at
+    /// such a path.
+    Moved(Url),
+    /// It answers with a PDF.
+    Pdf,
+    /// It answers with another file to download, or with nothing: a browser shows no page of it.
     NoPage,
-    /// A page on its own host.
+    /// A page on its own host. At an address whose path ends in `.pdf`, HTML at such a path.
     Here,
 }
 
@@ -525,17 +614,21 @@ pub(crate) enum Landing {
 pub(crate) struct Anonymous<'a>(&'a Quiet);
 
 impl Anonymous<'_> {
-    /// Where `url` goes, with no session: for a tab the extension closed at an address it wouldn't
-    /// give (ADR 0066, amended). A redirect that leaves `scope` is not followed: its target is the
-    /// answer, and no page is read.
+    /// Where `url` goes, with no session: before a tab of the user's browser opens an address a
+    /// caller gave, so that no file lands in their downloads (ADR 0096), and for a tab the
+    /// extension closed at an address it wouldn't give (ADR 0066, amended). A redirect that leaves
+    /// `scope` is not followed: its target is the answer, and no page is read.
     pub(crate) async fn landing(
         &self,
         url: &Url,
         scope: &Scope,
         walled: &Scope,
         paced: &Mutex<HashMap<String, Instant>>,
+        within: Duration,
     ) -> Result<Landing> {
-        self.0.land_anonymous(url, scope, walled, paced).await
+        self.0
+            .land_anonymous(url, scope, walled, paced, within)
+            .await
     }
 
     /// [`Quiet::fetch_anonymous`].

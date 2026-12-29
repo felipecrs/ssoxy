@@ -31,9 +31,14 @@ name, directly or through the proxy server your system is configured with.
   answers with a web page of its own, the program has the extension open it once more. So a redirect
   is loaded twice when only your signed-in visit gets it, when only the first visit does (a one-time
   link), or when the page makes it with a script or a `<meta>` tag.
-  For a site you haven't allowed the extension answers with an error and opens nothing. Its tabs sit in a tab group named ssoxy at the end
-  of the tab strip, after your own tabs, led by a first tab that says what the group is for. That first tab, and so
-  the group, stay after a read; close the tab to remove them, and the next read makes them again.
+  Before the program has the extension open a page at an address that you or your agent gave, it
+  asks where that address leads with a request of its own: from your computer, with no cookie, and
+  reading only the answer's headers. When it leads to a file, no tab opens, so the browser doesn't
+  save it to your downloads.
+  For a site you haven't allowed the extension answers with an error and opens nothing. Its tabs
+  sit in a tab group named ssoxy at the end of the tab strip, after your own tabs, led by a first
+  tab that says what the group is for. That first tab, and so the group, stay after a read; close
+  the tab to remove them, and the next read makes them again.
   A tab kept for you leaves the group. To find that group the extension asks the browser for the
   groups with that name in the tab's window, and skips one you collapsed or shared; it doesn't
   read or change your other groups. The browser saves every tab group, and tab group sync can

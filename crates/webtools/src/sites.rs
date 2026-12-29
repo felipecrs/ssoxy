@@ -285,6 +285,7 @@ impl Index {
     pub fn load(&self) -> Load {
         Load {
             ready: self.ready.clone(),
+            vetted: true,
             ..Load::default()
         }
     }
@@ -1979,6 +1980,7 @@ impl Site {
             scroll: self.scroll,
             page_request: self.page_request.as_ref().map(|r| r.path.clone()),
             render: self.render,
+            vetted: true,
             ..Load::default()
         }
     }

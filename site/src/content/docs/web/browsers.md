@@ -228,8 +228,10 @@ its pages: `quiet`, `browser`, or both.
   the quiet fetch doesn't start: under `cookies` and `capture`, and under `extension` with
   `render`, a line says so and ssoxy's own browser loads the pages, and under `extension` with no
   `render` nothing is said and every site you haven't allowed waits for your click.
-- Under `extension` with no `render` it is for sites you haven't allowed there, below. When the
-  extension can't be reached the call fails, as above, instead of loading the page another way.
+- Under `extension` with no `render` it is for
+  [keeping files out of your downloads](#files-never-open-in-your-browser) and for sites you haven't
+  allowed there, below. When the extension can't be reached the call fails, as above, instead of
+  loading the page another way.
 - It trusts the certificates your system trusts, besides the Mozilla roots it carries, so a network
   that inspects TLS works when the company's root is installed where the system keeps them
   ([company machines](/guides/company-machines/#proxies-and-tls-inspection)); `SSL_CERT_FILE` and
@@ -238,6 +240,34 @@ its pages: `quiet`, `browser`, or both.
   through to a site: a firewall that lets only the browser out, or a TLS inspection whose root
   isn't in the system's store, makes the quiet fetch fail with a message that says so. Under
   `extension` with no `render` it then waits for your click on every site you haven't allowed.
+
+### Files never open in your browser
+
+A tab that reaches a PDF or another download saves it, and a download manager pops up over what
+you are doing. So before a tab of your browser opens an address that you or your agent gave
+(`fetch`, `probe`, `site draft`, the home page `search_site` reads), ssoxy asks where it leads with
+[the quiet fetch](#the-quiet-fetch): no cookie, the response's headers only, public addresses only,
+and only the redirects the tab may follow.
+
+- A PDF, an attachment, a sound, a video or any other type a tab shows no page of opens no tab. The
+  call fails as `unsupported`, as for a PDF loaded any other way.
+- An address that ends in `.pdf` opens a tab only when there is an HTML page at it, as for a
+  Wikipedia `File:` page. A redirect to a sign-in, an error page or no answer opens none.
+
+The addresses a site's file builds or reads off its results, such as a search's or a hotel's page,
+are not asked about. The question is a request of its own, so a link that works only once is used
+up by it.
+
+A file can still reach your downloads when:
+
+- only your signed-in visit gets it, at an address that doesn't end in `.pdf`;
+- a page starts it itself, with a script, a `<meta>` or `Refresh` redirect, or an embedded frame;
+- its server sends no `Content-Type`, or one a browser has to guess from, such as `*/*`;
+- ssoxy can't ask: `web.quiet` is `false`, a proxy is set, the site is `"browser": "user"`, the
+  address is on your machine or network, or no answer came within 5 seconds. An address that ends
+  in `.pdf` opens no tab then.
+
+([ADR 0096](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0096-no-tab-for-a-file.md).)
 
 ### Sites you haven't allowed in the extension
 
@@ -272,7 +302,8 @@ nothing:
   session, and `"started_by": "ssoxy"` with `["browser"]` is ssoxy's own headless browser with none.
 
 `"web": {"quiet": false}` in the config file turns all of this off, as does a proxy set on your
-machine: then every site you haven't allowed waits for your click.
+machine: then every site you haven't allowed waits for your click, and
+[a file may reach your downloads](#files-never-open-in-your-browser).
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and
