@@ -501,6 +501,52 @@ impl Job {
     }
 }
 
+/// Holds this process to `bytes` of memory, so that the reader of a hostile file dies instead of
+/// taking the machine's. Best effort, and nothing on macOS, which does not enforce `RLIMIT_AS`.
+pub fn cap_memory(bytes: usize) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = bytes;
+        // SAFETY: the new handle goes straight to an OwnedHandle; `limits` outlives the call that
+        // reads it, with its size passed alongside; the current process's handle is always valid.
+        // The limit holds after the handle closes, while the process is in the job.
+        let _ = unsafe {
+            CreateJobObjectW(None, windows::core::PCWSTR::null()).and_then(|job| {
+                let job = OwnedHandle::from_raw_handle(job.0);
+                let handle = HANDLE(job.as_raw_handle());
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                )?;
+                AssignProcessToJobObject(handle, GetCurrentProcess())
+            })
+        };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let limit = libc::rlimit {
+            rlim_cur: bytes as libc::rlim_t,
+            rlim_max: bytes as libc::rlim_t,
+        };
+        // SAFETY: `limit` outlives the call that reads it.
+        unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) };
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = bytes;
+}
+
 /// Why the command did not start, with the fix first since a notification shows only that.
 fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
     if e.kind() != std::io::ErrorKind::NotFound {

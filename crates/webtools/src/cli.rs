@@ -1877,7 +1877,8 @@ fn build(
             .then(|| ssoxy_core::limits::Limits::of(&config))
     }))
     .with_points_value(config.points_value.clone())
-    .with_limits(ssoxy_core::limits::Limits::of(config));
+    .with_limits(ssoxy_core::limits::Limits::of(config))
+    .with_pdf_reader(std::env::current_exe().context("finding ssoxy's own path")?);
     let web = match cookies {
         Some(source) => web.with_cookies(source),
         None => web,

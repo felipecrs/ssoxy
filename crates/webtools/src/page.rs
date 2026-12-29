@@ -1,5 +1,6 @@
 //! A page as the browser rendered it, and the ways a site turns an agent away.
 use crate::browser::Scope;
+use std::sync::Arc;
 use url::Url;
 
 /// The characters (spaces aside) of `main` or `article` text, forms left out, that make a page its
@@ -75,8 +76,21 @@ pub struct Page {
     /// ssoxy's own browser took it. `None` when it was not asked, or the element it asked for was
     /// not there.
     pub shot: Option<Box<Picture>>,
+    /// The bytes of a PDF the quiet client fetched, for its text (ADR 0098). A tab never opens
+    /// on a file (ADR 0096), so a browser gives none.
+    pub pdf: Option<Pdf>,
     /// Read with no session because the extension refused its site (ADR 0066, 0094).
     pub anonymous: bool,
+}
+
+/// A PDF as ssoxy fetched it. Its `Debug` says how large it is, not what it holds.
+#[derive(Clone)]
+pub struct Pdf(pub Arc<Vec<u8>>);
+
+impl std::fmt::Debug for Pdf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes of PDF", self.0.len())
+    }
 }
 
 /// A picture of a page, as ssoxy's own browser took it: the bytes of a PNG or a JPEG, or an
@@ -129,6 +143,7 @@ impl Page {
             tier: Tier::Browser,
             headers: String::new(),
             shot: None,
+            pdf: None,
             anonymous: false,
         }
     }

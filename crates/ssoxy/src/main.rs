@@ -92,6 +92,9 @@ enum Command {
     /// agents used, and the actions it took, with the site, how each ended and how long it took.
     /// It holds no cookie, no query string and no page content. Newest last.
     Log(ssoxy_core::log::view::Args),
+    /// The text of the PDF on standard input: the child ssoxy reads a PDF in.
+    #[command(name = ssoxy_webtools::pdf::COMMAND, hide = true)]
+    PdfText,
 }
 
 #[derive(Args, Debug)]
@@ -516,6 +519,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             ssoxy_tui::Opened::NoTerminal(why) => bail_usage!("{why}"),
         },
         Command::Log(args) => ssoxy_core::log::view::command(args),
+        Command::PdfText => Ok(ssoxy_webtools::pdf::child()),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Schema(cmd) => {
             let mut cli = Cli::command();

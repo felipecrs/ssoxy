@@ -17,3 +17,9 @@ rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"
 # https://doc.rust-lang.org/cargo/reference/config.html#registryglobal-min-publish-age
 [registry]
 global-min-publish-age = "3 days"
+
+# The macOS linker warns once a binary's unwind tables pass 16 MB (`__eh_frame section too large`),
+# which a debug build of ssoxy does since pdf_oxide (ADR 0098). It only costs panic unwinding some
+# speed, and CI turns warnings into errors.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-A", "linker_messages"]

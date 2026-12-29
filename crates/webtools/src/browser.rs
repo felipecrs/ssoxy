@@ -1093,6 +1093,13 @@ impl Browser {
         self.landing(url, load, crate::quiet::TOTAL).await
     }
 
+    /// The PDF at `url`, fetched by ssoxy with no session for the extension's path, where a tab
+    /// would download it (ADR 0096, 0098).
+    async fn pdf(&self, url: &Url, load: &Load) -> Result<Page> {
+        let client = self.anonymous_quiet().ok_or_else(|| a_pdf(url))?;
+        client.fetch(url, load, &self.paced).await
+    }
+
     /// The page at `url` with no session, for a site the extension refused (ADR 0066, 0094): from
     /// the quiet client, or from [`Browser::sessionless`] when the page needs its scripts.
     /// `Err(None)` when `load` may not go without the session, else why what came back is no
@@ -1174,6 +1181,9 @@ impl Browser {
             true => None,
             false => {
                 let seen = self.landing(url, load, crate::quiet::LOOK).await;
+                if seen == Some(Landing::Pdf) {
+                    return self.pdf(url, load).await;
+                }
                 let asked = load.lookup && self.quiet_version().is_some();
                 if let Some(f) = a_file(url, seen.as_ref(), asked) {
                     return Err(f.into());
@@ -1190,6 +1200,8 @@ impl Browser {
         };
         let v = match read_tab(read, landing).await? {
             Ok(v) => v,
+            // The tab was closed on a file the look had not found, such as after a slow look.
+            Err(Some(Landing::Pdf)) => return self.pdf(url, load).await,
             Err(landing) => return Err(hidden_hop(url, load, landing)),
         };
         let mut page = page_from(&v, url);
@@ -1386,17 +1398,20 @@ fn no_page(url: &Url) -> Failure {
     .agent("Use another source, or a tool that downloads files.")
 }
 
-/// A PDF, which ssoxy web can't read.
+/// A PDF whose bytes ssoxy does not hold, so there is no text of it to give (ADR 0098).
 pub(crate) fn a_pdf(url: &Url) -> Failure {
     Failure::new(
         Code::Unsupported,
         format!(
-            "{} is a PDF, which ssoxy web cannot read yet",
+            "{} is a PDF ssoxy could not fetch itself",
             crate::page::short(url.as_str())
         ),
     )
     .host(url.host_str().unwrap_or_default())
-    .agent("Read it with a tool that reads PDFs, or use another source.")
+    .agent(
+        "ssoxy reads a PDF its quiet client fetched: not with `web.quiet` off or behind a proxy, \
+         and not one a browser loaded. Read it with another tool, or use another source.",
+    )
 }
 
 /// Why no tab of the user's browser opens `url`, by what a look with no session found there
@@ -1404,9 +1419,9 @@ pub(crate) fn a_pdf(url: &Url) -> Failure {
 /// whether there was anyone to ask.
 fn a_file(url: &Url, seen: Option<&Landing>, asked: bool) -> Option<Failure> {
     match seen {
-        Some(Landing::Pdf) => Some(a_pdf(url)),
         Some(Landing::NoPage) => Some(no_page(url)),
-        Some(Landing::Here | Landing::Moved(_)) => None,
+        // A PDF was fetched by now (`Browser::pdf`).
+        Some(Landing::Pdf | Landing::Here | Landing::Moved(_)) => None,
         // A sign-in may stand in front of the file, or there was no look to tell.
         _ if crate::quiet::pdf_path(url) => {
             let found = match asked {
@@ -1755,6 +1770,7 @@ fn page_from(v: &Value, asked: &Url) -> Page {
         tier: Tier::Browser,
         headers: String::new(),
         shot: None,
+        pdf: None,
         anonymous: false,
     }
 }
@@ -3506,8 +3522,13 @@ pub(crate) mod tests {
                     // `/page`, `/signin` and `/wiki/File:…pdf`: pages.
                     _ => kind("text/html; charset=utf-8"),
                 };
+                let body = match extra.contains("application/pdf") {
+                    true => "%PDF-1.7",
+                    false => "",
+                };
                 let out = format!(
-                    "HTTP/1.1 {status}\r\n{extra}Connection: close\r\nContent-Length: 0\r\n\r\n"
+                    "HTTP/1.1 {status}\r\n{extra}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
                 );
                 let _ = tcp.write_all(out.as_bytes()).await;
             }
@@ -3535,10 +3556,18 @@ pub(crate) mod tests {
         };
         // With no host listening, what would have opened a tab fails as `Other`.
         let opened = |f: &Failure| f.code == Code::Other;
+        // A PDF is fetched by ssoxy itself, with no tab (ADR 0098).
         for path in ["/doc.pdf", "/pdf", "/lit"] {
-            let f = open(path, false, true).await;
-            assert_eq!(f.code, Code::Unsupported, "{path}: {f:?}");
-            assert!(f.message.contains("is a PDF"), "{path}: {f:?}");
+            let url = at(path);
+            let load = Load {
+                scope: Scope::new(["127.0.0.1".to_owned()]),
+                isolated: true,
+                lookup: true,
+                ..Load::default()
+            };
+            let page = fresh().open_once(&url, &load).await.unwrap();
+            let pdf = page.pdf.expect(path);
+            assert_eq!(pdf.0.as_slice(), b"%PDF-1.7", "{path}");
         }
         for path in ["/sheet", "/clip", "/scan", "/blob", "/save"] {
             let f = open(path, false, true).await;

@@ -110,6 +110,8 @@ pub fn begin(cli: &Cli) -> Option<Note> {
         ),
         // The host's own hook: it runs before every page fetch and must stay quick and silent.
         // The dashboard reads ssoxy's own state; what it changes it writes as `tui` lines itself.
+        // A step of the fetch that started it, which has its own line.
+        Command::PdfText => return None,
         Command::Schema(_) | Command::Log(_) | Command::Hook(_) | Command::Tui => return None,
     };
     // A worker's lines are the relay's: the same `at`, so that the dashboard takes them for one

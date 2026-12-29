@@ -757,6 +757,13 @@ client, that runs the site's code. All of that browser's connections go through 
 that resolves names itself and connects only to public addresses, by the same ranges, WebRTC sends
 no UDP past it, and a browser that isn't using it loads nothing.
 
+A PDF is downloaded by the quiet client, never in a tab: with no session under the extension, and
+as a page is under `cookies` and `capture`. Its text comes from a library that parses the file in a
+child process (`ssoxy pdf-text`) with limits on size, time and, on Windows and Linux, memory, so
+that a file made to crash or exhaust the parser ends only that process
+([ADR 0098](docs/adr/0098-pdf-text.md)). The process runs as your user with no sandbox: a flaw in
+the library that runs code would run it there. The text is content a page wrote, like any other.
+
 Pages of a site the user's own browser would have to open (`"browser": "user"`), an action's pages
 and a site whose entry says its results need the user signed in (`"sign_in": true`) never load
 without the session. The quiet client also follows the redirects of an address whose tab the
