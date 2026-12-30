@@ -30,9 +30,9 @@
     "ssoxy": "0.21.0"
   },
   "comparemania_promos": {
-    "status": "broken",
+    "status": "works",
     "checked": "2026-12-30",
-    "ssoxy": "0.21.0"
+    "ssoxy": "0.0.0-development"
   },
   "duckduckgo": {
     "status": "works",

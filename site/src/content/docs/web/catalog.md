@@ -58,7 +58,7 @@ Tools: `search_promos`, `ssoxy web promos`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
-| [CompareMania](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/comparemania.jsonc) (`comparemania_promos`) | www.comparemania.com.br | yes | yes | broken | 2026-12-30 |
+| [CompareMania](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/comparemania.jsonc) (`comparemania_promos`) | www.comparemania.com.br | yes | yes | works | 2026-12-30 |
 
 ## Cashback
 
