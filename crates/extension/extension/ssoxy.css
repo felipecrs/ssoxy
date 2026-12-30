@@ -91,3 +91,16 @@ ol.steps li::marker { font-weight: 600; color: var(--muted); }
 #requested ul.sites { max-height: 12em; }
 #requested ul.sites li { align-items: center; }
 #requested ul.sites li button { flex: none; }
+
+/* Motion, only for those who haven't asked for less: the connection's dot turns to its color and
+   pulses while it isn't known, and what a redraw adds (`.new`) fades in, tinted for a moment so the
+   eye finds it. Color and opacity only: nothing moves under a click, and nothing waits for it. No
+   View Transitions, since the page takes no click while one runs. */
+@media (prefers-reduced-motion: no-preference) {
+  .dot { transition: background-color .4s; }
+  @starting-style { .dot.ok, .dot.warn, .dot.bad { background-color: var(--muted); } }
+  .dot.wait { animation: pulse .8s ease-in-out infinite alternate; }
+  @keyframes pulse { to { opacity: .25; } }
+  .new { transition: opacity .2s ease-out, background-color 1.5s ease-in; }
+  @starting-style { .new { opacity: 0; background-color: color-mix(in srgb, var(--link) 30%, transparent); } }
+}
