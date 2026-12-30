@@ -106,12 +106,6 @@
       "allowedVersions": "<0.35"
     },
     {
-      "description": "TODO: remove once https://github.com/felipecrs/ssoxy/issues/315 is done: the SSO lab's e2e job stays on ubuntu-24.04, because the binary it builds needs glibc 2.43 and runs in a container with 2.41",
-      "matchFileNames": [".github/workflows/e2e-sso.yml"],
-      "matchDepNames": ["ubuntu"],
-      "enabled": false
-    },
-    {
       "description": "The e2e Windows VM's image updates on its own. It is not held for Monday, it has its own PR instead of the weekly group, it comes first when Renovate has to ration PRs, and it merges itself once required-checks-passed is green, which for a change under e2e/ includes the VM suite booting the new image. The three days above still apply: Docker Hub dates the tag",
       "matchFileNames": ["e2e/src/consts.rs"],
       "groupName": null,
