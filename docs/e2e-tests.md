@@ -305,10 +305,10 @@ SSOXY_LAB_BROWSER=firefox mise run e2e:sso         # logged in with Firefox, rea
 
 On Windows the task builds `ssoxy` for Linux in WSL, with the same target directory as [the
 Wayland cases](#linux-wayland), and drives Docker in WSL; on Linux it does both directly. It builds
-it against the build host's glibc, so that glibc must be no newer than the client's (Debian trixie,
-2.41). It starts the lab, runs the client container, and takes the lab down with its volumes
-afterwards, even when a scenario fails. Runs share the lab, so a second run refuses to start while
-one is running. When one fails, it first saves every container's log to
+it as the release does, with zig against glibc 2.28 (the `build:linux` task), so the build host's
+glibc may be newer than the client's. It starts the lab, runs the client container, and takes the
+lab down with its volumes afterwards, even when a scenario fails. Runs share the lab, so a second
+run refuses to start while one is running. When one fails, it first saves every container's log to
 `target/e2e-sso-logs/lab.log`, which CI uploads. CI runs the default scenarios in the e2e-sso
 workflow on an Ubuntu runner, which ci.yaml calls for pull requests and master pushes that touch
 core, the cookies method, the `ssoxy` crate, the lab or the xtask, and the Grafanas' again with Firefox.
