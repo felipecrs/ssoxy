@@ -19,7 +19,8 @@ Two other causes were checked in Chromium's source and don't apply. A tab is fro
 default), and a loading page can't be frozen. A hidden tab is not discarded in its first 10 minutes.
 
 Evidence: headless Chrome 159 on Windows 11, 16 logical cores, four `readPage` at once of a local
-320 KB page whose script takes 0.5 s, three runs each time (2026-12-30).
+320 KB page whose script takes 0.5 s, two rounds of the four with the cores free and nine in each
+busy row (2026-12-30).
 
 | Cores | Reads | Stalled | Time per read |
 |---|---|---|---|
@@ -28,16 +29,27 @@ Evidence: headless Chrome 159 on Windows 11, 16 logical cores, four `readPage` a
 | Busy, with the change below | 36 | 0 | 1.1 to 2.4 s, median 1.7 s |
 
 "Busy" is 8 busy processes on top of builds already using about 80% of the CPU. The two busy rows
-ran in turns, three times each. In the last row the host's own code ran against the lab's browser.
+ran in turns, three rounds a turn. In the last row the host's own code ran against the lab's browser.
 In a running Brave Origin 159 on Windows 11, every page renderer was a direct child of the browser,
 at the idle class with EcoQoS, which is what the change looks for.
 
 ## Decision
 
 While a page request (`read`, `act`) waits for the extension, the native messaging host raises to
-`NORMAL_PRIORITY_CLASS` the child processes of the browser that are at the idle class with EcoQoS,
-looking again every 200 ms. When no request waits, or the host ends, those still at the normal class
-with EcoQoS go back to idle. A tab that Chromium shows meanwhile loses EcoQoS and is left as it is.
+`NORMAL_PRIORITY_CLASS` the child processes of the browser that are at the idle class with EcoQoS
+and run the browser's own executable, looking again every 200 ms. When no request waits, or the host
+ends, those still at the normal class with EcoQoS go back to idle.
+
+Chromium's child processes on Windows run the browser's executable
+([`GetChildPath`](https://github.com/chromium/chromium/blob/159.0.8154.113/content/browser/child_process_host_impl.cc)),
+and every child of the running Brave and Edge here did (2026-12-30). So a process running another
+program is left alone: an app the browser started, an orphan whose parent's ID the browser now has,
+or what a shell runs when that, not a browser, started the host.
+
+With Chromium's default features, a tab it shows meanwhile loses EcoQoS and is left as it is. With
+[`kUserVisibleProcessPriority`](https://github.com/chromium/chromium/blob/159.0.8154.113/content/browser/renderer_host/render_process_host_impl.cc)
+on (off by default), Chromium can put a process at the normal class with EcoQoS, which looks like
+one the host raised, so the host would put it back to idle until Chromium next sets its priority.
 
 The host does it because it is a child of the browser, runs outside the sandbox and ships in the
 binary, so it works with every installed extension. No extension call raises a hidden tab's

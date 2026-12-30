@@ -106,7 +106,7 @@ pub fn launcher() -> Option<(u32, PathBuf)> {
     // The host, the cmd.exe, the browser.
     for _ in 0..2 {
         pid = *parents.get(&pid)?;
-        let exe = image(pid)?;
+        let exe = image(&open(pid, 0)?)?;
         if !exe.file_name()?.eq_ignore_ascii_case("cmd.exe") {
             return Some((pid, exe));
         }
@@ -114,12 +114,13 @@ pub fn launcher() -> Option<(u32, PathBuf)> {
     None
 }
 
-/// The processes of the browser that runs as `browser` which [`Raised::raise`] put at the normal
-/// priority class, by ID. Chromium runs the renderer of a background tab at the idle class with
-/// EcoQoS (`Process::SetPriority` in its `base/process/process_win.cc`), so while every core is
+/// The processes of the browser that runs `exe` as `browser` which [`Raised::raise`] put at the
+/// normal priority class, by ID. Chromium runs the renderer of a background tab at the idle class
+/// with EcoQoS (`Process::SetPriority` in its `base/process/process_win.cc`), so while every core is
 /// busy it gets almost no CPU and a read of the tab times out (ADR 0100).
 struct Raised {
     browser: u32,
+    exe: PathBuf,
     processes: HashMap<u32, OwnedHandle>,
 }
 
@@ -130,7 +131,12 @@ impl Raised {
         let children = parents().into_iter().flatten();
         for (pid, _) in children.filter(|&(_, parent)| parent == self.browser) {
             // Looked at each time: a tab shown and hidden again is back at the idle class.
+            // Chromium's processes run its own executable. A child that runs another one is an app
+            // it started, an orphan whose parent's ID it now has, or what a shell that started the
+            // host runs.
             if let Some(process) = open(pid, PROCESS_SET_INFORMATION)
+                && image(&process)
+                    .is_some_and(|exe| exe.as_os_str().eq_ignore_ascii_case(&self.exe))
                 && background_class(&process) == Some(IDLE_PRIORITY_CLASS)
                 && set_class(&process, NORMAL_PRIORITY_CLASS)
             {
@@ -139,8 +145,8 @@ impl Raised {
         }
     }
 
-    /// Puts back what [`Raised::raise`] took, except where Chromium has set the process since: it
-    /// takes EcoQoS off a tab it shows, and that one stays as it is.
+    /// Puts back what [`Raised::raise`] took, except where Chromium has set the process since: with
+    /// its default features it takes EcoQoS off a tab it shows, and that one stays as it is.
     fn lower(&mut self) {
         for (_, process) in self.processes.drain() {
             if background_class(&process) == Some(NORMAL_PRIORITY_CLASS) {
@@ -159,12 +165,13 @@ impl Drop for Raised {
 /// Keeps the background processes of the browser `browser` raised while `pages` counts a page
 /// request under way, and puts them back when it counts none, or when this is dropped. With no
 /// browser to look at, it waits for ever.
-pub async fn raise_while(mut pages: watch::Receiver<usize>, browser: Option<u32>) {
-    let Some(browser) = browser else {
+pub async fn raise_while(mut pages: watch::Receiver<usize>, browser: Option<(u32, PathBuf)>) {
+    let Some((browser, exe)) = browser else {
         return std::future::pending().await;
     };
     let mut raised = Raised {
         browser,
+        exe,
         processes: HashMap::new(),
     };
     loop {
@@ -186,8 +193,9 @@ pub async fn raise_while(mut pages: watch::Receiver<usize>, browser: Option<u32>
     }
 }
 
-/// The priority class of `process` when it has EcoQoS on, which Chromium sets on a process it
-/// holds in the background (Windows 11 22H2 and later), and on no other.
+/// The priority class of `process` when it has EcoQoS on, which Chromium, with its default
+/// features, sets on a process it holds in the background (Windows 11 22H2 and later) and on no
+/// other.
 fn background_class(process: &OwnedHandle) -> Option<u32> {
     let mut state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -244,9 +252,8 @@ fn parents() -> Option<std::collections::HashMap<u32, u32>> {
     }
 }
 
-/// The executable `pid` runs, if Windows says.
-fn image(pid: u32) -> Option<PathBuf> {
-    let process = open(pid, 0)?;
+/// The executable `process` runs, if Windows says.
+fn image(process: &OwnedHandle) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: the handle is open, and the call is given the buffer's length.
@@ -269,8 +276,12 @@ mod tests {
         /// One at the idle class, with EcoQoS when `eco`: with it, as Chromium leaves a tab in the
         /// background.
         fn idle(eco: bool) -> Self {
-            let child = Command::new("cmd")
-                .args(["/d", "/c", "pause"])
+            Self::of(&["cmd", "/d", "/c", "pause"], eco)
+        }
+
+        fn of(command: &[&str], eco: bool) -> Self {
+            let child = Command::new(command[0])
+                .args(&command[1..])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
@@ -329,12 +340,17 @@ mod tests {
         let (hidden, shown) = (Renderer::idle(true), Renderer::idle(true));
         // Idle for a reason of its own, not Chromium's background.
         let other = Renderer::idle(false);
+        // Another program the browser started.
+        let app = Renderer::of(&["findstr", "x"], true);
         let pages = watch::Sender::new(0);
-        let task = tokio::spawn(raise_while(pages.subscribe(), Some(std::process::id())));
+        // `cmd` stands for the browser's executable.
+        let browser = (std::process::id(), image(&hidden.1).unwrap());
+        let task = tokio::spawn(raise_while(pages.subscribe(), Some(browser)));
         pages.send_replace(1);
         hidden.until(NORMAL_PRIORITY_CLASS).await;
         shown.until(NORMAL_PRIORITY_CLASS).await;
         assert_eq!(other.class(), IDLE_PRIORITY_CLASS);
+        assert_eq!(app.class(), IDLE_PRIORITY_CLASS);
         // Chromium shows a tab: it takes EcoQoS off, and the class is its own from then.
         shown.eco(false);
         pages.send_replace(0);

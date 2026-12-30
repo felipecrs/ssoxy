@@ -193,10 +193,7 @@ async fn serve() -> Result<()> {
     let pending = Pending::default();
     // Windows runs a background tab at the idle class: raised while a page is read (ADR 0100).
     #[cfg(windows)]
-    let priorities = crate::win::raise_while(
-        serving.pages.subscribe(),
-        crate::win::launcher().map(|(browser, _)| browser),
-    );
+    let priorities = crate::win::raise_while(serving.pages.subscribe(), crate::win::launcher());
     #[cfg(not(windows))]
     let priorities = std::future::pending::<()>();
     // Dropping `priorities` puts them back, so it is a branch here and not a task of its own.
