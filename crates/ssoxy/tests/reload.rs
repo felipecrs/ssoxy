@@ -216,6 +216,25 @@ fn a_changed_config_reaches_a_running_server_and_a_broken_one_does_not() {
     assert!(status.success(), "{status}");
 }
 
+/// A host of MCP 2026-07-28 sends no `initialize`, and its server then refuses any request without
+/// the per-request `_meta`: the relay's question too.
+#[test]
+fn a_server_whose_host_sends_no_initialize_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::web_mcp(Path::new(BIN), dir.path());
+    let meta = json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}}});
+    let found = host.call(1, "server/discover", meta.clone());
+    assert!(found["result"].is_object(), "{found}");
+    host.config(r#"{ "method": "cookies", "allow": ["a.example"] }"#);
+    host.said("reloaded: the server runs the new config now");
+    assert!(tools(&host.call(2, "tools/list", meta)) > 5);
+    // Swapped again, and the host leaves before the new server hears from it: a clean end too.
+    host.config(r#"{ "method": "cookies", "lang": "pt-BR" }"#);
+    host.said_times("runs the new config now", 2);
+    assert!(host.close().success());
+}
+
 /// A new program on disk is run: the file the host started is replaced, and the next worker is it.
 #[test]
 fn a_program_replaced_on_disk_is_run_by_the_server_that_keeps_running() {

@@ -394,6 +394,12 @@ fn head(line: &str) -> Option<Head> {
     serde_json::from_str(line).ok()
 }
 
+/// The id a `notifications/cancelled` takes back: nobody answers that request.
+fn cancelled(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    v.pointer("/params/requestId").map(Value::to_string)
+}
+
 /// A request that stays open for the life of a stream: the relay does not wait for it, and sends
 /// it again to the next worker.
 fn is_long(method: &str) -> bool {
@@ -532,9 +538,8 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
                         .insert(id.to_string(), (line.clone(), false));
                 }
                 (Some("notifications/cancelled"), None) => {
-                    let id = serde_json::from_str::<Value>(&line).ok();
-                    if let Some(id) = id.and_then(|v| v.pointer("/params/requestId").cloned()) {
-                        self.flight.host.remove(&id.to_string());
+                    if let Some(id) = cancelled(&line) {
+                        self.flight.host.remove(&id);
                     }
                 }
                 (Some("notifications/initialized"), None) => {
@@ -559,17 +564,22 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
 
     fn worker_said(&mut self, line: String) {
         if let Some(h) = head(&line) {
-            match (h.method.is_some(), h.id) {
+            match (h.method.as_deref(), h.id) {
                 (_, Some(Value::String(id))) if id.starts_with(PRIVATE) => {
                     if id == ASK_ID {
                         self.answered(&line);
                     }
                     return;
                 }
-                (true, Some(id)) => {
+                (Some("notifications/cancelled"), None) => {
+                    if let Some(id) = cancelled(&line) {
+                        self.flight.worker.remove(&id);
+                    }
+                }
+                (Some(_), Some(id)) => {
                     self.flight.worker.insert(id.to_string());
                 }
-                (false, Some(id)) => {
+                (None, Some(id)) => {
                     if self.hs.init.as_ref().is_some_and(|(_, init)| *init == id) {
                         self.hs.listed = announces_tools(&line);
                     }
@@ -812,7 +822,12 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
         if self.ask.is_some() || !ready || !self.host_open || !self.flight.idle() {
             return;
         }
-        let ask = json!({"jsonrpc": "2.0", "id": ASK_ID, "method": HANDOVER, "params": {}});
+        // A session with no `initialize` (MCP 2026-07-28) refuses a request without this `_meta`,
+        // and one that had it takes it too.
+        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}});
+        let ask = json!({"jsonrpc": "2.0", "id": ASK_ID, "method": HANDOVER,
+            "params": {"_meta": meta}});
         self.cur.send(ask.to_string());
         self.ask = Some(Ask {
             since: Instant::now(),
@@ -1110,6 +1125,9 @@ mod tests {
         slow: Option<Arc<Notify>>,
         /// It says it tells the host when its tools change.
         lists: bool,
+        /// During a call it asks the host something and takes the question back, as an
+        /// elicitation that times out does.
+        withdraws: bool,
         /// It ends with 70 when this is told.
         dies: Option<Arc<Notify>>,
         /// After its stdin closes, it ends only when this is told.
@@ -1125,6 +1143,7 @@ mod tests {
             holds: None,
             slow: None,
             lists: false,
+            withdraws: false,
             dies: None,
             lingers: None,
         }
@@ -1203,6 +1222,13 @@ mod tests {
                         Some("tools/call") => {
                             if let Some(slow) = &m.slow {
                                 slow.notified().await;
+                            }
+                            if m.withdraws {
+                                let ask = json!({"jsonrpc": "2.0", "id": 0, "method": "elicitation/create"});
+                                let back = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                    "params": {"requestId": 0}});
+                                let _ = tx.send(Event::Line(ask.to_string()));
+                                let _ = tx.send(Event::Line(back.to_string()));
                             }
                             Some(reply(json!({"worker": m.name})))
                         }
@@ -1598,6 +1624,25 @@ mod tests {
             (&answer["id"], &answer["result"]["worker"]),
             (&json!(5), &json!("one"))
         );
+        r.looks(4).await;
+        assert_eq!(r.call(6).await["result"]["worker"], "two");
+    }
+
+    /// The host never answers a question the server took back: it is not in flight.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_the_worker_took_back_does_not_keep_the_swap_waiting() {
+        let one = Mood {
+            withdraws: true,
+            ..mood("one")
+        };
+        let mut r = rig([one, mood("two")]);
+        r.begin().await;
+        r.say(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call"}))
+            .await;
+        assert_eq!(r.heard().await["method"], "elicitation/create");
+        assert_eq!(r.heard().await["method"], "notifications/cancelled");
+        assert_eq!(r.heard().await["result"]["worker"], "one");
+        r.files.set(1);
         r.looks(4).await;
         assert_eq!(r.call(6).await["result"]["worker"], "two");
     }

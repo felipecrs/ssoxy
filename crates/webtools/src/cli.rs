@@ -745,12 +745,13 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                         server
                     }
                 };
-                server
-                    .serve(rmcp::transport::stdio())
-                    .await
-                    .context("starting the MCP server")?
-                    .waiting()
-                    .await?;
+                let running = match server.serve(rmcp::transport::stdio()).await {
+                    // stdin closed before a request that begins a session, as for the server a
+                    // relay swapped in and its host then never spoke to (ADR 0084): an end.
+                    Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => return Ok(0),
+                    running => running.context("starting the MCP server")?,
+                };
+                running.waiting().await?;
                 Ok(0)
             })
             .await

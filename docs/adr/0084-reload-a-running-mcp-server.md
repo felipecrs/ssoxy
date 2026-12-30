@@ -69,8 +69,14 @@ The process the host starts becomes a relay, and the server runs as its child.
   is killed, and the first goes on. The start is tried again 10 s and then 20 s later, three tries
   in all, and then not until the files change: a program just written may be held by a scanner for
   a moment. It is said once when it first fails and once when it is given up, and logged once.
-- When the second is ready and nothing is in flight in either direction, the relay asks the first
-  with a request of its own, `ssoxy/handover` (id `ssoxy:handover`, never a host's). The worker
+  With no `initialize` to replay, the second worker is sent a `ping`, which begins no session in
+  rmcp: a web server whose stdin closes before a request does ends with 0, not as a failure.
+- When the second is ready and nothing is in flight in either direction (a request its sender took
+  back with `notifications/cancelled` is not), the relay asks the first with a request of its own,
+  `ssoxy/handover` (id `ssoxy:handover`, never a host's). It carries the per-request `_meta` of MCP
+  2026-07-28: a host of that version sends no `initialize`, and rmcp then refuses a request without
+  it, so such a server was never replaced (up to 0.22.0, whose relays stay that way until their
+  host restarts them). A session begun with `initialize` takes the `_meta` too. The worker
   answers whether it is idle: the web server has no call running, no task and no plan waiting for a
   person, and no finished task whose result the host has not read (rmcp keeps one for the host's
   `tasks/get`, nothing else has it, and it drops it a time limit after the call ended: 25 minutes
