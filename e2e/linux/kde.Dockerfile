@@ -21,15 +21,4 @@ ENV SSOXY_E2E_USER=abc
 # grep fails the build if a new image no longer has that line.
 RUN grep -q '^dbus-run-session .* > /dev/null 2>&1$' /defaults/startwm_wayland.sh \
   && sed -i '/^dbus-run-session /s|> /dev/null 2>&1$|>> "$XDG_RUNTIME_DIR/session.log" 2>\&1|' /defaults/startwm_wayland.sh
-# user.py answers the portal's dialog through its accessibility tree, and a Qt application joins the
-# accessibility bus only while accessibility is on, or with this variable. Turning it on for the
-# whole session would put every browser the tests start on the bus too, and hide what ssoxy itself
-# must do to get there, so only KDE's portal gets it, from its D-Bus service file, at its first start.
-# Never restart the portal once the desktop is up: the first request after a restart can reach the old
-# process's bus name, or the new one before it knows KWin's screencast protocol, and both fail with
-# "Portal request didn't succeed with no information". The grep fails the build if a new image starts
-# the portal another way.
-RUN f=/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.kde.service \
-  && grep -q '^Exec=/' "$f" \
-  && sed -i 's|^Exec=|Exec=/usr/bin/env QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 |' "$f"
 COPY in-session.sh user.py /usr/local/bin/
