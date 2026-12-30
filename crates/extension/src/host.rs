@@ -22,7 +22,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 
@@ -87,6 +87,24 @@ struct Serving {
     status: Value,
     /// The answer to every other request, when the extension can't be served.
     refusal: Option<Value>,
+    /// How many page requests (`read`, `act`) wait for the extension.
+    pages: watch::Sender<usize>,
+}
+
+/// One page request under way, counted until it is dropped.
+struct PageRequest<'a>(&'a watch::Sender<usize>);
+
+impl<'a> PageRequest<'a> {
+    fn new(pages: &'a watch::Sender<usize>) -> Self {
+        pages.send_modify(|n| *n += 1);
+        Self(pages)
+    }
+}
+
+impl Drop for PageRequest<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
 }
 
 /// An error answer: `code` is what ssoxy and the extension match, `text` what a person reads.
@@ -165,6 +183,7 @@ async fn serve() -> Result<()> {
     };
     out.send(first).await?;
     let serving = Arc::new(Serving {
+        pages: watch::Sender::new(0),
         status: json!({
             "type": "status", "protocol": PROTOCOL, "version": VERSION, "browser": served,
             "extension": { "protocol": hello.protocol, "version": hello.version },
@@ -172,9 +191,19 @@ async fn serve() -> Result<()> {
         refusal: why.map(|text| error(code::PROTOCOL_MISMATCH, text)),
     });
     let pending = Pending::default();
+    // Windows runs a background tab at the idle class: raised while a page is read (ADR 0100).
+    #[cfg(windows)]
+    let priorities = crate::win::raise_while(
+        serving.pages.subscribe(),
+        crate::win::launcher().map(|(browser, _)| browser),
+    );
+    #[cfg(not(windows))]
+    let priorities = std::future::pending::<()>();
+    // Dropping `priorities` puts them back, so it is a branch here and not a task of its own.
     tokio::select! {
         r = read_answers(frames, pending.clone()) => r,
         r = accept(listener, pending, out, serving) => r,
+        () = priorities => Ok(()),
     }
 }
 
@@ -184,7 +213,7 @@ async fn serve() -> Result<()> {
 fn launcher_exe() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {
-        crate::win::launcher_exe()
+        crate::win::launcher().map(|(_, exe)| exe)
     }
     #[cfg(target_os = "linux")]
     {
@@ -371,6 +400,7 @@ async fn ask(
     if request["prompt"] == true {
         message["prompt"] = json!(true);
     }
+    let _page = (kind != "cookies").then(|| PageRequest::new(&serving.pages));
     let (answer, answered) = oneshot::channel();
     pending.lock().unwrap().insert(id, answer);
     if out.send(message).await.is_ok()
@@ -712,6 +742,7 @@ mod ask_tests {
         Serving {
             status: json!({ "type": "status", "protocol": PROTOCOL }),
             refusal,
+            pages: watch::Sender::new(0),
         }
     }
 
@@ -720,6 +751,8 @@ mod ask_tests {
         let (out, mut sent) = mpsc::channel(1);
         let pending = Pending::default();
         let waiting = pending.clone();
+        let s = serving(None);
+        let pages = s.pages.subscribe();
         tokio::spawn(async move {
             for (id, want, answer) in [
                 (
@@ -750,6 +783,9 @@ mod ask_tests {
                 ),
             ] {
                 assert_eq!(sent.recv().await.unwrap(), want);
+                // A page request is counted while it waits, for its tab's priority (ADR 0100).
+                let page = usize::from(want["type"] != "cookies");
+                assert_eq!(*pages.borrow(), page, "{want}");
                 waiting
                     .lock()
                     .unwrap()
@@ -759,7 +795,6 @@ mod ask_tests {
                     .unwrap();
             }
         });
-        let s = serving(None);
         let body = br#"{"type": "act", "act": {"op": "read", "run": 3, "tab": 3}}"#;
         assert_eq!(
             ask(body, 7, &pending, &out, &s).await,
