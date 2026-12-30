@@ -39,9 +39,10 @@ if ! pgrep -u "$(id -u)" -f /usr/local/bin/user.py >/dev/null; then
   # with the variable below. Turning it on for the whole session would put every browser the tests
   # start on the bus, and hide what ssoxy itself must do to get there.
   # A test that asks too early fails with "Portal request didn't succeed with no information".
-  # TODO: drop the wait once xdg-desktop-portal-kde waits for the compositor, and the restart for the
-  # display once webtop sets it before KWin starts; neither is reported yet (the user has to file
-  # them, at bugs.kde.org and linuxserver/docker-webtop).
+  # TODO: drop the wait once xdg-desktop-portal-kde waits for the compositor. Once webtop tells D-Bus
+  # the display before KWin starts anything, the restart is only for the variable, which could then go
+  # in the portal's D-Bus service file. Neither is reported yet (the user has to file them, at
+  # bugs.kde.org and linuxserver/docker-webtop).
   if [ "$XDG_CURRENT_DESKTOP" = KDE ]; then
     dbus-update-activation-environment QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
     # The frontend too, which could still hold the old KDE portal's bus name. By path: pgrep -x
