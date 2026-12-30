@@ -177,6 +177,7 @@ const show = () => { document.getElementById('log').textContent = JSON.stringify
 addEventListener('scroll', () => { seen.scrolls++; show() });
 for (const t of ['pointermove', 'mousemove', 'pointerover']) addEventListener(t, () => { seen.moves++; show() });
 for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) document.getElementById('b').addEventListener(type, (e) => {
+  if (type === 'click') queueMicrotask(() => { seen.after = document.getAnimations().length; show() });
   seen.events.push({ type, rings: document.getAnimations().length, style: e.currentTarget.getAttribute('style'), trusted: e.isTrusted, active: navigator.userActivation.isActive, used: navigator.userActivation.hasBeenActive,
     at: Math.round(e.timeStamp), nativeOpen: String(window.open).includes('[native code]'),
     ssoxy: Object.getOwnPropertyNames(window).filter((n) => n.startsWith('ssoxy')).length });
@@ -1620,13 +1621,14 @@ async fn what_a_page_sees_of_a_read_and_a_click() {
   await chrome.tabs.update(tab, { active: true });
   await until(async () => (await chrome.scripting.executeScript({ target: { tabId: tab }, func: () => document.visibilityState }))[0].result === "visible");
   await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#b", text: null }, text: "Add", leaves: false });
-  const watched = seen(await page()).events.slice(-5);
+  const again = seen(await page());
+  const watched = again.events.slice(-5);
   await act({ op: "close", run });
 
   const front = await chrome.tabs.create({ url: "BASE/see", active: true });
   let log = null;
   await until(async () => (log = (await chrome.scripting.executeScript({ target: { tabId: front.id }, func: () => document.getElementById("done") && document.getElementById("log").textContent }).catch(() => []))[0]?.result));
-  return { read, clicked, watched, scrolled, front: JSON.parse(log) };
+  return { read, clicked, watched, rings: [clicked.after, again.after], scrolled, front: JSON.parse(log) };
 "##,
         )
         .await;
@@ -1654,15 +1656,15 @@ async fn what_a_page_sees_of_a_read_and_a_click() {
     assert_eq!(out["front"]["visibility"], "visible", "{out:#}");
     assert!(median("front") < 900, "{out:#}");
     let events = out["clicked"]["events"].as_array().unwrap();
-    // The outline (ADR 0101): an animation only in a tab the user looks at, never a style.
-    for (list, rings) in [(events, 0), (out["watched"].as_array().unwrap(), 1)] {
-        for e in list {
-            assert_eq!(
-                (&e["rings"], &e["style"]),
-                (&json!(rings), &Value::Null),
-                "{out:#}"
-            );
-        }
+    // The outline (ADR 0101): an animation only in a tab the user looks at, started after the
+    // events, never a style.
+    assert_eq!(out["rings"], json!([0, 1]), "{out:#}");
+    for e in events.iter().chain(out["watched"].as_array().unwrap()) {
+        assert_eq!(
+            (&e["rings"], &e["style"]),
+            (&json!(0), &Value::Null),
+            "{out:#}"
+        );
     }
     let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
     assert_eq!(

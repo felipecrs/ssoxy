@@ -15,7 +15,8 @@ not change what a read returns, catch a click, move the page or put ssoxy's name
 ## Decision
 
 At each click, the extension animates an outline around the clicked element for 1.5 s with
-`element.animate`, and only when `document.visibilityState` is `visible`. With
+`element.animate` after the click's events, so the page's handlers don't see it, and only when
+`document.visibilityState` is `visible`. With
 `prefers-reduced-motion: reduce` it doesn't fade. The group's page says to open a tab to watch, and
 that `ssoxy log` lists what was done.
 
