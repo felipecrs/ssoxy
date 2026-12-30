@@ -5,6 +5,56 @@ on:
 permissions:
   contents: read
 jobs:
+  diagnose:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo systemctl stop docker docker.socket
+          config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          echo "$config" | jq '. + {"data-root": "/mnt/docker", "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+      - run: |
+          docker build --quiet --tag kde --file e2e/linux/kde.Dockerfile e2e/linux
+          docker run --detach --name kde --shm-size 1g --security-opt seccomp=unconfined kde
+          until docker exec kde pgrep -x plasmashell >/dev/null; do sleep 0.2; done
+          sleep 5
+          cat > dump.sh <<'EOF'
+          for p in $(pgrep -f 'xdg-desktop-portal|kwin_wayland|plasmashell'); do
+            printf '%s | %s | %s\n' "$p" "$(tr '\0' ' ' </proc/$p/cmdline)" "$(tr '\0' '\n' </proc/$p/environ | grep '^WAYLAND_DISPLAY=')"
+          done
+          EOF
+          cat > diag.sh <<'EOF'
+          portal='libexec/xdg-desktop-portal-kde( |$)'
+          ask() {
+            gdbus call --session --dest org.freedesktop.impl.portal.desktop.kde \
+              --object-path /org/freedesktop/portal/desktop \
+              --method org.freedesktop.impl.portal.RemoteDesktop.CreateSession \
+              "objectpath '/diag/request$1'" "objectpath '/diag/session$1'" "''" '@a{sv} {}' 2>&1
+          }
+          refused=0
+          for i in $(seq 200); do
+            pkill -f "$portal"
+            while pgrep -f "$portal" >/dev/null; do sleep 0.02; done
+            first=$(ask "a$i")
+            case $first in
+              '(uint32 0,'*) ;;
+              *)
+                refused=$((refused + 1))
+                sleep 0.1
+                echo "restart $i: first answer $first, 100 ms later $(ask "b$i")"
+                ;;
+            esac
+          done
+          echo "DIAG: the first CreateSession was refused after $refused of 200 restarts"
+          EOF
+          echo "--- WAYLAND_DISPLAY of each process at session start"
+          docker exec --interactive --user abc kde sh -s < dump.sh
+          timeout 900 docker exec --interactive kde /usr/local/bin/in-session.sh sh -s < diag.sh
+          echo "--- after in-session.sh"
+          docker exec --interactive --user abc kde sh -s < dump.sh
+          docker exec kde grep -c 'zkde_screencast_unstable_v1 does not seem' /config/.XDG/session.log || true
   verify:
     strategy:
       fail-fast: false
@@ -39,8 +89,9 @@ jobs:
               grep -E "ssoxy:|panicked|allowed:|test result|in-session" repro/run-$i.log || true
               grep -rhE "zkde|RemoteDesktop|backend call|xdg-desktop-portal" repro/logs-$i | head -40 || true
             fi
+            grep -h "^in-session:" repro/run-$i.log || true
           done
-          echo "RESULT fails=$fails/40"
+          echo "RESULT fails=$fails/40 waited=$(cat repro/run-*.log | grep -c '^in-session: KDE')"
           [ "$fails" = 0 ]
       - name: Run the whole KDE suite once
         if: always()
