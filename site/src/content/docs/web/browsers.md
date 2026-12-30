@@ -97,10 +97,12 @@ When ssoxy clicks, running an [action](/web/actions/):
 - No pointer moves before the click, and the button goes down and up within a few milliseconds.
 - While the click runs, `window.open` isn't the browser's own and the page has a global variable
   whose name starts with `ssoxy`, so a page that looks for it can tell that ssoxy clicked.
+- Before a click inside a frame, ssoxy posts that frame a message whose text starts with `ssoxy`.
 
 ssoxy never types into a page. Reading one changes nothing in it, but a [site's entry](/web/sites/)
 can have ssoxy scroll, which moved the test page without giving it a `scroll` event, or ask for the
-page's data once more, which the site's server sees. ssoxy doesn't move a pointer like a person
+page's data once more, and `search_website` can fetch the search description the page links. The
+site's server sees those requests. ssoxy doesn't move a pointer like a person
 would, or work around a check
 ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)).
 
