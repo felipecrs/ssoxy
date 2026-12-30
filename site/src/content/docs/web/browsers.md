@@ -91,6 +91,10 @@ browser with a window wasn't measured):
 
 When ssoxy clicks, running an [action](/web/actions/):
 
+- In a tab you're looking at, ssoxy outlines what it clicks for 1.5 seconds, so you can follow it.
+  That is an animation: no element or attribute is added, but the page's scripts can list it
+  (`document.getAnimations()`), with no name. A background tab gets none
+  ([ADR 0101](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0101-outline-what-is-clicked.md)).
 - The events come from a script: their `isTrusted` is `false`, and the page gets no user
   activation, so what Chrome allows only after a real click (the clipboard, full screen, a payment
   sheet) doesn't work. A popup the action expects still opens, because ssoxy opens it itself.

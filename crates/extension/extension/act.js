@@ -668,6 +668,16 @@ function locate(a, mode) {
   const text = squash(said.filter((s) => typeof s === "string").join(" "));
   if (mode !== "click") return { x, y, totals, text };
   if (text !== a.expect) return { why: "changed", text };
+  // Outlines what is clicked, only in a tab the user is looking at: in a hidden one an animation
+  // never finishes, and a page that waits on its animations would wait on. An animation, not a
+  // style or a node, so a read, the layout and a hit test stay as they were
+  // (docs/adr/0101-outline-what-is-clicked.md).
+  if (document.visibilityState === "visible") {
+    const color = "#1f6feb";
+    const ring = { outline: `3px solid ${color}`, outlineOffset: "2px" };
+    const to = matchMedia("(prefers-reduced-motion: reduce)").matches ? color : "transparent";
+    act.animate([ring, { ...ring, outlineColor: to }], { duration: 1500, easing: "ease-in" });
+  }
   const at = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0 };
   const ptr = { ...at, pointerId: 1, pointerType: "mouse", isPrimary: true };
   hit.dispatchEvent(new PointerEvent("pointerdown", { ...ptr, buttons: 1 }));
