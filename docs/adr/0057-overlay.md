@@ -348,10 +348,9 @@ break every script and config for no gain; its help and the docs say what it doe
 
   The release build jobs took 1 minute longer on Linux and 4 to 4.5 minutes longer on Windows and
   macOS than master's, with the new dependencies not in the build cache yet.
-- The binaries built on a runner whose glibc is newer than the one they run on bind `acosf` and
-  `atan2f` (egui's) to symbol versions that only glibc 2.43 has: the Linux e2e jobs that run a binary
-  built on the runner in a container run on `ubuntu-24.04` for that. The release binaries link
-  against glibc 2.28 as before.
+- A binary built against a glibc newer than the one it runs on binds `acosf` and `atan2f` (egui's)
+  to symbol versions that only glibc 2.43 has. The SSO lab, which runs the runner's binary in a
+  container with an older glibc, builds it as the release does, against glibc 2.28.
 - The overlay's window code can only be shown to work on a screen, which this work could not use. The
   three backends compile on their OS, and the loopback and serve tests run the process, the protocol
   and the endpoint end to end with a surface that opens no window. The window itself runs only in the

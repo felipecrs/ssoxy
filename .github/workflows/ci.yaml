@@ -688,7 +688,7 @@ jobs:
       - if: runner.os == 'Linux'
         shell: bash
         run: |
-          mise run build:linux --target ${{ matrix.target }}.2.28
+          mise run build:linux --release --target ${{ matrix.target }}.2.28
           # Fail if the binary needs a symbol newer than glibc 2.28 or does not start.
           bin=target/${{ matrix.target }}/release/ssoxy
           newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)

@@ -101,7 +101,7 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     sh.change_dir(root);
     let linux = Linux::new(&sh)?;
     let repo = linux.repo(root)?;
-    let cargo = |args: &str| linux.cargo(&repo, args);
+    let cargo = |args: &str| linux.build(&repo, &format!("cargo {args}"));
     let capture = built_executable(
         cargo("build --package ssoxy --features test-hooks --locked"),
         "ssoxy",
@@ -189,8 +189,8 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
 }
 
 /// Runs the SSO lab (`e2e/sso/compose.yaml`) and returns the exit code of its runner, which runs the
-/// named scenarios (all but the slow ones when none is named). It builds a Linux `ssoxy` the
-/// way [`e2e_wayland`] builds its binaries and mounts it into the lab's client. With `--argocd` or
+/// named scenarios (all but the slow ones when none is named). It builds a Linux `ssoxy` where
+/// [`e2e_wayland`] builds its binaries and mounts it into the lab's client. With `--argocd` or
 /// `--vault` the lab is that app's (`e2e/sso/compose.<app>.yaml`) instead of the Grafanas. See
 /// docs/e2e-tests.md.
 fn e2e_sso(args: &[String]) -> Result<i32> {
@@ -205,12 +205,13 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     sh.change_dir(root);
     let linux = Linux::new(&sh)?;
     let repo = linux.repo(root)?;
-    // Built against the host's glibc, so the host's must be no newer than the client's (Debian trixie,
-    // 2.41).
-    let cookies = built_executable(
-        linux.cargo(&repo, "build --package ssoxy --locked"),
-        "ssoxy",
-    )?;
+    // Linked with zig against glibc 2.28, as the release is, so the host's glibc may be newer than
+    // the client's.
+    let build = format!(
+        "mise run build:linux --package ssoxy --target {}-unknown-linux-gnu.2.28",
+        env::consts::ARCH
+    );
+    let cookies = built_executable(linux.build(&repo, &build), "ssoxy")?;
     let mut files = vec![format!("{repo}/e2e/sso/compose.yaml")];
     for lab in labs {
         files.push(format!("{repo}/e2e/sso/compose.{}.yaml", &lab[2..]));
@@ -782,8 +783,8 @@ impl<'a> Linux<'a> {
         })
     }
 
-    /// A cargo command that builds Linux binaries from `repo`, for [`built_executable`].
-    fn cargo(&self, repo: &str, args: &str) -> Cmd<'a> {
+    /// `command`, which builds Linux binaries from `repo` with cargo, for [`built_executable`].
+    fn build(&self, repo: &str, command: &str) -> Cmd<'a> {
         match &self.wsl {
             // A target directory of its own on WSL's disk: one in the Windows checkout would be slow
             // and shared with the Windows builds.
@@ -791,14 +792,13 @@ impl<'a> Linux<'a> {
                 "-lc",
                 &format!(
                     "cd '{repo}' && CARGO_TARGET_DIR=\"$HOME/.cache/ssoxy-e2e/linux-target\" \
-                     mise exec -- cargo {args} --message-format=json-render-diagnostics"
+                     mise exec -- {command} --message-format=json-render-diagnostics"
                 ),
             ]),
-            None => self
-                .sh
-                .cmd("cargo")
-                .args(args.split(' '))
-                .arg("--message-format=json-render-diagnostics"),
+            None => {
+                let mut words = command.split(' ');
+                self.sh.cmd(words.next().unwrap_or_default()).args(words)
+            }
         }
     }
 
