@@ -361,11 +361,14 @@ async function actRead(r, tab, frame, challenge) {
   return page;
 }
 
+// A name a page sees (a message to a frame, a global): random, and nothing in it says ssoxy.
+const randomKey = () => `_${crypto.randomUUID().replaceAll("-", "")}`;
+
 // The id of the frame that the iframe `a.css` (its first match) shows. The extension can't ask
 // the element (`runtime.getFrameId` isn't in content scripts): the page posts the frame a
 // message, and the frame that got it says so. A frame still loading gets it once it is there.
 async function actFrame(a) {
-  const key = `ssoxy${crypto.randomUUID().replaceAll("-", "")}`;
+  const key = randomKey();
   const all = { tabId: a.tab, allFrames: true };
   const each = (func) =>
     chrome.scripting.executeScript({ target: all, func, args: [key], injectImmediately: true }).catch(() => []);
@@ -407,7 +410,7 @@ async function actAim(a, mode) {
 
 async function actClick(r, a) {
   const here = { tabId: a.tab, frameIds: [a.frame ?? 0] };
-  const key = `ssoxy${crypto.randomUUID().replaceAll("-", "")}`;
+  const key = randomKey();
   if (a.leaves) {
     // The hand-off to another site: this tab may leave the run's sites with this click only.
     const v = await actAim(a, "aim");

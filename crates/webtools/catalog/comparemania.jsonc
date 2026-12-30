@@ -38,7 +38,8 @@
       "name": "CompareMania",
       "kind": "promo",
       "sign_in": true,
-      "test": { "min": 3, "fields": ["title", "url", "from", "to", "bonus"] },
+      // One promotion is enough: some days the page lists only one.
+      "test": { "min": 1, "fields": ["title", "url", "from", "to", "bonus"] },
       // Signed-in visitors only: the page sends anyone else to /account/login, which the shared
       // sign-in marks catch (2026-12-09).
       "url": "https://www.comparemania.com.br/promocoes-bonificadas",

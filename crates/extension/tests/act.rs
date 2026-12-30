@@ -179,7 +179,8 @@ for (const t of ['pointermove', 'mousemove', 'pointerover']) addEventListener(t,
 for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) document.getElementById('b').addEventListener(type, (e) => {
   seen.events.push({ type, trusted: e.isTrusted, active: navigator.userActivation.isActive, used: navigator.userActivation.hasBeenActive,
     at: Math.round(e.timeStamp), nativeOpen: String(window.open).includes('[native code]'),
-    ssoxy: Object.getOwnPropertyNames(window).filter((n) => n.startsWith('ssoxy')).length });
+    ssoxy: Object.getOwnPropertyNames(window).filter((n) => /ssoxy/i.test(n)).length,
+    hooks: Object.getOwnPropertyNames(window).filter((n) => /^_[0-9a-f]{32}$/.test(n)).length });
   show();
 });
 requestAnimationFrame(function frame() { seen.frames++; requestAnimationFrame(frame) });
@@ -549,7 +550,7 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   out.changed = await click("#b", "Remove");
   out.click = await click("#b", "Add");
   // The hook is gone: the page has its own `window.open` back.
-  const own = () => String(window.open).includes("[native code]") && !Object.keys(window).some((k) => k.startsWith("ssoxy"));
+  const own = () => String(window.open).includes("[native code]") && !Object.keys(window).some((k) => /^_[0-9a-f]{32}$/.test(k));
   out.unhooked = (await chrome.scripting.executeScript({ target: { tabId: tab }, world: "MAIN", func: own }))[0].result;
   out.clicked = html(await act({ op: "read", run, tab, challenge: "" })).includes("Clicked");
   out.count = await act({ op: "aim", run, tab, target: target("main, button") });
@@ -1660,6 +1661,10 @@ async fn what_a_page_sees_of_a_read_and_a_click() {
         assert_eq!(e["used"], false, "{out:#}");
         // The hook that guards what a click opens (ADR 0022).
         assert_eq!(e["nativeOpen"], false, "{out:#}");
-        assert_eq!(e["ssoxy"], 1, "{out:#}");
+        assert_eq!(
+            (&e["hooks"], &e["ssoxy"]),
+            (&json!(1), &json!(0)),
+            "{out:#}"
+        );
     }
 }
