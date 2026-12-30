@@ -103,8 +103,13 @@ function wantedBy(list) {
   );
 }
 
+// The patterns the last draw listed, so that a redraw fades in only what is new since.
+let drawn;
+
 async function render(notSynced = false) {
   const [st, list] = await Promise.all([sites(), requested().catch(() => [])]);
+  const before = drawn;
+  drawn = st.granted;
   wantedBy(list);
   $("note").textContent = notSynced ? NOT_SYNCED : "";
   $("note").classList.toggle("hidden", !notSynced);
@@ -119,14 +124,14 @@ async function render(notSynced = false) {
         ]
       : []),
   );
-  $("site").replaceChildren(...(host ? thisSite(st) : [h("p", { className: "muted" }, "Open the site you want ssoxy to use, then click the ssoxy icon again.")]));
+  $("site").replaceChildren(...(host ? thisSite(st, before) : [h("p", { className: "muted" }, "Open the site you want ssoxy to use, then click the ssoxy icon again.")]));
   $("sites").replaceChildren(
     st.granted.length
       ? h(
           "ul",
           { className: "sites" },
           st.granted.map((p) =>
-            h("li", {}, h("span", { className: "name" }, label(p), " ", tooWide(p)), h("button", { className: "small", ariaLabel: `Remove ${label(p)}`, onclick: dropping([p]) }, "Remove")),
+            h("li", { className: before && !before.includes(p) ? "new" : "" }, h("span", { className: "name" }, label(p), " ", tooWide(p)), h("button", { className: "small", ariaLabel: `Remove ${label(p)}`, onclick: dropping([p]) }, "Remove")),
           ),
         )
       : h("p", { className: "muted" }, "None yet."),
@@ -134,10 +139,12 @@ async function render(notSynced = false) {
 }
 
 // The current site: one clear button to allow it, the parent domains as other choices.
-function thisSite({ granted }) {
-  const through = granted.filter((p) => covers(p, host) && !wide(p));
+function thisSite({ granted }, before) {
+  const lets = (p) => covers(p, host) && !wide(p);
+  const through = granted.filter(lets);
   const parents = scopes(host).slice(1);
-  const state = through.length ? h("span", { className: "muted" }, "✓ Allowed") : h("span", { className: "muted" }, "Not allowed");
+  const changed = before && before.some(lets) !== through.length > 0;
+  const state = h("span", { className: changed ? "muted new" : "muted" }, through.length ? "✓ Allowed" : "Not allowed");
   const body = through.length
     ? [
         ...through.map((p) => h("button", { className: "wide", onclick: dropping([p]) }, `Remove ${label(p)}`)),
