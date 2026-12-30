@@ -369,6 +369,11 @@ session with an error, when `web.quiet` is `false`, or when a proxy is set. If i
 asks none of this for an action's page or a site with `"browser": "user"`, and never follows a
 redirect into such a site.
 
+When the address answers a visitor with no session with a web page of its own, your browser reads
+it once more, since on a busy machine the extension can take a loading tab for a redirect. A
+redirect is then loaded twice when only your signed-in visit gets it, when only the first visit does
+(a one-time link), or when the page makes it with a script or a `<meta>`.
+
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
 of your own on Google's host, such as Maps at `https://www.google.com/maps/search/{query}`, loads

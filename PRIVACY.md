@@ -27,7 +27,10 @@ name, directly or through the proxy server your system is configured with.
   the page has moved on by then to an address it can see, which it reads); the page's own images,
   scripts, frames and other requests, as on any visit; and anything from a tab kept for you, which
   has no rule, so you can sign in wherever the site sends you. After a tab closes at an address the
-  extension can't see, the program may ask where that address goes, with no cookie.
+  extension can't see, the program may ask where that address goes, with no cookie. If the address
+  answers with a web page of its own, the program has the extension open it once more. So a redirect
+  is loaded twice when only your signed-in visit gets it, when only the first visit does (a one-time
+  link), or when the page makes it with a script or a `<meta>` tag.
   Before the program has the extension open a page at an address that you or your agent gave, it
   asks where that address leads with a request of its own: from your computer, with no cookie, and
   reading only the answer's headers. When it leads to a file, no tab opens, so the browser doesn't
