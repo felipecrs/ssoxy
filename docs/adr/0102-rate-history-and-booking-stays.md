@@ -20,7 +20,9 @@ as the page's title, "best gain per day", says. Today's rate at Booking's Livelo
 best of 10 in 30 days; Banco Inter's 6% against a usual 7% and a best of 8%.
 
 A visitor who isn't signed in is sent to the home page, and the store page shows them no link to the
-history.
+history. So it needs the `extension` method: ssoxy's own browser copies the session in only for a
+sign-in wall, which a missing link is not, and with `--method cookies` the store page came with no
+link even with the site in `allow`.
 
 So `cashback` takes `history: true` and adds `last_30d` (`usual`, the median; `best`; `days` with a
 record) to each offer. It costs a second page load, so nobody pays for it unasked, and a search
@@ -31,7 +33,8 @@ and `skipped` says why. Where the page and the data are is in CompareMania's def
 ## Booking.com
 
 Its search page takes `checkin`, `checkout` and `group_adults`, and each card says the total for the
-nights, the taxes beside it and its count of nights and adults, so it is a `stay` entry,
+nights, the taxes beside it and its count of nights and adults ("1 semana" or "2 semanas" for
+exactly 7 or 14, "10 diárias" for 10, which the entry's `units` turns into nights), so it is a `stay` entry,
 `booking_stays`, in data. It adds two generic things: a `taxes` field, added into `total` (a night's
 `price` is then that over the nights, and Google Hotels' prices compare with it), and `rating_max`
 for a site that rates out of 10.

@@ -423,6 +423,16 @@ impl<B: Browse + 'static> Web<B> {
                                 trip.nights()
                             ));
                         }
+                        // A total with no night count gives no price for a night.
+                        let unpriced = (found.iter())
+                            .filter(|s| s.total.is_some() && s.price.is_none())
+                            .count();
+                        if unpriced > 0 {
+                            caveats.push(format!(
+                                "{unpriced} of its places have a total but no night count ssoxy \
+                                 could read, so no price for a night"
+                            ));
+                        }
                         seen = observed(&s.page, s.adults, &about);
                         if let Some(o) = &seen {
                             caveats.extend(differences("its page", trip, &s.page, o));
@@ -750,6 +760,25 @@ mod tests {
         let e = got.sites[0].error.as_ref().unwrap();
         assert_eq!((e.code, e.status), (Code::HttpStatus, Some(403)));
         assert!(e.via.is_none() && got.via.method != "extension");
+    }
+
+    #[tokio::test]
+    async fn a_place_with_a_total_and_no_night_count_is_said_to_have_no_price() {
+        let mut page = fixture("booking-stays.html");
+        page.html = page.html.replacen("2 diárias", "1 mês", 1);
+        let w = web(vec![("www.booking.com", page)]);
+        let trip = on("2027-03-12", "2027-03-14", 2);
+        let sites = ["booking_stays".to_owned()];
+        let got = (w.stays("Belo Horizonte", &trip, true, &sites, Sort::Price, 10, 0))
+            .await
+            .unwrap();
+        let caveats = &got.sites[0].caveats;
+        assert!(
+            caveats
+                .iter()
+                .any(|c| c.starts_with("1 of its places have a total but no night count")),
+            "{caveats:?}"
+        );
     }
 
     /// Google could not take the dates asked (they had passed) and priced other nights, but the

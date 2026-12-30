@@ -103,8 +103,8 @@ A catalog file looks like this:
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `card_price`, `was_price`, `currency`,
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
-`interest_free`, `sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
-nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
+`interest_free`, `sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `taxes` (listed apart, added into `total`), `nights` (the
+nights the site priced, checked against the trip's; a count, so `units` apply), `currency`, `provider`, `stars`, `rating`,
 `reviews`, `sponsored` and `id`; `flight` reads `title` (the airline), `url` (the results page
 when it has none), `price`, `points`, `program`, `taxes`, `currency`, `depart`, `arrive`,
 `duration`, `stops`, `from` and `to` (the airports' IATA codes) and `date` (the day it leaves, as `2026-12-30` or `20261230`), the three compared with what was asked, `provider`, `sponsored` and `id`, and from `page` `price_level`, `route` (what its page says it searched, named when it lists no flights) and `cheapest` (a fare the page offers elsewhere, such as under another tab: one below every listed flight is a caveat); `promo`

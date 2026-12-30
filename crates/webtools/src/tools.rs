@@ -8834,7 +8834,11 @@ pub(crate) mod tests {
 
     /// The user's browser, whose extension refuses `host` until the user allows it, and ssoxy's
     /// quiet client, which gets `open` from it when a load says it may go with no session.
-    fn gated(host: &'static str, pages: Vec<(&'static str, Page)>, open: Page) -> Web<Fake> {
+    pub(crate) fn gated(
+        host: &'static str,
+        pages: Vec<(&'static str, Page)>,
+        open: Page,
+    ) -> Web<Fake> {
         let fake = Fake {
             pages: pages.into_iter().collect(),
             anonymous: [(host, open)].into(),

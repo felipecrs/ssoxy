@@ -39,17 +39,19 @@
       "kind": "stay",
       "default": false,
       "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url", "total", "rating"], "page": ["adults"] },
-      "currency": "BRL",
+      // No `currency`: the price's own sign says it, should Booking show another one.
       "decimal": ",",
       // Its guests rate out of 10.
       "rating_max": 10,
       // `selected_currency` for a visitor Booking shows another one. It sends a trip's cards with
       // their prices, the taxes beside them ("+R$ 58 em impostos e taxas", or "Impostos e taxas
       // incluídos"), and its own count of nights and adults (2026-12-30: 20 places for two
-      // nights, each price the two nights').
+      // nights, each price the two nights'). Exactly 7 or 14 nights are "1 semana" or
+      // "2 semanas"; 10 are "10 diárias" (same day).
       "url": "https://www.booking.com/searchresults.pt-br.html?ss={query}&checkin={checkin}&checkout={checkout}&group_adults={adults}&no_rooms=1&group_children=0&selected_currency=BRL",
       "ready": "[data-testid='property-card']",
       "each": "[data-testid='property-card']",
+      "units": { "semana": 7, "semanas": 7 },
       "page": {
         "adults": { "css": "[data-testid='price-for-x-nights']", "matches": "(\\d+) adultos?" }
       },
@@ -59,11 +61,11 @@
         "url": {
           "css": "a[data-testid='title-link']",
           "attr": "href",
-          "strip_params": ["aid", "all_sr_blocks", "arphpl", "from", "from_sustainable_property_sr", "hapos", "highlighted_blocks", "hpos", "label", "map", "matching_block_id", "req_adults", "req_children", "sr_order", "sr_pri_blocks", "srepoch", "srpvid", "ucfs"]
+          "strip_params": ["aid", "all_sr_blocks", "arphpl", "from", "from_sustainable_property_sr", "hapos", "highlighted_blocks", "hpos", "label", "map", "matching_block_id", "req_adults", "req_children", "sid", "sr_order", "sr_pri_blocks", "srepoch", "srpvid", "ucfs"]
         },
         "total": "[data-testid='price-and-discounted-price']",
-        "taxes": { "css": "[data-testid='taxes-and-charges']", "matches": "\\+\\s*(R\\$.+?) em impostos" },
-        "nights": { "css": "[data-testid='price-for-x-nights']", "matches": "(\\d+) diárias?" },
+        "taxes": { "css": "[data-testid='taxes-and-charges']", "matches": "\\+\\s*((?:R|US)?[$€£]\\s*\\d[\\d.,]*)" },
+        "nights": { "css": "[data-testid='price-for-x-nights']", "matches": "(\\d+ (?:diárias?|semanas?))" },
         "provider": { "template": "Booking.com" },
         // "Classificação da acomodação:4 de 5 estrelas"; a rental's "3 de 5 para a qualidade da
         // acomodação" is no star class.

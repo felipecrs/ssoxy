@@ -708,7 +708,10 @@ fn stay(i: Item, site: &str, how: dom::Style) -> Option<Stay> {
     let stars = number("stars")
         .filter(|s| (1.0..=5.0).contains(s))
         .map(|s| s as u8);
-    let nights = number("nights").filter(|n| *n >= 1.0).map(|n| n as u32);
+    // A count, so a site's `units` apply: Booking's "1 semana" is 7.
+    let nights = (i.get("nights").and_then(|t| dom::count(t, how)))
+        .filter(|n| *n >= 1)
+        .and_then(|n| u32::try_from(n).ok());
     let rating = i.get("rating").and_then(|t| dom::rating(t, how.rating_max));
     let reviews = i.get("reviews").and_then(|t| dom::count(t, how));
     let cents = |x: f64| (x * 100.0).round() / 100.0;
@@ -2052,6 +2055,12 @@ mod tests {
         );
         // A rental's quality squares are no star class.
         assert_eq!((two.stars, two.rating), (None, Some(5.0)));
+        // Two weeks, and taxes worded otherwise.
+        let three = &got[2];
+        assert_eq!(
+            (three.total, three.taxes, three.nights, three.price),
+            (Some(658.0), Some(58.0), Some(14), Some(47.0))
+        );
     }
 
     #[test]
