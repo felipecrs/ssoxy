@@ -40,7 +40,9 @@ valid entries and any config that already had one.
   list its rules, so the binary accepts `*.amazonaws.com`, `*.salesforce.com` and `*.windows.net`.
   The extension's list sees them. A later step is for core to read the same trie: `suffixes.js` is
   already embedded in the binary. `*` is its own case in ADR 0040 and is
-  unchanged.
+  unchanged. Since 2026-12-30 the extension method's "no cookies" hint reads that trie, so it names
+  the button the popup has for such a parent
+  ([#294](https://github.com/felipecrs/ssoxy/issues/294)).
 - **Extension**: the popup offers the host and each parent domain below the host's public suffix
   that has none beneath it (`shop.example.com.br`: itself and `*.example.com.br`;
   `bucket.s3.amazonaws.com`: itself only). A parent that has some is offered as that host alone

@@ -187,7 +187,7 @@ fn from_report(
     if blocked {
         bail!(
             "could not read the {browser} cookies for {host}: {}\n{checked}",
-            refused(name, cfg!(target_os = "macos"))
+            refused(name)
         );
     }
     if scope().any(|i| i.severity.as_str() == "error") {
@@ -405,9 +405,18 @@ fn denied(replays: impl IntoIterator<Item = io::Result<()>>) -> bool {
         .any(|r| r.is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied))
 }
 
-/// What to say when the OS refuses ssoxy `browser`'s files, and what to do about it. It is the app
-/// that runs ssoxy that macOS asks about, not ssoxy, and the same grant is no help to another app.
-fn refused(browser: &str, macos: bool) -> String {
+/// What to say when the OS refuses ssoxy `browser`'s files, and what to do about it.
+fn refused(browser: &str) -> String {
+    advice(
+        browser,
+        cfg!(target_os = "macos"),
+        responsible_app().as_deref(),
+    )
+}
+
+/// [`refused`] on either kind of OS. On macOS it is `app`, the one that runs ssoxy, that macOS asks
+/// about, not ssoxy, and the same grant is no help to another app.
+fn advice(browser: &str, macos: bool, app: Option<&str>) -> String {
     // The toggle is named after the browser's app, which only Chrome's is known to be.
     let toggle = match browser {
         "Chrome" => "the \"Google Chrome.app\" toggle",
@@ -416,12 +425,18 @@ fn refused(browser: &str, macos: bool) -> String {
     let extension = "or use --method extension, which reads the cookies through the browser and \
                      never opens its files (https://ssoxy.felipecrs.com/getting-started/extension/). \
                      More: https://ssoxy.felipecrs.com/reference/browsers/#when-the-os-blocks-the-read";
+    let (blocked, find) = match app {
+        Some(app) => (app, app),
+        None => (
+            "the app that runs ssoxy",
+            "that app (Terminal, your editor, your agent's host)",
+        ),
+    };
     match macos {
         true => format!(
-            "macOS is blocking the app that runs ssoxy from reading {browser}'s files. In System \
-             Settings > Privacy & Security > Files and Folders, find that app (Terminal, your \
-             editor, your agent's host) and turn on {toggle} under it, then quit and reopen the \
-             app and try again, {extension}"
+            "macOS is blocking {blocked} from reading {browser}'s files. In System Settings > \
+             Privacy & Security > Files & Folders, find {find} and turn on {toggle} under it, then \
+             quit and reopen the app and try again, {extension}"
         ),
         false => format!(
             "the operating system denied ssoxy permission to read {browser}'s files. Run ssoxy as \
@@ -429,6 +444,47 @@ fn refused(browser: &str, macos: bool) -> String {
              read, {extension}"
         ),
     }
+}
+
+/// The app macOS asks about when this process reads another app's files. macOS holds one process
+/// "responsible" for each (the app it was started from, or itself), which need not be its parent.
+/// The call that says which is in no Apple header (Chromium makes it too), so it is looked up at run
+/// time: where it is gone, ssoxy still starts, and names no app.
+#[cfg(target_os = "macos")]
+fn responsible_app() -> Option<String> {
+    type Responsible = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+    let name = c"responsibility_get_pid_responsible_for_pid";
+    // SAFETY: a NUL-terminated name.
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    if symbol.is_null() {
+        return None;
+    }
+    // SAFETY: the symbol is that function, which takes a pid and returns one.
+    let responsible = unsafe { std::mem::transmute::<*mut libc::c_void, Responsible>(symbol) };
+    // SAFETY: getpid(2) cannot fail, and the call reads nothing of ours.
+    let pid = unsafe { responsible(libc::getpid()) };
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
+    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    let path = path.get(..usize::try_from(len).ok()?)?;
+    app_name(std::str::from_utf8(path).ok()?)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn responsible_app() -> Option<String> {
+    None
+}
+
+/// What macOS calls the program at `path`: the innermost `.app` it is in (a helper app has a grant
+/// of its own), or else its file name.
+#[cfg(any(target_os = "macos", test))]
+fn app_name(path: &str) -> Option<String> {
+    let path = Path::new(path);
+    let app = path
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"));
+    let name = app.map_or_else(|| path.file_name(), Path::file_stem)?;
+    Some(name.to_str()?.to_owned())
 }
 
 /// What the profiles the user asked for gave.
@@ -721,8 +777,8 @@ mod tests {
     }
 
     use super::{
-        ExtractionReport, Found, NoCookies, blocked_by_os, denied, diagnose, failed, from_report,
-        refused, replay, unsure,
+        ExtractionReport, Found, NoCookies, advice, app_name, blocked_by_os, denied, diagnose,
+        failed, from_report, replay, unsure,
     };
     use report::{issue, profile, report, said, source, target};
     use std::io::{self, ErrorKind};
@@ -876,25 +932,57 @@ mod tests {
 
     #[test]
     fn the_advice_names_the_pane_on_macos_and_the_extension_everywhere() {
-        let (mac, other) = (refused("Chrome", true), refused("Chrome", false));
+        let (mac, other) = (
+            advice("Chrome", true, None),
+            advice("Chrome", false, Some("Terminal")),
+        );
         for message in [&mac, &other] {
             assert!(message.contains("Chrome's files"), "{message}");
             assert!(message.contains("--method extension"), "{message}");
             assert!(message.contains("/getting-started/extension/"), "{message}");
         }
-        assert!(mac.contains("System Settings > Privacy & Security > Files and Folders"));
-        assert!(mac.contains("blocking the app that runs ssoxy"), "{mac}");
+        assert!(mac.contains("System Settings > Privacy & Security > Files & Folders"));
+        assert!(
+            mac.contains("macOS is blocking the app that runs ssoxy from"),
+            "{mac}"
+        );
         assert!(
             !other.contains("macOS") && !other.contains("System Settings"),
             "{other}"
         );
+        let named = advice("Chrome", true, Some("Terminal"));
+        assert!(
+            named.contains("macOS is blocking Terminal from")
+                && named.contains("find Terminal and"),
+            "{named}"
+        );
         // Chrome's toggle is known by name; the other browsers' are not guessed.
         assert!(mac.contains("\"Google Chrome.app\" toggle"), "{mac}");
         for browser in ["Edge", "Brave", "Firefox"] {
-            let message = refused(browser, true);
+            let message = advice(browser, true, None);
             assert!(message.contains("the toggle for your browser"), "{message}");
             assert!(!message.contains(".app"), "{message}");
         }
+    }
+
+    #[test]
+    fn an_app_is_named_by_its_innermost_bundle() {
+        for (path, name) in [
+            (
+                "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                "Terminal",
+            ),
+            // A helper app has a grant of its own, whatever app it is in.
+            (
+                "/Applications/Host.app/Contents/Frameworks/Host Helper.app/Contents/MacOS/x",
+                "Host Helper",
+            ),
+            // In no bundle: macOS lists the program's own name.
+            ("/usr/libexec/sshd-keygen-wrapper", "sshd-keygen-wrapper"),
+        ] {
+            assert_eq!(app_name(path).as_deref(), Some(name), "{path}");
+        }
+        assert_eq!(app_name(""), None);
     }
 
     #[test]
@@ -1171,7 +1259,7 @@ mod tests {
 
     /// Whether the message says that the OS refused: the macOS text, or the other one.
     fn refusal_text(message: &str) -> bool {
-        message.contains("blocking the app that runs ssoxy")
+        message.contains("macOS is blocking")
             || message.contains("denied ssoxy permission to read Chrome's files")
     }
 

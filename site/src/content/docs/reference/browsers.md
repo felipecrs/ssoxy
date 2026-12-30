@@ -100,14 +100,19 @@ OS denied the read, for every browser and on every OS, and also when `--profile`
 the folder the OS hid:
 
 ```text
-ssoxy: could not read the chrome cookies for app.example.org: macOS is blocking the app that runs ssoxy from reading Chrome's files. ...
+ssoxy: could not read the chrome cookies for app.example.org: macOS is blocking Terminal from reading Chrome's files. ...
 ```
+
+The app it names is the one macOS holds responsible for ssoxy, which is not always the program that
+started it: a helper app inside another one has a grant of its own, and a program in no app, such as
+`sshd-keygen-wrapper`, goes by its own name. Where macOS doesn't say, the message says "the app
+that runs ssoxy".
 
 Either of these fixes it:
 
-- Allow the read. In System Settings > Privacy & Security > Files and Folders, find the app that
-  runs ssoxy and turn on the browser's toggle under it ("Google Chrome.app" for Chrome), then quit
-  and reopen that app. Full Disk Access isn't needed. If the toggle was already on and reads still
+- Allow the read. In System Settings > Privacy & Security > Files & Folders, find that app and turn
+  on the browser's toggle under it ("Google Chrome.app" for Chrome), then quit and reopen the app.
+  Full Disk Access isn't needed. If the toggle was already on and reads still
   fail, macOS kept the grant for an older build of that app, as happens to an app that rebuilds
   itself on each update. Reset it with `sudo tccutil reset SystemPolicyAppDataDetailed <bundle id>`,
   run ssoxy once so macOS records the denial again, and turn the toggle back on.
