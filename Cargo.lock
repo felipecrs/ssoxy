@@ -5123,6 +5123,7 @@ version = "0.0.0-development"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "rookie-cookies",
  "rusqlite",
  "serde_json",

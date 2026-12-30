@@ -57,8 +57,7 @@ fn a_chrome_folder_the_os_refuses_is_not_reported_as_missing() {
     }
     let refused = read(None);
     assert!(
-        refused.contains("blocking the app that runs ssoxy")
-            || refused.contains("denied ssoxy permission"),
+        refused.contains("macOS is blocking") || refused.contains("denied ssoxy permission"),
         "{refused}"
     );
     assert!(refused.contains("--method extension"), "{refused}");
@@ -73,8 +72,7 @@ fn a_chrome_folder_the_os_refuses_is_not_reported_as_missing() {
     let named = read(Some("Default"));
     assert!(!named.contains("matches"), "{named}");
     assert!(
-        named.contains("blocking the app that runs ssoxy")
-            || named.contains("denied ssoxy permission"),
+        named.contains("macOS is blocking") || named.contains("denied ssoxy permission"),
         "{named}"
     );
 

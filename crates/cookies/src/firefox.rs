@@ -22,7 +22,7 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
     let refused = |also: Option<&Path>| {
         let paths = roots.iter().map(PathBuf::as_path).chain(also);
         let replays = paths.map(crate::replay);
-        crate::denied(replays).then(|| crate::refused("Firefox", cfg!(target_os = "macos")))
+        crate::denied(replays).then(|| crate::refused("Firefox"))
     };
     let profiles = match rookie_cookies::browser_profiles("firefox") {
         Ok(profiles) => profiles,
@@ -132,7 +132,7 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         );
     }
     if blocked {
-        let why = crate::refused("Firefox", cfg!(target_os = "macos"));
+        let why = crate::refused("Firefox");
         bail!("could not read the Firefox cookies for {host}: {why}\nChecked:\n{checked}");
     }
     if failed {

@@ -25,6 +25,10 @@ url = "2.5.9"
 # reads those sites instead.
 rookie-cookies = { version = "0.6.0", default-features = false }
 
+# The app macOS asks about when a read is refused (src/lib.rs, `responsible_app`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.191"
+
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit", "schema"] }
 tempfile = "3.27.0"

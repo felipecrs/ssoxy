@@ -1,7 +1,8 @@
 # ADR 0077: A refused read of the browser's files is said, and a profile that couldn't be read is not skipped
 
 Status: accepted (2026-12-17). Refs [issue 325](https://github.com/felipecrs/ssoxy/issues/325), which
-stays open for its other ideas. Measured on Windows and Linux; macOS itself is not.
+stays open for its other ideas. Measured on Windows and Linux; macOS itself is not. Amended
+2026-12-30 (at the end): the macOS message names the app that needs the grant.
 
 ## Context
 
@@ -128,3 +129,25 @@ cookies, so ssoxy says no profile was found (measured on Linux). A `Local State`
 gives `local_state_invalid` and a failed database query, with no refusal text. A refused `stat` of
 the browser's root (`installation_metadata_failed`) was not tried. Each needs rookie to keep the
 path and the error kind.
+
+## Amendment (2026-12-30): the macOS message names the app
+
+"Naming the app" was left out because the parent is not who TCC asks about. There is a call that says
+who is: `responsibility_get_pid_responsible_for_pid`, the attribution TCC itself goes by
+([Qt](https://www.qt.io/blog/the-curious-case-of-the-responsible-process)), which
+[Chromium](https://chromium.googlesource.com/chromium/src/+/606f178bd02294de6187be5c0f4e2dcd86058dfa/base/process/process_info_mac.mm)
+calls about itself. ssoxy names the innermost `.app` of that process's program, or its file name.
+
+It is in no Apple header, so it is looked up with `dlsym`: linking it would stop ssoxy from starting
+on a macOS that dropped it. Without it the message is as before. The path reading is tested on every
+platform; the call was only type-checked for `aarch64-apple-darwin`, never run.
+
+Still not built, and why the grant stays with the parent app:
+
+- ssoxy could start itself again with `responsibility_spawnattrs_setdisclaim`, as
+  [LLDB](https://lldb.llvm.org/cpp_reference/PosixSpawnResponsible_8h_source.html) does for what it
+  debugs, and be responsible for itself. That is private too, and the release binary is ad-hoc
+  signed, whose designated requirement is tied to that one build
+  ([TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)),
+  so every update would lose the grant. It needs a Developer ID signature first.
+- The extension method needs no grant at all, and exists.
