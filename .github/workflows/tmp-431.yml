@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  repro:
+  verify:
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -24,11 +24,11 @@ jobs:
           config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
           echo "$config" | jq '. + {"data-root": "/mnt/docker", "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
           sudo systemctl start docker
-      - name: Run the first screen test in 20 fresh desktops
+      - name: Run the first screen test in 40 fresh desktops
         run: |
           mkdir -p repro
           fails=0
-          for i in $(seq 20); do
+          for i in $(seq 40); do
             rm -rf target/e2e-wayland-logs
             if mise run e2e:wayland kde a_browser_with_no_session >repro/run-$i.log 2>&1; then
               echo "iteration $i: ok"
@@ -40,9 +40,15 @@ jobs:
               grep -rhE "zkde|RemoteDesktop|backend call|xdg-desktop-portal" repro/logs-$i | head -40 || true
             fi
           done
-          echo "RESULT fails=$fails/20"
+          echo "RESULT fails=$fails/40"
+          [ "$fails" = 0 ]
+      - name: Run the whole KDE suite once
+        if: always()
+        run: mise run e2e:wayland kde
+      - if: failure()
+        run: find target/e2e-wayland-logs -type f -exec tail -v -n +1 {} + || true
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: repro-${{ matrix.n }}
+          name: verify-${{ matrix.n }}
           path: repro
