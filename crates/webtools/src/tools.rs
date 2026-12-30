@@ -28,6 +28,7 @@ pub mod actions;
 mod check;
 mod draft;
 mod flights;
+mod history;
 mod probe;
 mod promos;
 mod rewards;
@@ -984,6 +985,9 @@ pub struct Cashback {
     pub url: String,
     /// Best first within each kind.
     pub offers: Vec<Offer>,
+    /// With `history`: why the offers have no `last_30d`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<Skipped>,
     /// How the pages were loaded.
     pub via: Loaded,
     /// Something to know about this run, said once.
@@ -3309,8 +3313,9 @@ impl<B: Browse> Web<B> {
         }
     }
 
-    /// What each cashback site and points program pays at `store`.
-    pub async fn cashback(&self, store: &str) -> Result<Cashback> {
+    /// What each cashback site and points program pays at `store`; with `history`, what each paid
+    /// over the last 30 days too.
+    pub async fn cashback(&self, store: &str, history: bool) -> Result<Cashback> {
         self.in_call(async {
             let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
             let Some(source) = sites.first().copied() else {
@@ -3319,11 +3324,23 @@ impl<B: Browse> Web<B> {
                     .none_chosen(&skipped, none, "no cashback site can be read now")
                     .into());
             };
-            let (store, url, offers) = self.offers_at(source, store).await?;
+            let (store, url, link, mut offers) = self.offers_at(source, store).await?;
+            let mut skipped = Vec::new();
+            if history
+                && let Err(e) = self
+                    .history(source, &url, link.as_deref(), &mut offers)
+                    .await
+            {
+                skipped.push(Skipped {
+                    site: source.id.clone(),
+                    error: Failure::of(&e).without_via(),
+                });
+            }
             Ok(Cashback {
                 store,
                 url: url.into(),
                 offers,
+                skipped,
                 via: self.loaded().await,
                 warnings: self.warnings(),
             })
@@ -3331,14 +3348,15 @@ impl<B: Browse> Web<B> {
         .await
     }
 
-    /// The store as the cashback site `source` names it, its page there, and what each program
-    /// pays at it, best first within each kind: [`Web::cashback`] without the answer around it,
-    /// so a search can price its results with it inside its own call.
+    /// The store as the cashback site `source` names it, its page there, the link that page has
+    /// to the store's rate history, and what each program pays at it, best first within each kind:
+    /// [`Web::cashback`] without the answer around it, so a search can price its results with it
+    /// inside its own call.
     pub(crate) async fn offers_at(
         &self,
         source: &Site,
         store: &str,
-    ) -> Result<(String, Url, Vec<Offer>)> {
+    ) -> Result<(String, Url, Option<String>, Vec<Offer>)> {
         {
             // A store's id in the catalog, as the cashback site names it, or else as the
             // catalog does; any other text is the name.
@@ -3437,7 +3455,8 @@ impl<B: Browse> Web<B> {
             }
             let named = about.remove("store");
             let named = named.map(|s| crate::page::line(&s, TITLE_MAX));
-            Ok((named.unwrap_or_else(|| store.to_owned()), url, offers))
+            let link = about.remove("history");
+            Ok((named.unwrap_or_else(|| store.to_owned()), url, link, offers))
         }
     }
 }
@@ -3493,6 +3512,10 @@ impl Answer for Shopped {
 impl Answer for Cashback {
     fn markdown(&self) -> String {
         Cashback::markdown(self)
+    }
+
+    fn partial(&self) -> bool {
+        !self.skipped.is_empty()
     }
 
     fn warnings(&self) -> &[String] {
@@ -3974,6 +3997,13 @@ impl Cashback {
         for o in &self.offers {
             let (program, rate, kind) = (net(&o.program), net(&o.rate), net(&o.kind));
             out += &format!("\n- {program}: {rate} ({kind})");
+            if let Some(r) = o.last_30d {
+                let (usual, best, days) = (r.usual, r.best, r.days);
+                out += &format!(" · last 30 days: usual {usual}, best {best} ({days} days)");
+            }
+        }
+        for s in &self.skipped {
+            out += &format!("\n\nSkipped {}", net(&s.to_string()));
         }
         out
     }
@@ -4416,6 +4446,7 @@ pub(crate) mod tests {
                 store: "s".into(),
                 url: long(),
                 offers: Vec::new(),
+                skipped: Vec::new(),
                 warnings: Vec::new(),
             },
         )
@@ -5475,7 +5506,7 @@ pub(crate) mod tests {
 
         let url = "https://www.comparemania.com.br/cashback-mercado-livre";
         let w = web(vec![(url, fixture("comparemania.html", url))]);
-        let got = w.cashback("mercadolivre").await.unwrap();
+        let got = w.cashback("mercadolivre", false).await.unwrap();
         golden_answer("web_cashback", &got);
 
         // `cashback`: each product priced after its store's best program.
@@ -7932,22 +7963,22 @@ pub(crate) mod tests {
     async fn cashback_takes_a_store_id_and_passes_a_site_failure_on() {
         let url = "https://www.comparemania.com.br/cashback-mercado-livre";
         let w = web(vec![(url, fixture("comparemania.html", url))]);
-        let got = w.cashback("mercadolivre").await.unwrap();
+        let got = w.cashback("mercadolivre", false).await.unwrap();
         assert_eq!(
             (got.url.as_str(), got.store.as_str()),
             (url, "Mercado Livre")
         );
         assert!(!got.offers.is_empty());
-        assert_eq!(w.cashback("Mercado Livre").await.unwrap().url, url);
+        assert_eq!(w.cashback("Mercado Livre", false).await.unwrap().url, url);
         // "Amazon.com.br" in the catalog, "Amazon" there.
         let amazon = "https://www.comparemania.com.br/cashback-amazon";
         let w = web(vec![(amazon, fixture("comparemania.html", amazon))]);
-        assert_eq!(w.cashback("amazon").await.unwrap().url, amazon);
+        assert_eq!(w.cashback("amazon", false).await.unwrap().url, amazon);
         // CompareMania down, as on 2026-12-05: its error page is no "no cashback".
         let mut down = fixture("comparemania-500.html", url);
         down.status = 500;
         let w = web(vec![("www.comparemania.com.br", down)]);
-        let f = Failure::of(&w.cashback("amazon").await.err().unwrap());
+        let f = Failure::of(&w.cashback("amazon", false).await.err().unwrap());
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.message.contains("cashback-amazon"), "{f}");
@@ -7985,23 +8016,23 @@ pub(crate) mod tests {
         ]);
         let at = |s: &str| format!("https://www.comparemania.com.br/{s}");
         // In its list of stores, as "Booking" and as "Hoteis.com".
-        let got = w.cashback("Booking.com").await.unwrap();
+        let got = w.cashback("Booking.com", false).await.unwrap();
         assert_eq!(
             (got.url, got.store.as_str()),
             (at("cashback-booking"), "Booking")
         );
         assert!(!got.offers.is_empty());
         assert_eq!(
-            w.cashback("Hoteis.com").await.unwrap().url,
+            w.cashback("Hoteis.com", false).await.unwrap().url,
             at("cashback-hoteiscom")
         );
         // Not in its list: its punctuation gone, or else without the domain.
         assert_eq!(
-            w.cashback("Trip.com").await.unwrap().url,
+            w.cashback("Trip.com", false).await.unwrap().url,
             at("cashback-tripcom")
         );
         assert_eq!(
-            w.cashback("Expedia.com.br").await.unwrap().url,
+            w.cashback("Expedia.com.br", false).await.unwrap().url,
             at("cashback-expedia")
         );
         // One read of the list for all of them.
@@ -8024,16 +8055,16 @@ pub(crate) mod tests {
         };
         // `tripcom` fails to load and `trip` answers: that is the answer.
         let w = pages("comparemania-500.html", "comparemania-booking.html");
-        let got = w.cashback("Trip.com").await.unwrap();
+        let got = w.cashback("Trip.com", false).await.unwrap();
         assert!(got.url.ends_with("/cashback-trip"), "{}", got.url);
         // One failed and the other is empty: nobody knows the store has no cashback.
         let w = pages("comparemania-500.html", "comparemania-empty.html");
-        let f = Failure::of(&w.cashback("Trip.com").await.err().unwrap());
+        let f = Failure::of(&w.cashback("Trip.com", false).await.err().unwrap());
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
         assert!(f.via.is_some());
         // Every one is empty: it has none.
         let w = pages("comparemania-empty.html", "comparemania-empty.html");
-        let f = Failure::of(&w.cashback("Trip.com").await.err().unwrap());
+        let f = Failure::of(&w.cashback("Trip.com", false).await.err().unwrap());
         assert_eq!(f.code, Code::NotFound);
     }
 
@@ -8044,7 +8075,7 @@ pub(crate) mod tests {
             ("cashback-hoteis", "comparemania-empty.html"),
             ("cashback-zzzzzz", "comparemania-empty.html"),
         ]);
-        let f = Failure::of(&w.cashback("Hoteis").await.err().unwrap());
+        let f = Failure::of(&w.cashback("Hoteis", false).await.err().unwrap());
         assert_eq!(f.code, Code::NotFound);
         assert!(
             f.message.contains("Closest names there: `Hoteis.com`."),
@@ -8056,13 +8087,13 @@ pub(crate) mod tests {
         assert!(agent.contains("such as `Hoteis.com`"), "{agent}");
         assert!(agent.contains("shows only some of them"), "{agent}");
         // Nothing close: no names, and the rest of the advice stays.
-        let f = Failure::of(&w.cashback("Zzzzzz").await.err().unwrap());
+        let f = Failure::of(&w.cashback("Zzzzzz", false).await.err().unwrap());
         assert_eq!(f.code, Code::NotFound);
         assert!(!f.message.contains("Closest"), "{f}");
         assert!(f.agent.unwrap().contains("`fetch` an address"));
         // Its list can't be read: the answer is the same, without names.
         let w = comparemania(&[("cashback-hoteis", "comparemania-empty.html")]);
-        let f = Failure::of(&w.cashback("Hoteis").await.err().unwrap());
+        let f = Failure::of(&w.cashback("Hoteis", false).await.err().unwrap());
         assert_eq!(f.code, Code::NotFound);
         assert!(!f.message.contains("Closest"), "{f}");
     }

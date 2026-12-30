@@ -190,7 +190,7 @@ impl<B: Browse> Web<B> {
             for (i, name) in names.iter().enumerate() {
                 // Boxed: the lookup's future is large, and each search that prices holds it.
                 match Box::pin(self.offers_at(source, name)).await {
-                    Ok((_, _, offers)) => {
+                    Ok((_, _, _, offers)) => {
                         let picked = best(&offers, &self.points_value);
                         got.best.extend(picked.best.map(|b| (name.clone(), b)));
                         ceilings.extend(
@@ -287,14 +287,23 @@ impl<B: Browse> Web<B> {
     }
 
     /// `got`'s stays, each offer from a place's own page with its provider's best cashback or
-    /// points program and the night's price after it.
+    /// points program and the night's price after it, and each stay that names its own provider
+    /// the same.
     pub async fn stays_cashback(&self, got: &mut Stayed) {
-        let providers =
-            (got.stays.iter()).flat_map(|s| s.offers.iter().map(|o| o.provider.clone()));
-        let l = self.best_at(providers.collect()).await;
-        for o in got.stays.iter_mut().flat_map(|s| s.offers.iter_mut()) {
-            if let Some(b) = l.best.get(&o.provider) {
-                (o.cashback, o.effective_price) = b.on(o.price);
+        let own = (got.stays.iter())
+            .filter(|s| s.price.is_some())
+            .filter_map(|s| s.provider.clone());
+        let offered = (got.stays.iter()).flat_map(|s| s.offers.iter().map(|o| o.provider.clone()));
+        let l = self.best_at(offered.chain(own).collect()).await;
+        for s in &mut got.stays {
+            for o in &mut s.offers {
+                if let Some(b) = l.best.get(&o.provider) {
+                    (o.cashback, o.effective_price) = b.on(o.price);
+                }
+            }
+            let best = s.provider.as_ref().and_then(|p| l.best.get(p));
+            if let (Some(price), Some(b)) = (s.price, best) {
+                (s.cashback, s.effective_price) = b.on(price);
             }
         }
         got.warnings.extend(l.warnings);

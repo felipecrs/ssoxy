@@ -637,6 +637,7 @@ mod tests {
             decimal: Some(','),
             thousands: None,
             units: None,
+            rating_max: None,
         };
         let (got, _) = items::flights(
             vec![item(&[

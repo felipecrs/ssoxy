@@ -29,6 +29,51 @@
           { "css": "[data-testid='review-score']", "words": true, "matches": "^(\\d{1,2}(?:[.,]\\d)?) " }
         ]
       }
+    },
+    // A trip's prices: a `stay` of its own, searched only when named (`sources`), as its AWS WAF
+    // check turns ssoxy's quiet fetch away (2026-12-30), so under the extension it needs the site
+    // allowed there. With the user's session, its prices are the ones Booking shows them.
+    {
+      "id": "booking_stays",
+      "name": "Booking.com",
+      "kind": "stay",
+      "default": false,
+      "test": { "query": "Belo Horizonte", "min": 3, "fields": ["title", "url", "total", "rating"], "page": ["adults"] },
+      "currency": "BRL",
+      "decimal": ",",
+      // Its guests rate out of 10.
+      "rating_max": 10,
+      // `selected_currency` for a visitor Booking shows another one. It sends a trip's cards with
+      // their prices, the taxes beside them ("+R$ 58 em impostos e taxas", or "Impostos e taxas
+      // incluídos"), and its own count of nights and adults (2026-12-30: 20 places for two
+      // nights, each price the two nights').
+      "url": "https://www.booking.com/searchresults.pt-br.html?ss={query}&checkin={checkin}&checkout={checkout}&group_adults={adults}&no_rooms=1&group_children=0&selected_currency=BRL",
+      "ready": "[data-testid='property-card']",
+      "each": "[data-testid='property-card']",
+      "page": {
+        "adults": { "css": "[data-testid='price-for-x-nights']", "matches": "(\\d+) adultos?" }
+      },
+      "fields": {
+        "title": "[data-testid='title']",
+        // Without the tracking parameters and the session id, keeping the trip.
+        "url": {
+          "css": "a[data-testid='title-link']",
+          "attr": "href",
+          "strip_params": ["aid", "all_sr_blocks", "arphpl", "from", "from_sustainable_property_sr", "hapos", "highlighted_blocks", "hpos", "label", "map", "matching_block_id", "req_adults", "req_children", "sr_order", "sr_pri_blocks", "srepoch", "srpvid", "ucfs"]
+        },
+        "total": "[data-testid='price-and-discounted-price']",
+        "taxes": { "css": "[data-testid='taxes-and-charges']", "matches": "\\+\\s*(R\\$.+?) em impostos" },
+        "nights": { "css": "[data-testid='price-for-x-nights']", "matches": "(\\d+) diárias?" },
+        "provider": { "template": "Booking.com" },
+        // "Classificação da acomodação:4 de 5 estrelas"; a rental's "3 de 5 para a qualidade da
+        // acomodação" is no star class.
+        "stars": { "css": "[aria-label*='estrela']", "attr": "aria-label", "matches": "([1-5]) de ?5 estrelas" },
+        "rating": [
+          { "css": "[data-testid='review-score'] > div[aria-hidden='true']", "matches": "^(\\d{1,2}(?:[.,]\\d)?)$" },
+          { "css": "[data-testid='review-score']", "words": true, "matches": "^\\D*(\\d{1,2}(?:[.,]\\d)?) " }
+        ],
+        "reviews": { "css": "[data-testid='review-score']", "words": true, "matches": "([\\d.]+) avaliaç" }
+      }
     }
   ],
   "challenges": {

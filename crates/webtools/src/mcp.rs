@@ -215,8 +215,9 @@ pub struct StayArgs {
     #[schemars(range(max = STAYS_OPENED_MAX))]
     pub offers: usize,
     /// `true` to price each result after the best cashback or points program pays back at
-    /// the provider of each of `offers`' offers, as `cashback` reads it: `cashback` and `effective_price` on each, one more page
-    /// load per seller, at most 6. The places keep their order.
+    /// the provider of each of `offers`' offers, and of a place whose site names who sells it,
+    /// as `cashback` reads it: `cashback` and `effective_price` on each, one more page load per
+    /// seller, at most 6. The places keep their order.
     #[serde(default)]
     pub cashback: bool,
 }
@@ -287,6 +288,11 @@ pub struct CashbackArgs {
     /// writes it ("Magazine Luiza"). A domain at the end ("Booking.com") is tried as written and
     /// without; a store the site doesn't know gets its closest names back.
     pub store: String,
+    /// `true` to add to each offer `last_30d`, what its program paid at the store over the last
+    /// 30 days (usual and best), to tell whether today's rate is good: one more page load, and
+    /// the site may show it only to a signed-in visitor.
+    #[serde(default)]
+    pub history: bool,
 }
 
 fn one() -> u32 {
@@ -674,7 +680,8 @@ impl<B: Acts + 'static> Server<B> {
                 "search_cashback",
                 format!(
                     "What each cashback site and points program pays at a store, best first, \
-                     from {}.",
+                     from {}. `history: true` adds each program's usual and best rate of the \
+                     last 30 days.",
                     sites.names(Kind::Cashback)
                 ),
             ),
@@ -1040,7 +1047,7 @@ impl<B: Acts + 'static> Server<B> {
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<CashbackArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        run(cx, self.web.cashback(&a.store), |_| false).await
+        run(cx, self.web.cashback(&a.store, a.history), |_| false).await
     }
 }
 

@@ -137,10 +137,12 @@ impl Stayed {
                 facts.push(format!("{cur} {p:.2} a night").trim().to_owned());
             }
             if let Some(t) = s.total {
-                facts.push(format!("{cur} {t:.2} in all").trim().to_owned());
+                let taxes = (s.taxes).map_or(String::new(), |x| format!(" with {x:.2} of taxes"));
+                facts.push(format!("{cur} {t:.2} in all{taxes}").trim().to_owned());
             }
             facts.push(net(&s.site));
-            facts.extend(s.provider.as_deref().map(|p| format!("by {}", net(p))));
+            let after = super::after_cashback(&s.cashback, s.effective_price);
+            facts.extend((s.provider.as_deref()).map(|p| format!("by {}{after}", net(p))));
             facts.extend(s.stars.map(|n| format!("{n} stars")));
             if let Some(r) = s.rating {
                 let n = (s.reviews).map_or(String::new(), |n| format!(", {n} reviews"));
@@ -933,9 +935,12 @@ mod tests {
             title: title.into(),
             price: Some(343.0),
             total: Some(1028.0),
+            taxes: Some(58.0),
             currency: Some("BRL".into()),
             site: "google_hotels".into(),
             provider: Some("Booking.com".into()),
+            cashback: None,
+            effective_price: None,
             url: "https://s.test/h".into(),
             stars: Some(4),
             rating: Some(4.5),
@@ -996,7 +1001,7 @@ mod tests {
         assert_eq!(
             got.markdown(),
             "Asked: 2026-12-30 to 2027-01-02 (3 nights), 2 adults\n\n\
-             1. [Mercure](https://s.test/h): BRL 343.00 a night · BRL 1028.00 in all · \
+             1. [Mercure](https://s.test/h): BRL 343.00 a night · BRL 1028.00 in all with 58.00 of taxes · \
              google_hotels · by Booking.com · 4 stars · rated 4.5/5, 6714 reviews · sponsored\n\
              \x20  Where: Rua A, 1 · Savassi\n\
              \x20  Offers a night: Booking.com BRL 343.00 (2 guests, Cancelamento gratuito até 12 \

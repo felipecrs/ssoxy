@@ -894,7 +894,7 @@ Options:
           [default: 3]
 
       --cashback
-          Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read, from the cashback site: one more page load per seller, at most 6. The places keep their order
+          Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read, and of a place whose site names who sells it, from the cashback site: one more page load per seller, at most 6. The places keep their order
 
       --method <METHOD>
           Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
@@ -1108,6 +1108,9 @@ Arguments:
           
 
 Options:
+      --history
+          Add what each program paid over the last 30 days, its usual and best rate: one more page load, and the site may show it only to a signed-in visitor
+
       --method <METHOD>
           Where ssoxy gets your session to load pages: `extension` loads them in your own browser, which holds the session, and `cookies` and `capture` copy it into a browser of ssoxy's own, as `extension` does with `--render`. Default: `web.method` in the ssoxy config file, else `method`, else `extension`
 

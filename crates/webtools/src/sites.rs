@@ -198,6 +198,10 @@ pub struct Site {
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
+    /// What its ratings are out of, when not 5: Booking.com rates out of 10. A product's or a
+    /// stay's `rating` is scaled to out of 5.
+    #[serde(default)]
+    pub rating_max: Option<f64>,
     /// For a `stay` or `flight` whose addresses have no `{adults}`: how many adults its prices
     /// are for when nothing in its address (the `url` or a `protobuf` template) asks for them, or
     /// how many its page means when it states the dates and not the guests.
@@ -251,6 +255,10 @@ pub struct Site {
     /// store it was asked for has no page of that name.
     #[serde(default)]
     pub index: Option<Index>,
+    /// For a `cashback` site: its page of what each program paid each day, which `cashback` reads
+    /// when asked for `history`.
+    #[serde(default)]
+    pub history: Option<History>,
     /// Whether its results need the user signed in to it, in their browser. `ssoxy web catalog check` and
     /// the docs' catalog say so.
     #[serde(default)]
@@ -305,6 +313,47 @@ impl Index {
             ]))
         };
         links.nodes().iter().filter_map(item).collect()
+    }
+}
+
+/// A `cashback` site's page of what each program paid at a store, day by day. The page's scripts
+/// hold an object with each program's days at its name, such as
+/// `{"Méliuz": [{"date": "2026-12-30", "rate": 1.5}]}`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct History {
+    /// How to read, on the store's page, the link to that page. Only a link to the store page's
+    /// own host is followed.
+    pub link: Rules,
+    /// Added to the link to ask for a period: `{from}` and `{to}` are its first and last day,
+    /// written as a stay's dates are (`{from:dd/mm/yyyy}`).
+    pub query: String,
+    /// Where the days of cashback offers (percentages) are: a regular expression that ends right
+    /// before the object in one of the page's scripts.
+    #[serde(deserialize_with = "script_regex")]
+    #[schemars(with = "String")]
+    pub cashback: Regex,
+    /// The same for points offers (points per real).
+    #[serde(deserialize_with = "script_regex")]
+    #[schemars(with = "String")]
+    pub points: Regex,
+    /// A JSON Pointer to a day's date in it, `yyyy-mm-dd`, what follows it ignored.
+    pub date: String,
+    /// A JSON Pointer to what a program paid that day.
+    pub value: String,
+}
+
+impl History {
+    /// The history page of `link`, asking for the days `from` through `to`.
+    pub fn url(&self, link: &Url, from: jiff::civil::Date, to: jiff::civil::Date) -> Url {
+        let asked = with_dates(self.query.clone(), &[("{from", from), ("{to", to)]);
+        let mut url = link.clone();
+        let query = match link.query() {
+            Some(q) => format!("{q}&{asked}"),
+            None => asked,
+        };
+        url.set_query(Some(&query));
+        url
     }
 }
 
@@ -904,6 +953,10 @@ fn key_path(path: &serde_ignored::Path) -> String {
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
     let s = String::deserialize(d)?;
     counted(&s).map(Some).map_err(serde::de::Error::custom)
+}
+
+fn script_regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Regex, D::Error> {
+    counted(&String::deserialize(d)?).map_err(serde::de::Error::custom)
 }
 
 /// [`compile`], counted toward the file's [`REGEXES`]: an `each` `script` is one too.
@@ -1685,6 +1738,23 @@ impl Site {
             }
             css(&index.each).context("index.each")?;
         }
+        if let Some(history) = &self.history {
+            if self.kind != Some(Kind::Cashback) {
+                bail!("`history` is for a `cashback` site");
+            }
+            if !["{from", "{to"].iter().all(|p| history.query.contains(p)) {
+                bail!("`history.query` needs `{{from}}` and `{{to}}`");
+            }
+            if ![&history.date, &history.value]
+                .iter()
+                .all(|p| p.starts_with('/'))
+            {
+                bail!("`history.date` and `history.value` are JSON Pointers: they start with `/`");
+            }
+        }
+        if self.rating_max.is_some_and(|m| !(m.is_finite() && m > 0.0)) {
+            bail!("`rating_max` is a number above 0");
+        }
         if let Some(Items::Css(s)) = &self.each {
             css(s).context("each")?;
         }
@@ -1730,7 +1800,10 @@ impl Site {
             .map(|f| (f, true));
         let page = !matches!(self.each, Some(Items::Script { .. }));
         let places = (self.place.iter()).flat_map(|p| p.fields.iter().chain(&p.page));
+        let history = "history".to_owned();
+        let history = self.history.iter().map(|h| ((&history, &h.link), true));
         let on_pages = (self.page.iter().map(|f| (f, page)))
+            .chain(history)
             .chain(product)
             .chain(places.map(|f| (f, true)));
         for ((name, rules), element) in fields.chain(on_pages) {
@@ -1880,6 +1953,7 @@ impl Site {
             decimal: if json { Some('.') } else { self.decimal },
             thousands: if json { None } else { self.thousands },
             units: Some(&self.units),
+            rating_max: self.rating_max,
         }
     }
 
@@ -2050,7 +2124,10 @@ impl Site {
             _ => None,
         };
         // Page fields read the data the results come from, when they come from data.
+        let history = "history".to_owned();
+        let history = self.history.iter().map(|h| (&history, &h.link));
         let about: Item = (self.page.iter())
+            .chain(history)
             .filter_map(|(k, r)| {
                 let v = match &data {
                     Some(d) => r.on_json(d, &ctx),
@@ -3595,6 +3672,7 @@ mod tests {
                 "comparemania",
                 "comparemania_promos",
                 "booking",
+                "booking_stays",
                 "google_flights",
                 "google_hotels",
                 "meliuz",

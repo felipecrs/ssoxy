@@ -69,6 +69,8 @@ pub struct Style<'a> {
     pub thousands: Option<char>,
     /// Count suffixes and what they multiply by: with `{"mil": 1000}`, `5,9 mil` is 5,900.
     pub units: Option<&'a BTreeMap<String, u64>>,
+    /// What the site's ratings are out of; 5 without it.
+    pub rating_max: Option<f64>,
 }
 
 /// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`,
@@ -280,10 +282,12 @@ pub fn count(s: &str, how: Style) -> Option<u64> {
     Some((value * factor as f64).round() as u64)
 }
 
-/// A rating out of five: `4,8`, `4.5 de 5 estrelas`, `Avaliação: 4,8 de 5`, to two decimals, as
-/// data written from a 32-bit float (`4.900000095367432`) means. 0 is no rating yet.
-pub fn rating(s: &str) -> Option<f64> {
-    (number(s).filter(|r| *r > 0.0 && *r <= 5.0)).map(|r| (r * 100.0).round() / 100.0)
+/// A rating, out of five: `4,8`, `4.5 de 5 estrelas`, `Avaliação: 4,8 de 5`, to two decimals, as
+/// data written from a 32-bit float (`4.900000095367432`) means. A site that rates out of `max`
+/// (`Com nota 8,2` out of 10) is scaled to five. 0 is no rating yet.
+pub fn rating(s: &str, max: Option<f64>) -> Option<f64> {
+    let max = max.unwrap_or(5.0);
+    (number(s).filter(|r| *r > 0.0 && *r <= max)).map(|r| (r * 5.0 / max * 100.0).round() / 100.0)
 }
 
 /// The first decimal number in `s`, with a comma or a dot before the decimals: `2% de Cashback`
@@ -527,10 +531,13 @@ mod tests {
 
     #[test]
     fn reads_ratings() {
+        let rating = |s| rating(s, None);
         assert_eq!(rating("4,7 de 5 estrelas"), Some(4.7));
         assert_eq!(rating("4.8"), Some(4.8));
         assert_eq!(rating("Avaliação: 4,8 de 5"), Some(4.8));
         assert_eq!(rating("12"), None);
+        assert_eq!(super::rating("Com nota 8,2", Some(10.0)), Some(4.1));
+        assert_eq!(super::rating("11", Some(10.0)), None);
         // A float32 as some stores' data has it, and 0 for no rating at all.
         assert_eq!(rating("4.900000095367432"), Some(4.9));
         assert_eq!(rating("0"), None);

@@ -42,6 +42,7 @@ Tools: `search_stays`, `ssoxy web stays`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
+| [Booking.com](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/booking.jsonc) (`booking_stays`) | www.booking.com | no | no | not checked yet | - |
 | [Google Hotels](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/google-hotels.jsonc) (`google_hotels`) | www.google.com | yes | no | not checked yet | - |
 
 ## Flights
