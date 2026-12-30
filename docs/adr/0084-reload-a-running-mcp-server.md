@@ -57,7 +57,11 @@ The process the host starts becomes a relay, and the server runs as its child.
   (`SSOXY_WORKER` in its environment, so that it does not supervise in turn). It passes lines in
   both directions and notes the ones that matter: `initialize` and its answer (for
   `tools.listChanged`), `notifications/initialized`, and which request ids are in flight each way.
-  It reads no tool result.
+  It reads no tool result. It changes one thing: a worker's request reaches the host under an id of
+  the relay's (`ssoxy:1`, `ssoxy:2`, ..., counted across workers), also in the worker's cancel, and
+  the host's answer goes back under the worker's own id. Each new worker numbers its requests from
+  0, so without this a late answer to a dialog the first worker had taken back could confirm a
+  question of the second. An answer that fits no open request of the running worker is dropped.
 - Every two seconds it looks at a fingerprint of the files (`Print`): the parsed config minus
   `web.settings`, the user's catalog folder, and the program file a restart would run
   (`shim::selected_exe`: the `global` link of a mise install if it is a file, else the file itself,
@@ -82,7 +86,8 @@ The process the host starts becomes a relay, and the server runs as its child.
   `tasks/get`, nothing else has it, and it drops it a time limit after the call ended: 25 minutes
   with the default engines. A host that never reads it holds the swap that long); the bridge has no request open except the long ones that may be asked again
   (`subscriptions/listen`) and no sign-in asked. On `true` the relay closes its stdin, which ends a
-  worker the way the host's EOF does, and holds what the host sends meanwhile. When the first has
+  worker the way the host's EOF does, and holds what the host sends meanwhile (but not an answer,
+  which is for the first worker or nobody). When the first has
   ended, the relay sends the held lines to the second, in order, once. On `false` it asks again at the
   next look. If the second dies after the first agreed, nothing can serve the host and the held lines
   are lost: the relay says so and ends with 70 (a failure), so a host that restarts failed servers

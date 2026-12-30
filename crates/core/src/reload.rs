@@ -13,7 +13,7 @@ use crate::settings::{Config, Paths};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,8 @@ pub const OFF_ENV: &str = "SSOXY_RELOAD";
 /// the user's answer, a task, a call in flight. After a `true` the relay closes the worker's stdin
 /// and the worker ends as it does when its host is done.
 pub const HANDOVER: &str = "ssoxy/handover";
-/// The ids the relay gives its own requests: no host's, which are numbers or its own strings.
+/// The ids the relay gives its own requests, and those it shows the host for a worker's: no
+/// host's and no worker's, which are numbers or their own strings.
 const PRIVATE: &str = "ssoxy:";
 const ASK_ID: &str = "ssoxy:handover";
 const PING_ID: &str = "ssoxy:ping";
@@ -383,7 +384,8 @@ impl Launch for Process {
     }
 }
 
-/// The parts of a JSON-RPC message the relay reads: it passes everything else on as it came.
+/// The parts of a JSON-RPC message the relay reads. It passes messages on as they came, but for
+/// the id of a worker's request to the host.
 #[derive(Deserialize)]
 struct Head {
     id: Option<Value>,
@@ -398,6 +400,16 @@ fn head(line: &str) -> Option<Head> {
 fn cancelled(line: &str) -> Option<String> {
     let v: Value = serde_json::from_str(line).ok()?;
     v.pointer("/params/requestId").map(Value::to_string)
+}
+
+/// `line` with the id at `pointer` replaced.
+fn renamed(line: &str, pointer: &str, id: Value) -> String {
+    let mut v: Value = serde_json::from_str(line).unwrap_or_default();
+    match v.pointer_mut(pointer) {
+        Some(old) => *old = id,
+        None => return line.to_owned(),
+    }
+    v.to_string()
 }
 
 /// A request that stays open for the life of a stream: the relay does not wait for it, and sends
@@ -462,8 +474,11 @@ struct Ask {
 struct Flight {
     /// The host's requests to the worker: the line, and whether it is a long one.
     host: HashMap<String, (String, bool)>,
-    /// The worker's requests to the host.
-    worker: HashSet<String>,
+    /// The running worker's requests to the host: the id the host knows each by, and its own.
+    worker: HashMap<String, Value>,
+    /// How many requests the workers have made. Each worker numbers its own from 0, so the host
+    /// is shown this count instead: a late answer to one worker's question fits no other's.
+    asked: u64,
 }
 
 impl Flight {
@@ -551,7 +566,13 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
                         .insert(id.to_string(), (line.clone(), is_long(m)));
                 }
                 (None, Some(id)) => {
-                    self.flight.worker.remove(&id.to_string());
+                    // An answer is for the running worker's question or for nobody: one taken back
+                    // or left by an ended worker is dropped, and none waits for the next worker.
+                    let asked = id.as_str().and_then(|id| self.flight.worker.remove(id));
+                    if let Some(own) = asked {
+                        self.cur.send(renamed(&line, "/id", own));
+                    }
+                    return;
                 }
                 _ => {}
             }
@@ -562,7 +583,7 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
         }
     }
 
-    fn worker_said(&mut self, line: String) {
+    fn worker_said(&mut self, mut line: String) {
         if let Some(h) = head(&line) {
             match (h.method.as_deref(), h.id) {
                 (_, Some(Value::String(id))) if id.starts_with(PRIVATE) => {
@@ -572,12 +593,21 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
                     return;
                 }
                 (Some("notifications/cancelled"), None) => {
-                    if let Some(id) = cancelled(&line) {
-                        self.flight.worker.remove(&id);
+                    let taken = cancelled(&line).and_then(|id| {
+                        let mut open = self.flight.worker.iter();
+                        open.find(|(_, own)| own.to_string() == id)
+                            .map(|(shown, _)| shown.clone())
+                    });
+                    if let Some(shown) = taken {
+                        self.flight.worker.remove(&shown);
+                        line = renamed(&line, "/params/requestId", json!(shown));
                     }
                 }
                 (Some(_), Some(id)) => {
-                    self.flight.worker.insert(id.to_string());
+                    self.flight.asked += 1;
+                    let shown = format!("{PRIVATE}{}", self.flight.asked);
+                    line = renamed(&line, "/id", json!(shown));
+                    self.flight.worker.insert(shown, id);
                 }
                 (None, Some(id)) => {
                     if self.hs.init.as_ref().is_some_and(|(_, init)| *init == id) {
@@ -681,6 +711,8 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
         self.cur_events = next.events;
         self.seen = next.print;
         self.settling = None;
+        // What the ended worker asked has no one to take an answer.
+        self.flight.worker.clear();
         // The host's long requests were open on the worker that ended: its next one is asked again.
         let long: Vec<String> = (self.flight.host.values())
             .filter(|(_, long)| *long)
@@ -923,9 +955,7 @@ impl<L: Launch, W: Watch> Relay<'_, L, W> {
         let end = Instant::now() + STOP_GRACE;
         while let Ok(event) = tokio::time::timeout_at(end, self.cur_events.recv()).await {
             match event {
-                Some(Event::Line(line)) => {
-                    let _ = self.host_out.send(line);
-                }
+                Some(Event::Line(line)) => self.worker_said(line),
                 Some(Event::Exit(code)) => return code,
                 None => break,
             }
@@ -1125,9 +1155,12 @@ mod tests {
         slow: Option<Arc<Notify>>,
         /// It says it tells the host when its tools change.
         lists: bool,
-        /// During a call it asks the host something and takes the question back, as an
-        /// elicitation that times out does.
+        /// During a call it asks the host something, under this id.
+        asks: Option<Value>,
+        /// It takes that question back, as an elicitation that times out does.
         withdraws: bool,
+        /// It asks the host something just before it agrees to step down.
+        asks_leaving: bool,
         /// It ends with 70 when this is told.
         dies: Option<Arc<Notify>>,
         /// After its stdin closes, it ends only when this is told.
@@ -1143,10 +1176,16 @@ mod tests {
             holds: None,
             slow: None,
             lists: false,
+            asks: None,
             withdraws: false,
+            asks_leaving: false,
             dies: None,
             lingers: None,
         }
+    }
+
+    fn question(id: &Value) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create"}).to_string()
     }
 
     /// Workers that answer `initialize`, `ping` and `tools/call` (naming themselves) and the
@@ -1223,12 +1262,14 @@ mod tests {
                             if let Some(slow) = &m.slow {
                                 slow.notified().await;
                             }
-                            if m.withdraws {
-                                let ask = json!({"jsonrpc": "2.0", "id": 0, "method": "elicitation/create"});
-                                let back = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                                    "params": {"requestId": 0}});
-                                let _ = tx.send(Event::Line(ask.to_string()));
-                                let _ = tx.send(Event::Line(back.to_string()));
+                            if let Some(id) = &m.asks {
+                                let _ = tx.send(Event::Line(question(id)));
+                                if m.withdraws {
+                                    let back = json!({"jsonrpc": "2.0",
+                                        "method": "notifications/cancelled",
+                                        "params": {"requestId": id}});
+                                    let _ = tx.send(Event::Line(back.to_string()));
+                                }
                             }
                             Some(reply(json!({"worker": m.name})))
                         }
@@ -1236,6 +1277,9 @@ mod tests {
                         Some(HANDOVER) => {
                             if let Some(holds) = &m.holds {
                                 holds.notified().await;
+                            }
+                            if m.asks_leaving {
+                                let _ = tx.send(Event::Line(question(&json!(0))));
                             }
                             Some(reply(answer(
                                 (!m.idle.load(Ordering::SeqCst))
@@ -1632,6 +1676,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_question_the_worker_took_back_does_not_keep_the_swap_waiting() {
         let one = Mood {
+            asks: Some(json!(0)),
             withdraws: true,
             ..mood("one")
         };
@@ -1645,6 +1690,69 @@ mod tests {
         r.files.set(1);
         r.looks(4).await;
         assert_eq!(r.call(6).await["result"]["worker"], "two");
+    }
+
+    /// Each worker numbers its questions from 0: a late yes to one that was taken back must not
+    /// answer the next worker's.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_answer_does_not_reach_the_next_worker_s_question() {
+        for own in [json!(0), json!("q")] {
+            let asks = |name| Mood {
+                asks: Some(own.clone()),
+                ..mood(name)
+            };
+            let one = Mood {
+                withdraws: true,
+                ..asks("one")
+            };
+            let mut r = rig([one, asks("two")]);
+            r.begin().await;
+            r.say(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call"}))
+                .await;
+            let old = r.heard().await["id"].clone();
+            // Taken back under the id the host knows.
+            assert_eq!(r.heard().await["params"]["requestId"], old);
+            r.heard().await;
+            r.files.set(1);
+            r.looks(4).await;
+            r.say(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call"}))
+                .await;
+            let new = r.heard().await["id"].clone();
+            assert_ne!(new, old);
+            r.heard().await;
+            r.say(json!({"jsonrpc": "2.0", "id": old, "result": "late"}))
+                .await;
+            r.say(json!({"jsonrpc": "2.0", "id": new, "result": "no"}))
+                .await;
+            r.looks(1).await;
+            let mut answers = r.fakes.lines("two");
+            answers.retain(|l| l.get("method").is_none());
+            assert_eq!(
+                answers,
+                [json!({"jsonrpc": "2.0", "id": own, "result": "no"})]
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_asked_while_the_worker_steps_down_ends_with_it() {
+        let one = Mood {
+            asks_leaving: true,
+            ..mood("one")
+        };
+        let mut r = rig([one, mood("two"), mood("three")]);
+        r.begin().await;
+        r.files.set(1);
+        r.looks(4).await;
+        let asked = r.heard().await["id"].clone();
+        // It does not count as in flight for the next swap.
+        r.files.set(2);
+        r.looks(4).await;
+        assert_eq!(r.call(1).await["result"]["worker"], "three");
+        r.say(json!({"jsonrpc": "2.0", "id": asked, "result": "late"}))
+            .await;
+        r.looks(1).await;
+        assert!(r.fakes.lines("three").iter().all(|l| l["result"] != "late"));
     }
 
     #[tokio::test(start_paused = true)]
