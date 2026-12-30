@@ -1,0 +1,48 @@
+name: tmp-431
+on:
+  push:
+    branches: [development/issues-431]
+permissions:
+  contents: read
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      SSOXY_E2E_UBUNTU_MIRROR: http://azure.archive.ubuntu.com/ubuntu/
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: |
+          sudo systemctl stop docker docker.socket
+          config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          echo "$config" | jq '. + {"data-root": "/mnt/docker", "registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+      - name: Run the first screen test in 20 fresh desktops
+        run: |
+          mkdir -p repro
+          fails=0
+          for i in $(seq 20); do
+            rm -rf target/e2e-wayland-logs
+            if mise run e2e:wayland kde a_browser_with_no_session >repro/run-$i.log 2>&1; then
+              echo "iteration $i: ok"
+            else
+              fails=$((fails+1))
+              echo "iteration $i: FAILED"
+              cp -r target/e2e-wayland-logs repro/logs-$i || true
+              grep -E "ssoxy:|panicked|allowed:|test result|in-session" repro/run-$i.log || true
+              grep -rhE "zkde|RemoteDesktop|backend call|xdg-desktop-portal" repro/logs-$i | head -40 || true
+            fi
+          done
+          echo "RESULT fails=$fails/20"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: repro-${{ matrix.n }}
+          path: repro
