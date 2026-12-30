@@ -361,11 +361,14 @@ async function actRead(r, tab, frame, challenge) {
   return page;
 }
 
+// A name a page sees (a message to a frame, a global): random, and nothing in it says ssoxy.
+const randomKey = () => `_${crypto.randomUUID().replaceAll("-", "")}`;
+
 // The id of the frame that the iframe `a.css` (its first match) shows. The extension can't ask
 // the element (`runtime.getFrameId` isn't in content scripts): the page posts the frame a
 // message, and the frame that got it says so. A frame still loading gets it once it is there.
 async function actFrame(a) {
-  const key = `ssoxy${crypto.randomUUID().replaceAll("-", "")}`;
+  const key = randomKey();
   const all = { tabId: a.tab, allFrames: true };
   const each = (func) =>
     chrome.scripting.executeScript({ target: all, func, args: [key], injectImmediately: true }).catch(() => []);
@@ -407,7 +410,7 @@ async function actAim(a, mode) {
 
 async function actClick(r, a) {
   const here = { tabId: a.tab, frameIds: [a.frame ?? 0] };
-  const key = `ssoxy${crypto.randomUUID().replaceAll("-", "")}`;
+  const key = randomKey();
   if (a.leaves) {
     // The hand-off to another site: this tab may leave the run's sites with this click only.
     const v = await actAim(a, "aim");
@@ -675,5 +678,16 @@ function locate(a, mode) {
   hit.dispatchEvent(new PointerEvent("pointerup", ptr));
   hit.dispatchEvent(new MouseEvent("mouseup", at));
   hit.click();
+  // Outlines what was clicked, after the events so the page's handlers don't see it, and only in a
+  // tab the user is looking at: in a hidden one an animation
+  // never finishes, and a page that waits on its animations would wait on. An animation, not a
+  // style or a node, so a read, the layout and a hit test stay as they were
+  // (docs/adr/0101-outline-what-is-clicked.md).
+  if (document.visibilityState === "visible") {
+    const color = "#1f6feb";
+    const ring = { outline: `3px solid ${color}`, outlineOffset: "2px" };
+    const to = matchMedia("(prefers-reduced-motion: reduce)").matches ? color : "transparent";
+    act.animate([ring, { ...ring, outlineColor: to }], { duration: 1500, easing: "ease-in" });
+  }
   return { x, y, totals, text };
 }

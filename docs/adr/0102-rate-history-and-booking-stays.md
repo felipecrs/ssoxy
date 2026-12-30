@@ -1,4 +1,4 @@
-# ADR 0100: Rate history is asked for, Booking is a named stay source, points flights stay out
+# ADR 0102: Rate history is asked for, Booking is a named stay source, points flights stay out
 
 Status: accepted (2026-12-30).
 

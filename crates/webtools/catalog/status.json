@@ -1,0 +1,92 @@
+{
+  "aliexpress": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "amazon": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "bing": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "booking": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "casasbahia": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "comparemania": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "comparemania_promos": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.0.0-development"
+  },
+  "duckduckgo": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "facebook_marketplace": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "github": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "google": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "google_flights": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "google_hotels": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "google_shopping": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "kabum": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "magalu": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "olx": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  },
+  "shopee": {
+    "status": "works",
+    "checked": "2026-12-30",
+    "ssoxy": "0.21.0"
+  }
+}

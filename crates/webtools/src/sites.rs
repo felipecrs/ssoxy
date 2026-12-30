@@ -1450,6 +1450,12 @@ impl Sites {
         best.map(|(s, _)| s)
     }
 
+    /// What a plain read of `url` waits for: its site's `ready`, when the site's `url` builds such
+    /// a page. Results its scripts draw read as an empty page without it.
+    pub fn ready(&self, url: &Url) -> Option<String> {
+        self.owner(url).filter(|s| s.fit(url) > 0)?.ready.clone()
+    }
+
     /// Which browser the site that `url` is a page of wants, by its definition; `auto` with none.
     pub fn backend(&self, url: &Url) -> Backend {
         self.owner(url).map_or(Backend::Auto, |s| s.browser)
@@ -2803,6 +2809,20 @@ mod tests {
         assert_eq!(close("Casas Bahia Extra Ceará"), ["Casas Bahia", "Extra"]);
         // A typo away comes before a name that is held.
         assert_eq!(close("Magazine Luisa"), ["Magazine Luiza", "Magazine"]);
+    }
+
+    /// It has no password field, so only AliExpress's own mark says that it needs a sign-in.
+    #[test]
+    fn aliexpress_login_page_is_a_sign_in() {
+        let page = crate::page::Page::from_html(
+            "https://pt.aliexpress.com/p/ug-login-page/login.html",
+            "<main><h1>Entrar</h1></main>",
+        );
+        let verdict = Sites::built_in().unwrap().marks().check(&page, false);
+        assert!(
+            matches!(verdict, Err(crate::page::Refusal::SignIn { .. })),
+            "{verdict:?}"
+        );
     }
 
     #[test]

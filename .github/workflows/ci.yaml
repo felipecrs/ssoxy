@@ -551,7 +551,8 @@ jobs:
           pick windows-vm "^($core|crates/(ui|capture|cookies|extension|webtools|cdp|overlay|ssoxy/src)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
           pick macos "^($core|crates/(ui|capture|overlay|ssoxy/src)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
           pick wayland "^($core|crates/(ui|capture|overlay|ssoxy/src)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
-          pick sso '^(crates/(core|cookies|ssoxy/src)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
+          # mise.toml too: it pins the zig and cargo-zigbuild that build the lab's binaries.
+          pick sso '^(crates/(core|cookies|ssoxy/src)/|e2e/sso/|xtask/|mise\.toml$|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
           # Dependencies, build settings and this workflow, for the build job.
           pick build '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^(\.cargo/|mise\.toml$|\.mbx\.toml$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yaml$)' <<< "$changed"
           # The code that writes and removes the store entries, where it finds the browsers'

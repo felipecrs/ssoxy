@@ -150,7 +150,8 @@ fn refusal(e: &anyhow::Error, browser: &str) -> String {
         _ => format!(
             "{browser} refused it: it may be a Manifest V2 extension (Chrome 139 and later, and \
              the browsers built on it that follow Chrome, do not load them), or a policy of your \
-             organization may block extensions"
+             organization may block extensions. Chrome's timeline: \
+             https://developer.chrome.com/docs/extensions/develop/migrate/mv2-deprecation-timeline"
         ),
     }
 }

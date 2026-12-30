@@ -177,9 +177,11 @@ const show = () => { document.getElementById('log').textContent = JSON.stringify
 addEventListener('scroll', () => { seen.scrolls++; show() });
 for (const t of ['pointermove', 'mousemove', 'pointerover']) addEventListener(t, () => { seen.moves++; show() });
 for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) document.getElementById('b').addEventListener(type, (e) => {
-  seen.events.push({ type, trusted: e.isTrusted, active: navigator.userActivation.isActive, used: navigator.userActivation.hasBeenActive,
+  if (type === 'click') queueMicrotask(() => { seen.after = document.getAnimations().length; show() });
+  seen.events.push({ type, rings: document.getAnimations().length, style: e.currentTarget.getAttribute('style'), trusted: e.isTrusted, active: navigator.userActivation.isActive, used: navigator.userActivation.hasBeenActive,
     at: Math.round(e.timeStamp), nativeOpen: String(window.open).includes('[native code]'),
-    ssoxy: Object.getOwnPropertyNames(window).filter((n) => n.startsWith('ssoxy')).length });
+    ssoxy: Object.getOwnPropertyNames(window).filter((n) => /ssoxy/i.test(n)).length,
+    hooks: Object.getOwnPropertyNames(window).filter((n) => /^_[0-9a-f]{32}$/.test(n)).length });
   show();
 });
 requestAnimationFrame(function frame() { seen.frames++; requestAnimationFrame(frame) });
@@ -549,7 +551,7 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   out.changed = await click("#b", "Remove");
   out.click = await click("#b", "Add");
   // The hook is gone: the page has its own `window.open` back.
-  const own = () => String(window.open).includes("[native code]") && !Object.keys(window).some((k) => k.startsWith("ssoxy"));
+  const own = () => String(window.open).includes("[native code]") && !Object.keys(window).some((k) => /^_[0-9a-f]{32}$/.test(k));
   out.unhooked = (await chrome.scripting.executeScript({ target: { tabId: tab }, world: "MAIN", func: own }))[0].result;
   out.clicked = html(await act({ op: "read", run, tab, challenge: "" })).includes("Clicked");
   out.count = await act({ op: "aim", run, tab, target: target("main, button") });
@@ -1616,12 +1618,18 @@ async fn what_a_page_sees_of_a_read_and_a_click() {
     await new Promise((r) => setTimeout(r, 3000));
     return { moved: scrollY > 0, events: JSON.parse(document.getElementById("log").textContent).scrolls };
   } });
+  // The same click again, in the tab once the user looks at it.
+  await chrome.tabs.update(tab, { active: true });
+  await until(async () => (await chrome.scripting.executeScript({ target: { tabId: tab }, func: () => document.visibilityState }))[0].result === "visible");
+  await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#b", text: null }, text: "Add", leaves: false });
+  const again = seen(await page());
+  const watched = again.events.slice(-5);
   await act({ op: "close", run });
 
   const front = await chrome.tabs.create({ url: "BASE/see", active: true });
   let log = null;
   await until(async () => (log = (await chrome.scripting.executeScript({ target: { tabId: front.id }, func: () => document.getElementById("done") && document.getElementById("log").textContent }).catch(() => []))[0]?.result));
-  return { read, clicked, scrolled, front: JSON.parse(log) };
+  return { read, clicked, watched, rings: [clicked.after, again.after], scrolled, front: JSON.parse(log) };
 "##,
         )
         .await;
@@ -1649,6 +1657,16 @@ async fn what_a_page_sees_of_a_read_and_a_click() {
     assert_eq!(out["front"]["visibility"], "visible", "{out:#}");
     assert!(median("front") < 900, "{out:#}");
     let events = out["clicked"]["events"].as_array().unwrap();
+    // The outline (ADR 0101): an animation only in a tab the user looks at, started after the
+    // events, never a style.
+    assert_eq!(out["rings"], json!([0, 1]), "{out:#}");
+    for e in events.iter().chain(out["watched"].as_array().unwrap()) {
+        assert_eq!(
+            (&e["rings"], &e["style"]),
+            (&json!(0), &Value::Null),
+            "{out:#}"
+        );
+    }
     let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
     assert_eq!(
         types,
@@ -1660,6 +1678,10 @@ async fn what_a_page_sees_of_a_read_and_a_click() {
         assert_eq!(e["used"], false, "{out:#}");
         // The hook that guards what a click opens (ADR 0022).
         assert_eq!(e["nativeOpen"], false, "{out:#}");
-        assert_eq!(e["ssoxy"], 1, "{out:#}");
+        assert_eq!(
+            (&e["hooks"], &e["ssoxy"]),
+            (&json!(1), &json!(0)),
+            "{out:#}"
+        );
     }
 }
