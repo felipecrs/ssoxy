@@ -455,7 +455,7 @@ No method needs Full Disk Access. It covers other apps' data, such as Mail, Mess
 ([Apple](https://support.apple.com/guide/mac-help/change-privacy-security-settings-on-mac-mchl211c911f/mac)),
 and ssoxy reads only the profile folders of the browsers it supports in `~/Library/Application Support`.
 Those folders are other apps' data too, so the cookies method needs you to allow the app that runs
-ssoxy to read the browser's under Files and Folders, or it stops and says so
+ssoxy to read the browser's under Files & Folders, or it stops and says so
 ([When the OS blocks the read](/reference/browsers/#when-the-os-blocks-the-read)). The extension
 method never opens them.
 

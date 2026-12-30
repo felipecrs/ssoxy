@@ -19,6 +19,8 @@ use ssoxy_core::{browser::scheme, config::BrowserKind};
 use std::path::{Path, PathBuf};
 
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
+/// The popup's copy of the Public Suffix List, which the "no cookies" hint reads too.
+pub(crate) const SUFFIXES: &str = include_str!("../extension/suffixes.js");
 
 /// The extension, built into the binary so a release needs nothing else.
 const EXTENSION_FILES: [(&str, &[u8]); 19] = [
@@ -34,7 +36,7 @@ const EXTENSION_FILES: [(&str, &[u8]); 19] = [
     ("sites.js", include_bytes!("../extension/sites.js")),
     ("scopes.js", include_bytes!("../extension/scopes.js")),
     ("wanted.js", include_bytes!("../extension/wanted.js")),
-    ("suffixes.js", include_bytes!("../extension/suffixes.js")),
+    ("suffixes.js", SUFFIXES.as_bytes()),
     ("options.html", include_bytes!("../extension/options.html")),
     ("options.js", include_bytes!("../extension/options.js")),
     ("welcome.html", include_bytes!("../extension/welcome.html")),

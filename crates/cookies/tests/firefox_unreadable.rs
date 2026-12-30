@@ -96,7 +96,7 @@ fn failure(profile: Option<&str>) -> String {
 
 /// Whether the message says that the OS refused: the macOS text, or the other one.
 fn refusal(message: &str) -> bool {
-    message.contains("blocking the app that runs ssoxy")
+    message.contains("macOS is blocking")
         || message.contains("denied ssoxy permission to read Firefox's files")
 }
 

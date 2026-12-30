@@ -77,9 +77,8 @@ fn is_suffix(domain: &str) -> bool {
 /// widest parent the extension's popup offers, ADR 0047), when `host` is a name below it and
 /// `*.domain` passes [`check_pattern`]. `None` for an IP address, a public suffix and a registrable
 /// domain itself, with or without a trailing dot. A domain that only an explicit suffix rule makes
-/// wide (`salesforce.com`: see `is_suffix`) is returned too, though the popup offers it as a host
-/// alone, so its hint names a button the popup doesn't have (the limit of
-/// docs/adr/0047-no-public-suffix-in-allow.md).
+/// wide (`salesforce.com`: see `is_suffix`) is returned too: the popup offers it as a host alone,
+/// which the caller that words the hint looks up (docs/adr/0047-no-public-suffix-in-allow.md).
 pub fn parent_domain(host: &str) -> Option<String> {
     let Ok(url::Host::Domain(host)) = url::Host::parse(host) else {
         return None;
