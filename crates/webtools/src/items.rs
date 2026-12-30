@@ -1671,6 +1671,19 @@ mod tests {
         let empty = Page::from_html("https://www.google.com/x", "<h2>Todas as opções</h2>");
         let (rows, about) = site.place(&empty).unwrap();
         assert_eq!(place(rows, about, site.style()), Place::default());
+        // Two rows with a struck-through price: the price asked is read, and a row that asks
+        // none ("Ver preço") is no offer.
+        let struck = Page::from_html(
+            "https://www.google.com/travel/hotels/entity/x",
+            include_str!("../tests/fixtures/google-hotels-discount.html"),
+        );
+        let (rows, about) = site.place(&struck).unwrap();
+        assert_eq!(rows.len(), 2);
+        let offers = place(rows, about, site.style()).offers;
+        let offers: Vec<_> = (offers.iter())
+            .map(|o| (o.provider.as_str(), o.price))
+            .collect();
+        assert_eq!(offers, [("Cambria Hotel Orlando Universal Blvd", 483.0)]);
     }
 
     #[test]

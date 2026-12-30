@@ -726,14 +726,21 @@ ssoxy's own browser saves no download, so a page leaves no file on the user's di
 
 A page on any other host loads without ssoxy copying the user's session into it: in a private
 browser context with no cookies in ssoxy's own browser, or, under the extension, in a background
-tab of the user's browser, which holds whatever session the browser has for that host. Under the
-extension, `allow` is not read: the extension reads only a site the user allowed in it, a gate
-only the user can open, from a click in the extension's popup, and a tab there stays on its own
-site: a redirect to another one ends the load (ADR 0030, ADR 0040;
-[#225](https://github.com/felipecrs/ssoxy/issues/225) asks whether `allow` should gate it too). When the user
-answers "Always allow" to `ssoxy web`'s question about such a host, ssoxy writes that host into
-`allow`. Only the MCP host's form, or your click on ssoxy's card, answers it: no tool argument can
-add a host.
+tab of the user's browser, which holds whatever session the browser has for that host. A tab there
+on a host in neither `allow` nor the catalog stays on its own site: a redirect to another one ends
+the load.
+
+For the pages the user's browser loads under the extension, `allow` is not required
+([#225](https://github.com/felipecrs/ssoxy/issues/225), ADR 0030, ADR 0040): the extension reads
+only a site the user allowed in it, a gate only the user can open, from a click in the extension's
+popup. That permission is the one gate there, `limits` still narrows what may be done with the
+session, and requiring `allow` as well would ask the user twice for one site. Where ssoxy makes the
+request itself (`download`) or starts its own browser (`screenshot`, `web.render`), it gives the
+session only to a host in `allow`, under the extension too.
+
+When the user answers "Always allow" to `ssoxy web`'s question about a host, ssoxy writes that host
+into `allow`. Only the MCP host's form, or your click on ssoxy's card, answers it: no tool argument
+can add a host.
 
 Under the extension, a page on a site the user hasn't allowed in it first loads in ssoxy's quiet
 client with no session at all (ADR 0066), so that an agent can read the public web without a click

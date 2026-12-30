@@ -169,6 +169,27 @@ fn lab() -> (u16, Hits) {
                     "/frameout" => format!("<iframe id=f src='{other}/inner'></iframe>"),
                     "/frame" => format!("<main>outer</main><iframe id=f src='{b}/inner' style='width:300px;height:200px'></iframe>"),
                     "/inner" => "<button id=c onclick=\"this.textContent='Placed'\">Place</button>".into(),
+                    // Writes down what it can see into `#log`; `#done` shows once five 100 ms
+                    // timers have fired. See `what_a_page_sees_of_a_read_and_a_click`.
+                    "/see" => r#"<pre id="log"></pre><button id="b">Add</button><div style="height:9000px"></div><script>
+const seen = { webdriver: navigator.webdriver, visibility: document.visibilityState, focus: document.hasFocus(), gaps: [], frames: 0, scrolls: 0, moves: 0, events: [] };
+const show = () => { document.getElementById('log').textContent = JSON.stringify(seen) };
+addEventListener('scroll', () => { seen.scrolls++; show() });
+for (const t of ['pointermove', 'mousemove', 'pointerover']) addEventListener(t, () => { seen.moves++; show() });
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) document.getElementById('b').addEventListener(type, (e) => {
+  seen.events.push({ type, trusted: e.isTrusted, active: navigator.userActivation.isActive, used: navigator.userActivation.hasBeenActive,
+    at: Math.round(e.timeStamp), nativeOpen: String(window.open).includes('[native code]'),
+    ssoxy: Object.getOwnPropertyNames(window).filter((n) => n.startsWith('ssoxy')).length });
+  show();
+});
+requestAnimationFrame(function frame() { seen.frames++; requestAnimationFrame(frame) });
+let last = performance.now();
+(function tick() { setTimeout(() => {
+  const now = performance.now(); seen.gaps.push(Math.round(now - last)); last = now; show();
+  if (seen.gaps.length < 5) tick(); else document.body.append(Object.assign(document.createElement('i'), { id: 'done' }));
+}, 100) })();
+show();
+</script>"#.into(),
                     _ => "<main>other</main>".into(),
                 };
                 let reply = format!(
@@ -196,15 +217,15 @@ struct Lab {
 /// The browser with the extension loaded and a session on its service worker, with no welcome
 /// page open. `None` when the test should skip.
 async fn start() -> Option<Lab> {
-    launch(false).await
+    launch(false, &[]).await
 }
 
 /// `start`, but with the welcome page that loading the extension (an install) opens.
 async fn start_with_welcome() -> Option<Lab> {
-    launch(true).await
+    launch(true, &[]).await
 }
 
-async fn launch(keep_welcome: bool) -> Option<Lab> {
+async fn launch(keep_welcome: bool, more_flags: &[&str]) -> Option<Lab> {
     if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
         eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
         return None;
@@ -241,6 +262,7 @@ async fn launch(keep_welcome: bool) -> Option<Lab> {
         "--enable-unsafe-extension-debugging",
         "--host-resolver-rules=MAP b.test 127.0.0.1, MAP *.b.test 127.0.0.1",
     ];
+    let flags = [&flags[..], more_flags].concat();
     let mux = Mux::launch(&exe, &home.path().join("profile"), &flags).unwrap();
     let params = json!({ "path": extension });
     let loaded = mux
@@ -1563,4 +1585,81 @@ async fn the_worker_types_every_message_and_gives_every_error_a_code() {
             "host": { "protocol": 2, "version": "0.11.0" },
         })
     );
+}
+
+/// Issue #180, part 1: what a page can see while the extension reads it and clicks on it, as
+/// site/src/content/docs/web/browsers.md says ("What a site can tell"), beside a tab the user
+/// looks at. Headless: a headed browser is not measured.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn what_a_page_sees_of_a_read_and_a_click() {
+    // The harness drives Chrome over a debugging pipe, which sets `navigator.webdriver` by itself.
+    // A user's browser has no pipe, so this takes away that one mark, the harness's own.
+    let Some(lab) = launch(false, &["--disable-blink-features=AutomationControlled"]).await else {
+        return;
+    };
+    let out = lab
+        .run(
+            r##"
+  const seen = (h) => JSON.parse(h.match(/<pre id="log">(.*?)<\/pre>/s)[1]);
+  const read = seen((await readPage("BASE/see", { ready: "#done" })).page.html);
+
+  const { run, tab } = await act({ op: "open", scope: ["127.0.0.1"] });
+  await act({ op: "goto", run, tab, url: "BASE/see", challenge: "" });
+  const page = async () => (await act({ op: "read", run, tab, challenge: "" })).page.html;
+  await until(async () => (await page()).includes('id="done"'));
+  await act({ op: "click", run, tab, target: { origins: ["BASE"], css: "#b", text: null }, text: "Add", leaves: false });
+  const clicked = seen(await page());
+  // The scroll a read makes for a site with `scroll`, then what came of it.
+  const [{ result: scrolled }] = await chrome.scripting.executeScript({ target: { tabId: tab }, func: async () => {
+    scrollBy(0, innerHeight * 2);
+    await new Promise((r) => setTimeout(r, 3000));
+    return { moved: scrollY > 0, events: JSON.parse(document.getElementById("log").textContent).scrolls };
+  } });
+  await act({ op: "close", run });
+
+  const front = await chrome.tabs.create({ url: "BASE/see", active: true });
+  let log = null;
+  await until(async () => (log = (await chrome.scripting.executeScript({ target: { tabId: front.id }, func: () => document.getElementById("done") && document.getElementById("log").textContent }).catch(() => []))[0]?.result));
+  return { read, clicked, scrolled, front: JSON.parse(log) };
+"##,
+        )
+        .await;
+    eprintln!("{out:#}");
+    let median = |tab: &str| {
+        let mut gaps: Vec<u64> = (out[tab]["gaps"].as_array().unwrap().iter())
+            .map(|g| g.as_u64().unwrap())
+            .collect();
+        gaps.sort_unstable();
+        gaps[gaps.len() / 2]
+    };
+    for tab in ["read", "clicked"] {
+        assert_eq!(out[tab]["webdriver"], false, "{out:#}");
+        assert_eq!(out[tab]["visibility"], "hidden", "{out:#}");
+        assert_eq!(out[tab]["focus"], false, "{out:#}");
+        assert_eq!(out[tab]["frames"], 0, "{out:#}");
+        assert_eq!(out[tab]["moves"], 0, "{out:#}");
+        assert!(median(tab) >= 900, "timers are slowed: {out:#}");
+    }
+    assert_eq!(
+        out["scrolled"],
+        json!({ "moved": true, "events": 0 }),
+        "{out:#}"
+    );
+    assert_eq!(out["front"]["visibility"], "visible", "{out:#}");
+    assert!(median("front") < 900, "{out:#}");
+    let events = out["clicked"]["events"].as_array().unwrap();
+    let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(
+        types,
+        ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]
+    );
+    for e in events {
+        assert_eq!(e["trusted"], false, "{out:#}");
+        assert_eq!(e["active"], false, "{out:#}");
+        assert_eq!(e["used"], false, "{out:#}");
+        // The hook that guards what a click opens (ADR 0022).
+        assert_eq!(e["nativeOpen"], false, "{out:#}");
+        assert_eq!(e["ssoxy"], 1, "{out:#}");
+    }
 }

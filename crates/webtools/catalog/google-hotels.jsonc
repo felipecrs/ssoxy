@@ -89,13 +89,15 @@
       // to 926). An offer is a partner's row: its main link has no room name (an `h4`); the rooms
       // a partner lists under it do. The offers are in the page Google sends to a plain request
       // too. The address is in a label ("endereço do hotel: …"), and a rental shows only its
-      // neighborhood.
+      // neighborhood. A struck-through price sits in an `aria-hidden` element, and a row may have
+      // no other price ("Ver preço"): that row is no offer (measured 2026-12-30). Only what is hidden
+      // inside the row counts: a page hidden behind a dialog keeps its offers.
       "place": {
         "ready": "[data-partner-id]",
         "each": "[data-partner-id]",
         "fields": {
           "provider": { "css": "button[aria-label^='Acessar o site de ']", "attr": "aria-label", "matches": "^Acessar o site de (.+)$" },
-          "price": { "css": "a:not(:has(h4)) span", "leaves": true, "matches": "^(R\\$.+)$" },
+          "price": { "css": "a:not(:has(h4)) span:not([data-partner-id] [aria-hidden='true'] *)", "leaves": true, "matches": "^(R\\$.+)$" },
           "cancellation": { "css": "a:not(:has(h4))", "matches": "(Cancelamento gratuito[^·,]*)" },
           "guests": { "css": "a:not(:has(h4))", "matches": "(\\d+) hóspedes?" }
         },

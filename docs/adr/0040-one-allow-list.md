@@ -34,7 +34,7 @@ missing: with `--json`, `ok` is `false` and `data.missing` names `ssoxy allow ad
 - The extension keeps its per-site permission, which the browser grants from a click and the user
   can revoke in the browser. `allow` does not replace it and the extension does not read it: the
   extension is small and every change waits for a store review (AGENTS.md). With the extension
-  both must hold.
+  both must hold, except for the pages `ssoxy web` loads in the user's browser (below).
 - `ssoxy allow add|remove|list <host>...` edits the list through the same JSONC editor as `shim
   add`, keeping comments. "Always allow" in `ssoxy web` writes the same list.
 - A catalog entry's `session` hosts and `session_paths` say which hosts the entry uses and on
@@ -63,15 +63,19 @@ missing: with `--json`, `ok` is `false` and `data.missing` names `ssoxy allow ad
 
 ### Accepted: `ssoxy web` with the extension does not read `allow`
 
-`ssoxy web` with the extension loads every page in the user's browser behind the extension's
+`ssoxy web` with the extension loads pages in the user's browser behind the extension's
 per-site permission (ADR 0030). That permission is a gate only the user can open: the browser
 grants it from a click in the extension's popup, and no agent, tool or command can set it. So
 agent-proofness holds there without `allow`, and requiring `allow` as well would make the user
 answer for the same site twice (and break the flow of ADR 0033). We accept that this one path
-has the extension's permission as its only check, and the docs say so. If it changes, the way is
-to let the extension's sync (`site:<origin>` keys, which are the extension's) write into `allow`
-when the user clicks "Allow", which needs an extension change. Whether to require `allow` there
-too is open as [#225](https://github.com/felipecrs/ssoxy/issues/225).
+has the extension's permission as its only gate, with `limits` still narrowing what may be done
+with the session, and the docs say so. What ssoxy requests itself (`download`) or loads in a
+browser of its own (`screenshot`, `web.render`) reads `allow` under the extension too.
+
+Decided in [#225](https://github.com/felipecrs/ssoxy/issues/225) (2026-12-30): `web` does not
+also require `allow`, since that would mean two prompts for one site. Reopen it to change that;
+the way would be to let the extension's sync (`site:<origin>` keys, which are the extension's)
+write into `allow` when the user clicks "Allow", which needs an extension change.
 
 ### What an agent can do to `allow`
 

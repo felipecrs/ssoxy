@@ -145,11 +145,15 @@ own browser, so a site works the same everywhere or fails the same way:
   takes them out (it exits 1 for a host that wasn't there), and `ssoxy allow list` prints them (`--json` for the file and the list as data). A
   URL gives its host, and a site's name in the file gives its URL's. **Always allow** in `ssoxy web`,
   and **Allow** on its card, write the list too, which also lets `ssoxy run`, `mcp`, `request` and `cookies` read that host's cookies.
-- `ssoxy web` with the extension loads every page in your browser behind the extension's own
-  permission for the site ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md)),
-  so `allow` doesn't gate it: that permission is a gate only you can open, so it is the one check
-  there ([ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md);
-  whether it should also require `allow` is open as [#225](https://github.com/felipecrs/ssoxy/issues/225)).
+- The pages `ssoxy web` loads in your own browser with the extension don't need `allow`: the
+  extension's permission for the site, which only your click grants, is the one gate there, and
+  [`limits`](#limits) still narrows what ssoxy may do with your session. Asking for the site in
+  `allow` too would be two prompts for one site
+  ([ADR 0030](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0030-extension-loads-every-page.md),
+  [ADR 0040](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0040-one-allow-list.md),
+  [#225](https://github.com/felipecrs/ssoxy/issues/225)). `download`, `screenshot` and `web.render`
+  don't go through your browser's tabs, so they give your session only to a host in `allow`, with
+  the extension too.
 - In ssoxy's own browser, a [catalog](/web/sites/) entry's `session` names the hosts the entry
   uses, by default the host of its `url`, and `session_paths` limits them to some paths. That never
   gives it your session: ssoxy copies your cookies for a host only when it is in `allow`, however an

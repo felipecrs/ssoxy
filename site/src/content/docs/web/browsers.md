@@ -74,6 +74,38 @@ in the config file, else the top-level `method` and `browser`, with `--method`, 
 a line on each site, as in
 `{"method": "cookies", "browser": "chrome", "web": {"method": "extension", "browser": "brave"}}`.
 
+## What a site can tell in your browser
+
+With the `extension` method, ssoxy works in background tabs of your running browser. It doesn't use
+the DevTools debugger
+([ADR 0022](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0022-extension-actions.md)),
+but a site's scripts can still notice it. This is what a test page saw in headless Chrome 159 (a
+browser with a window wasn't measured):
+
+| What the page can check | A page ssoxy reads or clicks on | A tab you're looking at |
+|---|---|---|
+| `navigator.webdriver`, the mark of an automated browser | `false` | `false` |
+| The tab is visible and has focus | No | Yes |
+| A 100 ms timer fires after | about 1 second | about 100 ms |
+| Animation frames run | No | Yes |
+
+When ssoxy clicks, running an [action](/web/actions/):
+
+- The events come from a script: their `isTrusted` is `false`, and the page gets no user
+  activation, so what Chrome allows only after a real click (the clipboard, full screen, a payment
+  sheet) doesn't work. A popup the action expects still opens, because ssoxy opens it itself.
+- No pointer moves before the click, and the button goes down and up within a few milliseconds.
+- While the click runs, `window.open` isn't the browser's own and the page has a global variable
+  whose name starts with `ssoxy`, so a page that looks for it can tell that ssoxy clicked.
+- Before a click inside a frame, ssoxy posts that frame a message whose text starts with `ssoxy`.
+
+ssoxy never types into a page. Reading one changes nothing in it, but a [site's entry](/web/sites/)
+can have ssoxy scroll, which moved the test page without giving it a `scroll` event, or ask for the
+page's data once more, and `search_website` can fetch the search description the page links. The
+site's server sees those requests. ssoxy doesn't move a pointer like a person
+would, or work around a check
+([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)).
+
 ## Read the session in one browser and load the pages in another
 
 `render` is for a machine where the browser your session is in can't be the one ssoxy starts: one
