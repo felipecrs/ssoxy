@@ -2156,9 +2156,18 @@ impl<B: Browse> Web<B> {
                 Walled::NoCookies(words) => format!(" What ssoxy found there: {words}"),
                 _ => String::new(),
             };
+            // The card cuts a long text, so what they have to do comes first (ADR 0008). Under
+            // `extension`, that may be allowing the parent domain a session cookie is kept on.
+            let parent = match (&walled, self.method) {
+                (Walled::NoCookies(_), "extension") => ssoxy_core::allow::parent_domain(host),
+                _ => None,
+            };
+            let parent = parent.map_or(String::new(), |d| {
+                format!(" Signed in? Allow *.{d} in the ssoxy popup.")
+            });
             f.user = Some(format!(
-                "sign in to {host} in {browser}, then ask again: ssoxy copies your session from \
-                 there on the next try.{after}{found}"
+                "sign in to {host} in {browser}, then ask again.{parent} ssoxy copies your \
+                 session from there on the next try.{after}{found}"
             ));
             return f.into();
         }
@@ -2872,8 +2881,12 @@ impl<B: Browse> Web<B> {
     async fn render(&self, url: &Url, extract: Extract) -> Result<Rendered> {
         // A page of a defined site loads in the browser its definition names.
         let backend = self.sites.backend(url);
+        let load = Load {
+            ready: self.sites.ready(url),
+            ..Load::default()
+        };
         let (doc, page) = self
-            .visit(url, Load::default(), backend, |p| {
+            .visit(url, load, backend, |p| {
                 if p.content_type.starts_with("application/pdf") {
                     return (None, Ok(true));
                 }
@@ -4579,6 +4592,8 @@ pub(crate) mod tests {
         tiers: Mutex<Vec<(String, Tier)>>,
         /// Whether each load said its address needs no look before a tab (`Load::vetted`).
         pub(crate) vetted: Mutex<Vec<bool>>,
+        /// What each load waits for (`Load::ready`).
+        readies: Mutex<Vec<Option<String>>>,
         /// What the quiet client gets, with no session, for a site the extension refuses, by
         /// host: for a load that says it may (`Load::anonymous`) and needs no scripts.
         anonymous: HashMap<&'static str, Page>,
@@ -4610,6 +4625,7 @@ pub(crate) mod tests {
             }
             lock(&self.loads).push((host.to_owned(), self.via));
             lock(&self.vetted).push(load.vetted);
+            lock(&self.readies).push(load.ready.clone());
             lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
                 lock(&self.shots).push((**shoot).clone());
@@ -5838,7 +5854,7 @@ pub(crate) mod tests {
         assert_eq!(
             e.user.as_deref(),
             Some(
-                "sign in to lista.mercadolivre.com.br in your browser, then ask again: ssoxy \
+                "sign in to lista.mercadolivre.com.br in your browser, then ask again. ssoxy \
                  copies your session from there on the next try."
             )
         );
@@ -6398,6 +6414,20 @@ pub(crate) mod tests {
         let _ = w.search("rust html to markdown", Some("bing"), 1).await;
         let seen = lock(&w.browser.vetted).clone();
         assert_eq!(seen[..2], [true, false], "{seen:?}");
+    }
+
+    /// A plain read of a site's search page waits for what its search does, or the page is read
+    /// before its scripts draw the results. Another page of the site waits for nothing.
+    #[tokio::test]
+    async fn a_plain_read_of_a_search_page_waits_for_its_results() {
+        let shown = Page::from_html("https://shopee.com.br/", "<main><p>Mouse</p></main>");
+        let w = web_user(vec![("shopee.com.br", shown)]);
+        for path in ["search?keyword=mouse", "product/1/2"] {
+            let url = format!("https://shopee.com.br/{path}");
+            w.fetch(&url, Extract::Auto, 0, 100).await.unwrap();
+        }
+        let seen = lock(&w.browser.readies).clone();
+        assert_eq!(seen, [Some("a[href*='-i.']".to_owned()), None]);
     }
 
     /// The dashboard's strip of what waits for you reads the log: a call that waits for the user to
@@ -10459,6 +10489,43 @@ pub(crate) mod tests {
             !text.contains("`user`") && !text.contains("Ask the user"),
             "{text}"
         );
+    }
+
+    /// The card shows three short lines, so a sign-in opens with what to do: with the parent
+    /// domain to allow under the extension, which the source's own long words name too late.
+    #[tokio::test]
+    async fn a_sign_in_opens_with_the_parent_domain_the_card_would_cut() {
+        let e = Refusal::SignIn {
+            site: "shop.example.org".into(),
+            url: "https://shop.example.org/login".into(),
+        };
+        for (method, parent) in [
+            (
+                "extension",
+                " Signed in? Allow *.example.org in the ssoxy popup.",
+            ),
+            ("cookies", ""),
+        ] {
+            let w = web_with(Via::Own, Fake::default()).with_method(method);
+            let walled = Walled::NoCookies("the browser has no cookies for it".into());
+            let failed = w
+                .refused(
+                    e.clone(),
+                    "shop.example.org",
+                    false,
+                    true,
+                    walled,
+                    None,
+                    false,
+                )
+                .await;
+            let user = Failure::of(&failed).user.unwrap();
+            let first = format!(
+                "sign in to shop.example.org in your browser, then ask again.{parent} ssoxy copies"
+            );
+            assert!(user.starts_with(&first), "{user}");
+            assert!(user.contains("What ssoxy found there"), "{user}");
+        }
     }
 
     /// A bot check in ssoxy's own browser is not for the user to answer in a tab of theirs, as it is

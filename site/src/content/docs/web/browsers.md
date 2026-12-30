@@ -96,8 +96,9 @@ When ssoxy clicks, running an [action](/web/actions/):
   sheet) doesn't work. A popup the action expects still opens, because ssoxy opens it itself.
 - No pointer moves before the click, and the button goes down and up within a few milliseconds.
 - While the click runs, `window.open` isn't the browser's own and the page has a global variable
-  whose name starts with `ssoxy`, so a page that looks for it can tell that ssoxy clicked.
-- Before a click inside a frame, ssoxy posts that frame a message whose text starts with `ssoxy`.
+  with a random name, so a page that looks for it can tell that something drives the click. The
+  name doesn't say what.
+- Before a click inside a frame, ssoxy posts that frame a message of random text.
 
 ssoxy never types into a page. Reading one changes nothing in it, but a [site's entry](/web/sites/)
 can have ssoxy scroll, which moved the test page without giving it a `scroll` event, or ask for the

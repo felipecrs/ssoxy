@@ -1,8 +1,12 @@
 // A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
 {
   "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
-  // Alibaba's "baxia" slider, on a `punish` page.
-  "challenges": { "captcha": { "paths": ["punish"], "html": ["baxia-dialog", "x5secdata", "nc_1_n1z"] } },
+  // Alibaba's "baxia" slider, on a `punish` page. Its login page is `/p/ug-login-page/login.html`,
+  // with no password field, which the shared sign-in marks miss (2026-12-30).
+  "challenges": {
+    "captcha": { "paths": ["punish"], "html": ["baxia-dialog", "x5secdata", "nc_1_n1z"] },
+    "sign_in": { "paths": ["/p/ug-login-page"] }
+  },
   "entries": [
     {
       "id": "aliexpress",
