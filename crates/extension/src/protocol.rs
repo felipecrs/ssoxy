@@ -16,9 +16,10 @@ pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// that of the release that last changed it (`.github/extension-version.sh`), so this is a
 /// release's version too. A pull request that makes ssoxy rely on something that an older extension
 /// ignores without a word sets it to the release that will carry that change, and no other pull
-/// request touches it (CONTRIBUTING.md, "Pull requests"). 0.12.1 is the first extension that acts on
-/// `prompt` (ADR 0061). The release's `build` job fails when it is newer than the extension it ships.
-pub const MIN_EXTENSION: &str = "0.12.1";
+/// request touches it (CONTRIBUTING.md, "Pull requests"). 0.18.0 is the first extension that waits
+/// for a tab's address before it takes the tab for one that left its sites (ADR 0066, amended). The
+/// release's `build` job fails when it is newer than the extension it ships.
+pub const MIN_EXTENSION: &str = "0.18.0";
 
 /// What an unpacked development build of the extension says (`manifest.json` before a release
 /// stamps it): never told to update.

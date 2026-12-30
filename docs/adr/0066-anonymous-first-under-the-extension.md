@@ -162,14 +162,9 @@ and its own. The extension up to 0.13 took that for a hop, so pages that redirec
 real hop to such a host closes its tab about a second later than before (and one that moves on to an
 allowed address within that second is read there); the tab's rule still keeps it on the page's sites.
 
-For the extensions already installed, the binary reads the tab once more, but only after the look,
-and only when it finds a web page at the address itself (a 2xx HTML answer with no `Refresh`
-header): a redirect it can see, a download or a 204 is loaded once. Reading again first loaded every real redirect twice with the session, which spends a
-one-time link and repeats a download. Two gaps remain. A redirect that only a signed-in visitor
-gets, or only the first visit, or that the page makes with a script or `<meta>`, looks like a page
-to the quiet client and is still loaded twice, under a new extension too. And an installed extension
-still fails some reads on a busy machine: when the second read is false too, when the look can't
-tell or isn't made, or when the address sends a visitor with no session to another site.
+Until 2026-12-30 the binary also read such a tab once more, for the extensions installed before
+that wait shipped. It no longer does: `MIN_EXTENSION` is 0.18.0, the first extension that has it,
+so an older one is told to update (ADR 0079).
 
 In headless Chrome 159 with the machine at 100% CPU, the wrong moment lasted 80 ms at most in 12
 traced reads. Waiting for the tab to finish loading was tried first and dropped: under that load, a
