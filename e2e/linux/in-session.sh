@@ -58,7 +58,7 @@ if ! pgrep -u "$(id -u)" -f /usr/local/bin/user.py >/dev/null; then
     # asks for without waiting (initWayland in xdg-desktop-portal-kde 6.6.7). Ask until it allows
     # one; this also starts it. A refused session keeps its path, so each try takes a new one.
     try=0
-    until gdbus call --session --dest org.freedesktop.impl.portal.desktop.kde \
+    until gdbus call --session --timeout 1 --dest org.freedesktop.impl.portal.desktop.kde \
       --object-path /org/freedesktop/portal/desktop \
       --method org.freedesktop.impl.portal.RemoteDesktop.CreateSession \
       "objectpath '/ssoxy/request$try'" "objectpath '/ssoxy/session$try'" "''" '@a{sv} {}' \
@@ -66,6 +66,8 @@ if ! pgrep -u "$(id -u)" -f /usr/local/bin/user.py >/dev/null; then
       try=$((try + 1))
       if [ "$try" = 100 ]; then
         echo "in-session: KDE's portal never allowed a remote desktop session" >&2
+        # The log's reader runs through this script too: print it here, or it is lost.
+        cat "$XDG_RUNTIME_DIR/session.log" >&2 || true
         exit 1
       fi
       sleep 0.1
