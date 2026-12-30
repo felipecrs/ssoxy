@@ -2167,7 +2167,7 @@ impl<B: Browse> Web<B> {
             });
             f.user = Some(format!(
                 "sign in to {host} in {browser}, then ask again.{parent} ssoxy copies your \
-                 session from there on the next try.{after}{found}"
+                 session from {browser} on the next try.{after}{found}"
             ));
             return f.into();
         }
@@ -5855,7 +5855,7 @@ pub(crate) mod tests {
             e.user.as_deref(),
             Some(
                 "sign in to lista.mercadolivre.com.br in your browser, then ask again. ssoxy \
-                 copies your session from there on the next try."
+                 copies your session from your browser on the next try."
             )
         );
         assert_eq!(loads(&w).len(), 2);
