@@ -362,8 +362,8 @@ fn capped(per_site: usize, offers: usize) -> (usize, usize) {
 impl<B: Browse + 'static> Web<B> {
     /// Searches `sites` (every default lodging site when empty) side by side for places to stay
     /// at `place` on `trip`. `adults_named` says the agent asked for a number of adults, which
-    /// a site whose address can't say it ignores. The first `offers` places, after sorting, are
-    /// opened on their own page for every provider's offer and their address.
+    /// a site whose address can't say it ignores. The first `offers` places with a page of their
+    /// own, after sorting, are opened for every provider's offer and their address.
     #[expect(clippy::too_many_arguments)]
     pub async fn stays(
         &self,
@@ -473,8 +473,7 @@ impl<B: Browse + 'static> Web<B> {
                 lists.push(found);
             }
             let mut stays = merge(lists, sort, |s| s.price);
-            let n = offers.min(stays.len());
-            self.open(&chosen, trip, &mut stays[..n]).await;
+            self.open(&chosen, trip, &mut stays, offers).await;
             Ok(Stayed {
                 requested: Requested {
                     checkin: trip.checkin.to_string(),
@@ -492,21 +491,25 @@ impl<B: Browse + 'static> Web<B> {
         .await
     }
 
-    /// Opens each of `stays` on its own page, where its site has one, for its address and every
+    /// Opens the first `most` of `stays` that have a page of their own, for the address and every
     /// provider's offer. A page that listed none, or didn't load, is a warning on its place.
-    async fn open(&self, sites: &[&Site], trip: &Trip, stays: &mut [Stay]) {
-        let reads = join_all(stays.iter().map(|stay| async move {
-            // An ad alone has no price, and links to its place for the site's own dates, not the
-            // trip's: its offers would be for other nights.
-            stay.price?;
-            let site = sites
-                .iter()
-                .find(|s| s.id == stay.site && s.place.is_some())?;
-            Some((*site, self.place_page(site, &stay.url).await))
-        }))
-        .await;
-        for (stay, read) in stays.iter_mut().zip(reads) {
-            let Some((site, read)) = read else { continue };
+    async fn open(&self, sites: &[&Site], trip: &Trip, stays: &mut [Stay], most: usize) {
+        let chosen: Vec<_> = (stays.iter_mut())
+            .filter_map(|stay| {
+                // An ad alone has no price, and links to its place for the site's own dates, not
+                // the trip's: its offers would be for other nights.
+                stay.price?;
+                // A site with no place page, as Booking, takes none of the `most` turns.
+                let site = sites
+                    .iter()
+                    .find(|s| s.id == stay.site && s.place.is_some())?;
+                Some((*site, stay))
+            })
+            .take(most)
+            .collect();
+        let reads =
+            join_all((chosen.iter()).map(|(site, stay)| self.place_page(site, &stay.url))).await;
+        for ((site, stay), read) in chosen.into_iter().zip(reads) {
             // Where the place's page priced another trip than asked.
             let mut off = Vec::new();
             let place = match read {
@@ -779,6 +782,24 @@ mod tests {
                 .any(|c| c.starts_with("1 of its places have a total but no night count")),
             "{caveats:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_site_with_no_place_page_takes_no_turn_to_be_opened() {
+        let w = web(vec![
+            ("www.google.com", fixture("google-hotels-trip.html")),
+            (GRAN, fixture("google-hotels-place.html")),
+            ("www.booking.com", fixture("booking-stays.html")),
+        ]);
+        let trip = on("2026-12-14", "2026-12-16", 1);
+        let sites = ["google_hotels".to_owned(), "booking_stays".to_owned()];
+        let got = (w.stays("Itaim Bibi", &trip, true, &sites, Sort::Price, 10, 3))
+            .await
+            .unwrap();
+        // Booking's places sort among Google's, and have no page of their own to open.
+        let gran = got.stays.iter().position(|s| s.url == GRAN).unwrap();
+        assert!(gran >= 3, "no Booking place sorts before it: {gran}");
+        assert!(got.stays[gran].address.is_some());
     }
 
     /// Google could not take the dates asked (they had passed) and priced other nights, but the
