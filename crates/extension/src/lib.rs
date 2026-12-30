@@ -247,14 +247,19 @@ pub fn load_for(target: &Url) -> Result<Found> {
 
 /// What [`load_for`] says when the extension is allowed for `host` and has no cookies for it: log
 /// in first, the likeliest cause. A site may keep its session on the domain above
-/// (`parent_domain`), which the popup then offers as a button, and which is wide. ssoxy can't see
-/// what the popup has granted, so the sentence says what to do in each case.
+/// (`parent_domain`), which the popup then offers as a button: `*.domain`, or the domain alone
+/// where it has public suffixes under it. ssoxy can't see what the popup has granted, so the
+/// sentence says what to do in each case.
 fn no_cookies(host: &str, target: &Url, also: &str) -> String {
     let parent = ssoxy_core::allow::parent_domain(host).map_or_else(String::new, |d| {
+        let p = match has_suffixes_under(&d) {
+            true => d.clone(),
+            false => format!("*.{d}"),
+        };
         format!(
-            " If you are signed in and the site keeps its session cookie on {d}, allow `*.{d}` in \
-             the ssoxy popup (\"Also allow *.{d}\" next to the host, or \"Allow *.{d} instead\"; it \
-             covers every cookie of {d} in that profile). If `*.{d}` is already allowed, the cookie \
+            " If you are signed in and the site keeps its session cookie on {d}, allow `{p}` in \
+             the ssoxy popup (\"Also allow {p}\" next to the host, or \"Allow {p} instead\"; it \
+             covers every cookie of {d} in that profile). If `{p}` is already allowed, the cookie \
              is not there: log in."
         )
     });
@@ -262,6 +267,27 @@ fn no_cookies(host: &str, target: &Url, also: &str) -> String {
         "the browser has no cookies for {host}. Log in to {target} in the browser that runs the \
          ssoxy extension, then try again.{parent}{also}"
     )
+}
+
+/// Whether the public suffix list has a rule under `domain` (`my.salesforce.com` under
+/// `salesforce.com`), which makes the popup offer it as a host alone (`wide` in scopes.js). The
+/// `psl` crate can't say, as it doesn't list its rules, so this reads the popup's copy (ADR 0047).
+fn has_suffixes_under(domain: &str) -> bool {
+    // The one quoted string of suffixes.js is a trie, `a(,b,c(d))`: a label opens `(` when rules
+    // are under it (gen-suffixes.mjs).
+    let trie = install::SUFFIXES.split('"').nth(1).unwrap_or_default();
+    let mut path = Vec::new();
+    for part in trie.split_inclusive(['(', ',', ')']) {
+        if let Some(label) = part.strip_suffix('(') {
+            path.push(label);
+            if path.iter().rev().copied().eq(domain.split('.')) {
+                return true;
+            }
+        } else if part.ends_with(')') {
+            path.pop();
+        }
+    }
+    false
 }
 
 /// [`load_for`]'s error for the extension's error answer `code` with `text`. `policy` finds the
@@ -1356,15 +1382,27 @@ mod tests {
 
     #[test]
     fn the_no_cookies_hint_names_the_parent_domain_to_allow_or_none() {
+        // The host, then the parent domain and the pattern its button in the popup names.
         for (host, parent) in [
-            ("a.example.org", Some("example.org")),
-            ("a.b.example.org", Some("example.org")),
+            ("a.example.org", Some(("example.org", "*.example.org"))),
+            ("a.b.example.org", Some(("example.org", "*.example.org"))),
             ("example.org", None),
-            ("a.b.example.co.uk", Some("example.co.uk")),
+            (
+                "a.b.example.co.uk",
+                Some(("example.co.uk", "*.example.co.uk")),
+            ),
             ("example.co.uk", None),
+            // Suffixes by explicit rules under the parent, which only the popup's list shows: it
+            // offers the parent as a host alone.
+            (
+                "login.salesforce.com",
+                Some(("salesforce.com", "salesforce.com")),
+            ),
+            ("a.amazonaws.com", Some(("amazonaws.com", "amazonaws.com"))),
+            ("a.windows.net", Some(("windows.net", "windows.net"))),
             // A trailing dot names the same host: the popup offers no parent for `example.org`.
             ("example.org.", None),
-            ("a.example.org.", Some("example.org")),
+            ("a.example.org.", Some(("example.org", "*.example.org"))),
             ("localhost", None),
             ("127.0.0.1", None),
         ] {
@@ -1373,9 +1411,9 @@ mod tests {
             assert!(said.starts_with(&format!("the browser has no cookies for {host}. ")));
             assert!(said.ends_with(" A policy."), "{said}");
             match parent {
-                Some(d) => assert!(
+                Some((d, p)) => assert!(
                     said.contains(&format!(
-                        "allow `*.{d}` in the ssoxy popup (\"Also allow *.{d}\" next to the host, or \"Allow *.{d} instead\"; it covers every cookie of {d}"
+                        "allow `{p}` in the ssoxy popup (\"Also allow {p}\" next to the host, or \"Allow {p} instead\"; it covers every cookie of {d}"
                     )),
                     "{host}: {said}"
                 ),
