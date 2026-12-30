@@ -5,7 +5,8 @@ Status: accepted (2026-12-30). Windows only.
 ## Context
 
 The extension method reads pages in background tabs. Some reads failed with "the tab didn't answer
-in time (frozen or busy)", or took many times longer than the same read minutes before (#393).
+in time (frozen or busy)", or took many times longer than the same read minutes before. #393 reports the same error; why its
+reads stalled was never traced.
 
 On Windows, Chromium runs the renderer of a hidden tab at `IDLE_PRIORITY_CLASS` with EcoQoS
 ([`Process::SetPriority`](https://github.com/chromium/chromium/blob/159.0.8154.113/base/process/process_win.cc),
@@ -29,7 +30,8 @@ busy row (2026-12-30).
 | Busy, with the change below | 36 | 0 | 1.1 to 2.4 s, median 1.7 s |
 
 "Busy" is 8 busy processes on top of builds already using about 80% of the CPU. The two busy rows
-ran in turns, three rounds a turn. In the last row the host's own code ran against the lab's browser.
+ran in turns, three rounds a turn. In the last row the host's own code ran against the lab's browser,
+before it began raising only the browser's own executable.
 In a running Brave Origin 159 on Windows 11, every page renderer was a direct child of the browser,
 at the idle class with EcoQoS, which is what the change looks for.
 

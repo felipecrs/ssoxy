@@ -429,7 +429,9 @@ other methods:
   the same user, so it could listen in its own folder and pass the same-user check.
 - On Windows the host changes another process's priority. While a page is read, it raises the
   processes that the browser which started it holds in the background (idle class with EcoQoS) to
-  the normal class, and puts them back when no read is left. It opens only that browser's child
+  the normal class, and puts them back when no read is left. A host that is killed, or panics,
+  mid-read can't put them back: they stay at the normal class until the browser changes them or
+  they exit. It opens only that browser's child
   processes, with the right to query them and set their priority, not to read or write their memory,
   and raises only those that run the browser's own executable.
   This covers your other background tabs too, for those seconds
