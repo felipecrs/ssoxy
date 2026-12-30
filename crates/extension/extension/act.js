@@ -678,5 +678,16 @@ function locate(a, mode) {
   hit.dispatchEvent(new PointerEvent("pointerup", ptr));
   hit.dispatchEvent(new MouseEvent("mouseup", at));
   hit.click();
+  // Outlines what was clicked, after the events so the page's handlers don't see it, and only in a
+  // tab the user is looking at: in a hidden one an animation
+  // never finishes, and a page that waits on its animations would wait on. An animation, not a
+  // style or a node, so a read, the layout and a hit test stay as they were
+  // (docs/adr/0101-outline-what-is-clicked.md).
+  if (document.visibilityState === "visible") {
+    const color = "#1f6feb";
+    const ring = { outline: `3px solid ${color}`, outlineOffset: "2px" };
+    const to = matchMedia("(prefers-reduced-motion: reduce)").matches ? color : "transparent";
+    act.animate([ring, { ...ring, outlineColor: to }], { duration: 1500, easing: "ease-in" });
+  }
   return { x, y, totals, text };
 }
