@@ -164,8 +164,8 @@ pub enum Command {
         #[arg(long, default_value_t = mcp::OFFERS)]
         offers: usize,
         /// Price each result after the best cashback or points program pays back at the provider of each offer that `--offers` read,
-        /// from the cashback site: one more page load per seller, at most 6. The places keep
-        /// their order.
+        /// and of a place whose site names who sells it, from the cashback site: one more page
+        /// load per seller, at most 6. The places keep their order.
         #[arg(long)]
         cashback: bool,
         #[command(flatten)]
@@ -219,6 +219,10 @@ pub enum Command {
     /// What cashback sites and points programs pay at a store.
     Cashback {
         store: String,
+        /// Add what each program paid over the last 30 days, its usual and best rate: one more
+        /// page load, and the site may show it only to a signed-in visitor.
+        #[arg(long)]
+        history: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -940,9 +944,13 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             let got = Box::pin(web.search_site(&website, &query, page.max(1))).await?;
             answer(&out, &got)
         }
-        Command::Cashback { store, out } => {
+        Command::Cashback {
+            store,
+            history,
+            out,
+        } => {
             Box::pin(async move {
-                let got = Box::pin(web.cashback(&store)).await?;
+                let got = Box::pin(web.cashback(&store, history)).await?;
                 answer(&out, &got)
             })
             .await

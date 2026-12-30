@@ -18,6 +18,19 @@
       "page": {
         "store": { "css": "h1", "matches": " n[ao] (.+)$" }
       },
+      // "Histórico de melhor ganho por dia": the store's page graphs the last five days, and
+      // links to a page of any period, whose two dictionaries in a script hold each program's
+      // best rate of each day, cashback in percent and points per real (measured 2026-12-30: 31
+      // days asked, 31 read; without the dates, the last 8). A visitor who isn't signed in is
+      // sent away from it.
+      "history": {
+        "link": { "css": "a[href*='/promocao/graficohistorico/']", "attr": "href" },
+        "query": "dataInicial={from}&dataFinal={to}",
+        "cashback": "dataPointsDictionary = ",
+        "points": "dataPointsDictionaryMilhas = ",
+        "date": "/Label",
+        "value": "/Y"
+      },
       // The catalog's stores, by id, where its pages name them otherwise than the catalog.
       "stores": { "amazon": "Amazon" },
       // Its names follow no rule a URL can: "Hoteis.com" is `cashback-hoteiscom` and "Trip.com"

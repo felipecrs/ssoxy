@@ -137,10 +137,12 @@ impl Stayed {
                 facts.push(format!("{cur} {p:.2} a night").trim().to_owned());
             }
             if let Some(t) = s.total {
-                facts.push(format!("{cur} {t:.2} in all").trim().to_owned());
+                let taxes = (s.taxes).map_or(String::new(), |x| format!(" with {x:.2} of taxes"));
+                facts.push(format!("{cur} {t:.2} in all{taxes}").trim().to_owned());
             }
             facts.push(net(&s.site));
-            facts.extend(s.provider.as_deref().map(|p| format!("by {}", net(p))));
+            let after = super::after_cashback(&s.cashback, s.effective_price);
+            facts.extend((s.provider.as_deref()).map(|p| format!("by {}{after}", net(p))));
             facts.extend(s.stars.map(|n| format!("{n} stars")));
             if let Some(r) = s.rating {
                 let n = (s.reviews).map_or(String::new(), |n| format!(", {n} reviews"));
@@ -360,8 +362,8 @@ fn capped(per_site: usize, offers: usize) -> (usize, usize) {
 impl<B: Browse + 'static> Web<B> {
     /// Searches `sites` (every default lodging site when empty) side by side for places to stay
     /// at `place` on `trip`. `adults_named` says the agent asked for a number of adults, which
-    /// a site whose address can't say it ignores. The first `offers` places, after sorting, are
-    /// opened on their own page for every provider's offer and their address.
+    /// a site whose address can't say it ignores. The first `offers` places with a page of their
+    /// own, after sorting, are opened for every provider's offer and their address.
     #[expect(clippy::too_many_arguments)]
     pub async fn stays(
         &self,
@@ -421,6 +423,16 @@ impl<B: Browse + 'static> Web<B> {
                                 trip.nights()
                             ));
                         }
+                        // A total with no night count gives no price for a night.
+                        let unpriced = (found.iter())
+                            .filter(|s| s.total.is_some() && s.price.is_none())
+                            .count();
+                        if unpriced > 0 {
+                            caveats.push(format!(
+                                "{unpriced} of its places have a total but no night count ssoxy \
+                                 could read, so no price for a night"
+                            ));
+                        }
                         seen = observed(&s.page, s.adults, &about);
                         if let Some(o) = &seen {
                             caveats.extend(differences("its page", trip, &s.page, o));
@@ -461,8 +473,7 @@ impl<B: Browse + 'static> Web<B> {
                 lists.push(found);
             }
             let mut stays = merge(lists, sort, |s| s.price);
-            let n = offers.min(stays.len());
-            self.open(&chosen, trip, &mut stays[..n]).await;
+            self.open(&chosen, trip, &mut stays, offers).await;
             Ok(Stayed {
                 requested: Requested {
                     checkin: trip.checkin.to_string(),
@@ -480,21 +491,25 @@ impl<B: Browse + 'static> Web<B> {
         .await
     }
 
-    /// Opens each of `stays` on its own page, where its site has one, for its address and every
+    /// Opens the first `most` of `stays` that have a page of their own, for the address and every
     /// provider's offer. A page that listed none, or didn't load, is a warning on its place.
-    async fn open(&self, sites: &[&Site], trip: &Trip, stays: &mut [Stay]) {
-        let reads = join_all(stays.iter().map(|stay| async move {
-            // An ad alone has no price, and links to its place for the site's own dates, not the
-            // trip's: its offers would be for other nights.
-            stay.price?;
-            let site = sites
-                .iter()
-                .find(|s| s.id == stay.site && s.place.is_some())?;
-            Some((*site, self.place_page(site, &stay.url).await))
-        }))
-        .await;
-        for (stay, read) in stays.iter_mut().zip(reads) {
-            let Some((site, read)) = read else { continue };
+    async fn open(&self, sites: &[&Site], trip: &Trip, stays: &mut [Stay], most: usize) {
+        let chosen: Vec<_> = (stays.iter_mut())
+            .filter_map(|stay| {
+                // An ad alone has no price, and links to its place for the site's own dates, not
+                // the trip's: its offers would be for other nights.
+                stay.price?;
+                // A site with no place page, as Booking, takes none of the `most` turns.
+                let site = sites
+                    .iter()
+                    .find(|s| s.id == stay.site && s.place.is_some())?;
+                Some((*site, stay))
+            })
+            .take(most)
+            .collect();
+        let reads =
+            join_all((chosen.iter()).map(|(site, stay)| self.place_page(site, &stay.url))).await;
+        for ((site, stay), read) in chosen.into_iter().zip(reads) {
             // Where the place's page priced another trip than asked.
             let mut off = Vec::new();
             let place = match read {
@@ -750,6 +765,43 @@ mod tests {
         assert!(e.via.is_none() && got.via.method != "extension");
     }
 
+    #[tokio::test]
+    async fn a_place_with_a_total_and_no_night_count_is_said_to_have_no_price() {
+        let mut page = fixture("booking-stays.html");
+        page.html = page.html.replacen("2 diárias", "1 mês", 1);
+        let w = web(vec![("www.booking.com", page)]);
+        let trip = on("2027-03-12", "2027-03-14", 2);
+        let sites = ["booking_stays".to_owned()];
+        let got = (w.stays("Belo Horizonte", &trip, true, &sites, Sort::Price, 10, 0))
+            .await
+            .unwrap();
+        let caveats = &got.sites[0].caveats;
+        assert!(
+            caveats
+                .iter()
+                .any(|c| c.starts_with("1 of its places have a total but no night count")),
+            "{caveats:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_site_with_no_place_page_takes_no_turn_to_be_opened() {
+        let w = web(vec![
+            ("www.google.com", fixture("google-hotels-trip.html")),
+            (GRAN, fixture("google-hotels-place.html")),
+            ("www.booking.com", fixture("booking-stays.html")),
+        ]);
+        let trip = on("2026-12-14", "2026-12-16", 1);
+        let sites = ["google_hotels".to_owned(), "booking_stays".to_owned()];
+        let got = (w.stays("Itaim Bibi", &trip, true, &sites, Sort::Price, 10, 3))
+            .await
+            .unwrap();
+        // Booking's places sort among Google's, and have no page of their own to open.
+        let gran = got.stays.iter().position(|s| s.url == GRAN).unwrap();
+        assert!(gran >= 3, "no Booking place sorts before it: {gran}");
+        assert!(got.stays[gran].address.is_some());
+    }
+
     /// Google could not take the dates asked (they had passed) and priced other nights, but the
     /// links it built went on saying the dates asked: only its date box says what it priced.
     #[tokio::test]
@@ -933,9 +985,12 @@ mod tests {
             title: title.into(),
             price: Some(343.0),
             total: Some(1028.0),
+            taxes: Some(58.0),
             currency: Some("BRL".into()),
             site: "google_hotels".into(),
             provider: Some("Booking.com".into()),
+            cashback: None,
+            effective_price: None,
             url: "https://s.test/h".into(),
             stars: Some(4),
             rating: Some(4.5),
@@ -996,7 +1051,7 @@ mod tests {
         assert_eq!(
             got.markdown(),
             "Asked: 2026-12-30 to 2027-01-02 (3 nights), 2 adults\n\n\
-             1. [Mercure](https://s.test/h): BRL 343.00 a night · BRL 1028.00 in all · \
+             1. [Mercure](https://s.test/h): BRL 343.00 a night · BRL 1028.00 in all with 58.00 of taxes · \
              google_hotels · by Booking.com · 4 stars · rated 4.5/5, 6714 reviews · sponsored\n\
              \x20  Where: Rua A, 1 · Savassi\n\
              \x20  Offers a night: Booking.com BRL 343.00 (2 guests, Cancelamento gratuito até 12 \

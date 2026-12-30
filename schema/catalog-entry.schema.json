@@ -298,6 +298,49 @@
       ],
       "type": "object"
     },
+    "History": {
+      "additionalProperties": false,
+      "description": "A `cashback` site's page of what each program paid at a store, day by day. The page's scripts hold an object with each program's days at its name, such as `{\"Méliuz\": [{\"date\": \"2026-12-30\", \"rate\": 1.5}]}`.",
+      "properties": {
+        "cashback": {
+          "description": "Where the days of cashback offers (percentages) are: a regular expression that ends right before the object in one of the page's scripts.",
+          "type": "string"
+        },
+        "date": {
+          "description": "A JSON Pointer to a day's date in it, `yyyy-mm-dd`, what follows it ignored.",
+          "type": "string"
+        },
+        "link": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Rules"
+            }
+          ],
+          "description": "How to read, on the store's page, the link to that page. Only a link to the store page's own host is followed."
+        },
+        "points": {
+          "description": "The same for points offers (points per real).",
+          "type": "string"
+        },
+        "query": {
+          "description": "Added to the link to ask for a period: `{from}` and `{to}` are its first and last day, written as a stay's dates are (`{from:dd/mm/yyyy}`).",
+          "type": "string"
+        },
+        "value": {
+          "description": "A JSON Pointer to what a program paid that day.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "link",
+        "query",
+        "cashback",
+        "points",
+        "date",
+        "value"
+      ],
+      "type": "object"
+    },
     "Index": {
       "additionalProperties": false,
       "description": "A page that lists a site's stores, each a link.",
@@ -1182,6 +1225,17 @@
           "description": "How to read each field of a result. Fields left out take the kind's defaults for schema.org items.",
           "type": "object"
         },
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/History"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a `cashback` site: its page of what each program paid each day, which `cashback` reads when asked for `history`."
+        },
         "id": {
           "description": "What the tools' `engine`, `stores` and `site` arguments call it. The id rule is the config file's for a site's name ([`ssoxy_core::settings::check_id`]).",
           "type": "string"
@@ -1281,6 +1335,15 @@
           },
           "description": "For a `stay`: the query parameters of `url` that hold a protobuf message, by the `{name}` the `url` writes each as. See [`proto::Message`] for how a message is written.",
           "type": "object"
+        },
+        "rating_max": {
+          "default": null,
+          "description": "What its ratings are out of, when not 5: Booking.com rates out of 10. A product's or a stay's `rating` is scaled to out of 5.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "ready": {
           "default": null,

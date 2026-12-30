@@ -170,21 +170,34 @@ fn no_price(i: &Item, availability: Option<&str>) -> NoPrice {
 pub struct Stay {
     /// Its name.
     pub title: String,
-    /// One night, in `currency`, as the site prices it for the trip. Absent when it shows none.
+    /// One night, in `currency`, as the site prices it for the trip; its `total` over the nights
+    /// when the site shows only that. Absent when it shows none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
-    /// The whole stay, when the site shows it.
+    /// The whole stay, when the site shows it, with `taxes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<f64>,
+    /// Taxes and fees the site lists apart from its price, already in `total` (and so in a `price`
+    /// taken from it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taxes: Option<f64>,
     /// ISO 4217 code, such as BRL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
     /// The lodging site searched (`sites` argument id, listed in the tool's description).
     pub site: String,
-    /// Who sells it, a booking site or the hotel itself: only on an ad for a place the results
-    /// don't list, which comes without a price.
+    /// Who sells it, a booking site or the hotel itself: on a site that sells its places, and on
+    /// an ad for a place the results don't list, which comes without a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The best a cashback or points program pays back at its `provider`, on a night's `price`:
+    /// only when the call asked for `cashback`. A rate quoted "up to" counts for nothing here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cashback: Option<Reward>,
+    /// `price` less `cashback`'s `amount`. Only when the call asked for `cashback` and a program
+    /// pays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_price: Option<f64>,
     pub url: String,
     /// Its class, from 1 to 5 stars.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,6 +315,21 @@ pub struct Offer {
     /// The percentage for cashback, or points per real, when the wording holds a number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
+    /// What it paid at this store over the last 30 days: only when the call asked for `history`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_30d: Option<Recent>,
+}
+
+/// What a program paid at a store on the days of the last 30 that the site has a record for, in
+/// the unit of its `value`: a percentage for cashback, points per real otherwise.
+#[derive(Clone, Copy, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Recent {
+    /// The median of those days.
+    pub usual: f64,
+    /// The highest of them.
+    pub best: f64,
+    /// How many days they are.
+    pub days: u32,
 }
 
 /// What a cashback or points program pays back at a seller, on one price (#146).
@@ -553,7 +581,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         seller: i.remove("seller"),
         brand: i.remove("brand"),
         url,
-        rating: i.get("rating").and_then(|t| dom::rating(t)),
+        rating: i.get("rating").and_then(|t| dom::rating(t, how.rating_max)),
         reviews: i.get("reviews").and_then(|t| dom::count(t, how)),
         sold: i.get("sold").and_then(|t| dom::count(t, how)),
         shipping: i.remove("shipping"),
@@ -675,21 +703,34 @@ fn stay(i: Item, site: &str, how: dom::Style) -> Option<Stay> {
             .and_then(|t| dom::money(t, how))
             .filter(|p| p.0 > 0.0)
     };
-    let (price, total) = (money("price"), money("total"));
+    let (price, total, taxes) = (money("price"), money("total"), money("taxes"));
     let number = |k: &str| i.get(k).and_then(|t| dom::number(t));
     let stars = number("stars")
         .filter(|s| (1.0..=5.0).contains(s))
         .map(|s| s as u8);
-    let nights = number("nights").filter(|n| *n >= 1.0).map(|n| n as u32);
-    let rating = i.get("rating").and_then(|t| dom::rating(t));
+    // A count, so a site's `units` apply: Booking's "1 semana" is 7.
+    let nights = (i.get("nights").and_then(|t| dom::count(t, how)))
+        .filter(|n| *n >= 1)
+        .and_then(|n| u32::try_from(n).ok());
+    let rating = i.get("rating").and_then(|t| dom::rating(t, how.rating_max));
     let reviews = i.get("reviews").and_then(|t| dom::count(t, how));
+    let cents = |x: f64| (x * 100.0).round() / 100.0;
+    let taxes = taxes.map(|t| t.0);
+    let whole = total
+        .as_ref()
+        .map(|t| cents(t.0 + taxes.unwrap_or_default()));
+    let night = (price.as_ref().map(|p| p.0)).or_else(|| Some(cents(whole? / f64::from(nights?))));
     Some(Stay {
         title,
-        price: price.as_ref().map(|p| p.0),
-        total: total.as_ref().map(|p| p.0),
+        price: night,
+        total: whole,
+        // Said only when it was added to a total.
+        taxes: taxes.filter(|_| whole.is_some()),
         currency: (i.remove("currency")).or_else(|| price.or(total).and_then(|p| p.1)),
         site: site.to_owned(),
         provider: i.remove("provider"),
+        cashback: None,
+        effective_price: None,
         url,
         stars,
         rating,
@@ -762,6 +803,7 @@ pub fn offers(items: Vec<Item>) -> Vec<Offer> {
                 value: dom::number(&rate),
                 program,
                 rate,
+                last_30d: None,
             })
         })
         .collect();
@@ -1980,6 +2022,45 @@ mod tests {
         let got = offers(items);
         assert_eq!(got.len(), ITEMS_MAX);
         assert_eq!(got[0].value, Some(150.0));
+    }
+
+    #[test]
+    fn booking_stays() {
+        let url = "https://www.booking.com/searchresults.pt-br.html?ss=Belo+Horizonte";
+        let (items, about) = read(Kind::Stay, "booking_stays", "booking-stays.html", url, "x");
+        assert_eq!(about["adults"], "2");
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Stay, "booking_stays").unwrap();
+        let (got, total) = stays(items, "booking_stays", site.style());
+        assert_eq!((got.len(), total), (3, 3));
+        // The card's price is the two nights', and its taxes are beside it.
+        let one = &got[0];
+        assert_eq!(one.total, Some(576.0));
+        assert_eq!(one.taxes, Some(58.0));
+        assert_eq!(one.price, Some(288.0));
+        assert_eq!(one.nights, Some(2));
+        assert_eq!(one.provider.as_deref(), Some("Booking.com"));
+        assert_eq!(
+            (one.stars, one.rating, one.reviews),
+            (Some(3), Some(4.1), Some(2204))
+        );
+        assert_eq!(
+            one.url,
+            "https://www.booking.com/hotel/br/p1.pt-br.html?checkin=2027-03-12&checkout=2027-03-14&group_adults=2&no_rooms=1"
+        );
+        let two = &got[1];
+        assert_eq!(
+            (two.total, two.taxes, two.price),
+            (Some(1255.0), None, Some(627.5))
+        );
+        // A rental's quality squares are no star class.
+        assert_eq!((two.stars, two.rating), (None, Some(5.0)));
+        // Two weeks, and taxes worded otherwise.
+        let three = &got[2];
+        assert_eq!(
+            (three.total, three.taxes, three.nights, three.price),
+            (Some(658.0), Some(58.0), Some(14), Some(47.0))
+        );
     }
 
     #[test]
