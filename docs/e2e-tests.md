@@ -269,8 +269,11 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   joins the accessibility bus only the way ssoxy or the case makes it: launch mode starts it with
   `ACCESSIBILITY_ENABLED=1`, and the attach-mode case starts its browser that way, standing in for a user who turned accessibility on. Only KDE's portal gets
   it on, through Qt's `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, so `user.py` can read its dialog:
-  `in-session.sh` stops the portal, which is already running, and D-Bus starts it again with that
-  variable on the first portal request. GNOME's portal dialog (GTK 4) is on the bus anyway.
+  `kde.Dockerfile` adds the variable to the portal's D-Bus service file, so the portal has it from its
+  first start. The harness never restarts the portal: `xdg-desktop-portal` can still send the next
+  request to the old process's bus name, and KDE's portal refuses a remote desktop session until it
+  has heard of KWin's screencast protocol (xdg-desktop-portal-kde 6.6.7). GNOME's portal dialog
+  (GTK 4) is on the bus anyway.
 - When a case fails, the xtask saves the desktop's log, the session's output (the portal's messages
   included) and `user.py`'s errors to `target/e2e-wayland-logs/<image>/` before the container goes,
   and CI prints and uploads them. Neither desktop lets an ordinary client take a screenshot.
