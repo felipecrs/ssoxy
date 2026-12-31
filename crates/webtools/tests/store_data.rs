@@ -362,6 +362,17 @@ fn a_group_written_inside_or_beside_its_variant() {
         ),
         [row("S", 10.0), row("M", 11.0), row("L", 12.0)]
     );
+    // The group also lists the shown product, without its address.
+    assert_eq!(
+        labels(
+            r#"{"@type": "Product", "name": "Coat", "size": "S", "url": "/coat?s",
+                "offers": {"price": 10},
+                "isVariantOf": {"@type": "ProductGroup", "variesBy": "size", "hasVariant": [
+                  {"@type": "Product", "name": "Coat", "size": "S", "offers": {"price": 10}},
+                  {"@type": "Product", "name": "Coat", "size": "M", "offers": {"price": 11}}]}}"#
+        ),
+        [row("S", 10.0), row("M", 11.0)]
+    );
     // The group is named by `@id`, and varies by a property of its own.
     assert_eq!(
         labels(
@@ -392,17 +403,46 @@ fn splitting_loses_no_product() {
         assert!(got.contains(&"TV".to_owned()), "{got:?}");
         assert!(got.contains(&name.to_owned()), "{got:?}");
     }
-    // More variants than are kept leave room for the other products.
-    let offers: Vec<_> = (0..150)
-        .map(|i| format!(r#"{{"name": "{i}", "price": 10}}"#))
-        .collect();
-    let many = format!(
+    // More variants than are kept leave room for the other products, whether they are offers,
+    // offers with addresses of their own, or a group's.
+    let entries = |one: &dyn Fn(usize) -> String| (0..150).map(one).collect::<Vec<_>>().join(",");
+    let offers = format!(
         r#"{{"@type": "Product", "name": "Cable", "offers": [{}]}}"#,
-        offers.join(",")
+        entries(&|i| format!(r#"{{"name": "{i}", "price": 10}}"#))
     );
-    let got = titles(&format!("[{many}, {main}]"));
-    assert_eq!(got.len(), items::ITEMS_MAX);
-    assert_eq!(got[..2], ["Cable", "TV"]);
+    let linked = format!(
+        r#"{{"@type": "Product", "name": "Cable", "offers": [{}]}}"#,
+        entries(&|i| format!(r#"{{"name": "{i}", "price": 10, "url": "/cable?{i}"}}"#))
+    );
+    let group = format!(
+        r#"{{"@type": "ProductGroup", "name": "Cable", "variesBy": "size", "hasVariant": [{}]}}"#,
+        entries(&|i| format!(
+            r#"{{"@type": "Product", "size": "{i}", "offers": {{"price": 10}}}}"#
+        ))
+    );
+    for many in [offers, linked, group] {
+        let got = titles(&format!("[{many}, {main}]"));
+        assert_eq!(got.len(), items::ITEMS_MAX);
+        assert_eq!(got[..2], ["Cable", "TV"]);
+    }
+}
+
+#[test]
+fn splitting_loses_no_price() {
+    // A variant with no offers doesn't stand in for the priced product.
+    let got = read(
+        r#"[{"@type": "Product", "name": "TV", "offers": {"price": 900}},
+            {"@type": "ProductGroup", "name": "TV", "variesBy": "size", "hasVariant": [
+              {"@type": "Product", "name": "TV", "size": "55"}]}]"#,
+    );
+    assert!(got.iter().any(|p| p.price == Some(900.0)), "{got:?}");
+    // Named offers with no price of their own stay one product, at the `lowPrice`.
+    let got = read(
+        r#"{"@type": "Product", "name": "TV", "offers": {"@type": "AggregateOffer",
+              "lowPrice": 900, "offers": [{"name": "Black"}, {"name": "White"}]}}"#,
+    );
+    let prices: Vec<_> = got.iter().map(|p| p.price).collect();
+    assert_eq!(prices, [Some(900.0)]);
 }
 
 /// What a hostile page repeats thousands of times is read without copying it all for each.
