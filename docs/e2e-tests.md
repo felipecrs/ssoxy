@@ -287,7 +287,7 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   and ran out of the job's 30 minutes
   ([actions/runner-images#14823](https://github.com/actions/runner-images/issues/14823)). So the
   image gives the mirror 30 seconds for the package lists and 180 for the packages (3 and 70 at most
-  in those 26 runs), then fetches what is left from `archive.ubuntu.com`.
+  in those 26 runs), then takes both from `archive.ubuntu.com` instead.
 
 ## The overlay card
 
