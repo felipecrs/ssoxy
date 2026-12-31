@@ -36,9 +36,10 @@ dirs = "7.0.0"
 libc = "0.2.191"
 
 # The extension's named pipe: an ACL naming only the current user, the owner check, and the
-# registry key the browser reads; the browser that started the host (src/win.rs).
+# registry key the browser reads; the browser that started the host (src/win.rs); the lock,
+# display, idle time and processor load of the computer (src/computer.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # `SSOXY_ENDPOINT` points the host and its clients at an endpoint of a test's own. Off in release
@@ -52,6 +53,8 @@ ssoxy-extension = { path = ".", features = ["test-hooks"] }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 tempfile = "3.27.0"
 serde_json = "1.0.157"
+# A paused clock, for the host's waits.
+tokio = { version = "1.54.2", features = ["test-util"] }
 # The oracle for scopes.js's public suffixes: the list the binary itself uses.
 # Exact, with the same version in every crate: see ssoxy-core.
 psl = "=2.1.273"

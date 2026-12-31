@@ -6,10 +6,13 @@
 //! ADR 0079), once it listens, or `error` with a `code` when it cannot, then relays
 //! each request of `ssoxy` (`cookies`, `read`, `act`) as `{type, id, ..}` and the extension's
 //! answer back. A request `status` it answers itself, with who it serves and what the extension
-//! said it is: what `ssoxy web` lists when it can't reach a browser.
+//! said it is: what `ssoxy web` lists when it can't reach a browser. A request `computer` it
+//! answers itself too, with what it sees of the computer, which it also adds to a page load that
+//! got no answer or failed (ADR 0107).
 //! An extension that speaks another protocol, or none (every one older than 0.11), gets `error`
 //! `protocol_mismatch`, which says what to update. The host keeps its endpoint and answers each
 //! request of `ssoxy` the same, so `ssoxy` can name the browser whose extension to update.
+use crate::computer;
 use crate::protocol::{PROTOCOL, VERSION, code, mismatch, update_to};
 use crate::{HostBrowser, MAX_FRAME, encode, frame_len};
 use anyhow::{Context, Result};
@@ -35,6 +38,8 @@ type Frames = mpsc::Receiver<io::Result<Vec<u8>>>;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The same for a page read in a background tab: the extension waits up to 25 s for it to load.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long the processors are watched for a `computer` request.
+const BUSY_OVER: Duration = Duration::from_millis(500);
 
 /// How long the host waits for the extension's `hello`, which it sends as it connects. An
 /// extension that says nothing in this time (0.4.0 says nothing first) is too old to serve, and
@@ -134,6 +139,8 @@ fn ready(served: Option<&str>, extension: Option<&str>) -> Value {
 }
 
 async fn serve() -> Result<()> {
+    // At once, so the display's state is known by the time a page load fails (ADR 0107).
+    computer::watch_display();
     let (out, mut outgoing) = mpsc::channel::<Value>(16);
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -361,6 +368,12 @@ async fn ask(
     if kind == "status" {
         return serving.status.clone();
     }
+    if kind == "computer" {
+        let since = computer::times();
+        tokio::time::sleep(BUSY_OVER).await;
+        let seen = computer::measure(since, *serving.pages.borrow());
+        return json!({ "type": kind, "computer": seen });
+    }
     if let Some(refusal) = &serving.refusal {
         return refusal.clone();
     }
@@ -400,19 +413,28 @@ async fn ask(
             message[said] = json!(true);
         }
     }
-    let _page = (kind != "cookies").then(|| PageRequest::new(&serving.pages));
+    let page = (kind != "cookies").then(|| PageRequest::new(&serving.pages));
+    let since = page.as_ref().and_then(|_| computer::times());
     let (answer, answered) = oneshot::channel();
     pending.lock().unwrap().insert(id, answer);
-    if out.send(message).await.is_ok()
-        && let Ok(Ok(answer)) = timeout(wait, answered).await
+    let got = match out.send(message).await {
+        Ok(()) => timeout(wait, answered).await.ok().and_then(Result::ok),
+        Err(_) => None,
+    };
+    let mut answer = got.unwrap_or_else(|| {
+        pending.lock().unwrap().remove(&id);
+        error(
+            code::NO_ANSWER,
+            "the browser extension did not answer in time",
+        )
+    });
+    // `read_failed` is what the extension says of a tab that didn't answer in time.
+    if page.is_some()
+        && [code::NO_ANSWER, "read_failed"].contains(&answer["code"].as_str().unwrap_or_default())
     {
-        return answer;
+        answer["computer"] = json!(computer::measure(since, *serving.pages.borrow()));
     }
-    pending.lock().unwrap().remove(&id);
-    error(
-        code::NO_ANSWER,
-        "the browser extension did not answer in time",
-    )
+    answer
 }
 
 /// The longest message over [`MAX_FRAME`] that is read through, so that the answer of an extension
@@ -880,6 +902,49 @@ mod ask_tests {
         assert!(
             pending.lock().unwrap().is_empty(),
             "nothing waits for the extension"
+        );
+    }
+
+    /// What the host sees of the computer (ADR 0107): asked for, whether or not the extension
+    /// can be served, and added to a page load that failed or got no answer, and to nothing else.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_page_load_says_what_the_host_sees_of_the_computer() {
+        let (out, mut sent) = mpsc::channel(1);
+        let pending = Pending::default();
+        let refused = serving(Some(error(code::PROTOCOL_MISMATCH, "update the extension")));
+        let asked = ask(br#"{"type": "computer"}"#, 1, &pending, &out, &refused).await;
+        assert_eq!(asked["computer"]["page_loads"], 0, "{asked}");
+        let s = serving(None);
+        let waiting = pending.clone();
+        tokio::spawn(async move {
+            let mut silent = Vec::new();
+            for (id, answer) in [
+                (
+                    2,
+                    Some(error("read_failed", "the tab didn't answer in time")),
+                ),
+                (3, Some(error("site_not_allowed", "no"))),
+                (4, None),
+            ] {
+                sent.recv().await.unwrap();
+                let to = waiting.lock().unwrap().remove(&id).unwrap();
+                match answer {
+                    Some(answer) => to.send(answer).unwrap(),
+                    // Kept: the host gives up after its own wait.
+                    None => silent.push(to),
+                }
+            }
+            std::future::pending::<()>().await;
+        });
+        let read = br#"{"type": "read", "url": "https://a.test/", "read": {}}"#;
+        let failed = ask(read, 2, &pending, &out, &s).await;
+        assert_eq!(failed["computer"]["page_loads"], 1, "{failed}");
+        let other = ask(read, 3, &pending, &out, &s).await;
+        assert!(other["computer"].is_null(), "{other}");
+        let lost = ask(read, 4, &pending, &out, &s).await;
+        assert_eq!(
+            (&lost["code"], &lost["computer"]["page_loads"]),
+            (&json!(code::NO_ANSWER), &json!(1))
         );
     }
 
