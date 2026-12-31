@@ -29,6 +29,9 @@ that controls the screen could press it. That is accepted: the same agent can al
 - The card shows the whole host, however long, and offers only one exact host that `ssoxy allow add`
   takes and that a shell reads as it is.
 
+A bot check gets no card and no hint to add the host (amended 2026-12-31): ssoxy copies no session
+for one, under any method, so **Allow** would load the same check again.
+
 It follows the rules the other ways of asking have:
 
 - It shows only where somebody can be asked (an MCP host that asks, or a person there without
