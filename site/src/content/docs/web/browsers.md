@@ -468,7 +468,7 @@ see signed in. An agent can't change the list. Here the list is for ssoxy's own 
 `extension` your permission in the extension decides, and `allow` is not read, unless `render` is set:
 then both must allow a host. An agent with a shell can
 run `ssoxy allow add`, as it can edit any of your files; the MCP tools can't. When a host outside it sends ssoxy's own browser to a
-sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
+sign-in page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
 adds it to `allow` in your config file, keeping its comments and layout, and uses it at once; that also lets `ssoxy run`,
 `mcp`, `request` and `cookies` read that host's cookies) or
@@ -480,10 +480,10 @@ Where that question doesn't come (the host can't
 [ask you during the call](/web/errors/#when-a-check-shows-up), the page is a 401, or you run
 `ssoxy web` yourself), ssoxy's [card](/reference/dialogs-and-notifications/#notifications) has an
 **Allow** button that adds the host to `allow`, and the waiting call loads the page again. It shows
-when somebody can be asked and notifications are on. ssoxy copies your cookies when a page asks you
-to sign in or answers 401 or 403, so a consent page may show again after **Allow**. A bot check
-brings no card and no hint to allow the host, which would copy nothing there: ssoxy says to switch
-to the `extension` method, or, under `extension` with `render`, to drop `render`.
+when somebody can be asked and notifications are on. A bot check or a cookie-consent page brings no
+question, no card and no hint to allow the host: ssoxy copies your cookies only when a page asks you
+to sign in or answers 401 or 403, so **Allow** would change nothing there. ssoxy says to switch to
+the `extension` method, or, under `extension` with `render`, to drop `render`.
 
 ## Signed-in sites
 
