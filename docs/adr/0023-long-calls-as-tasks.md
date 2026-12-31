@@ -50,11 +50,17 @@ Who supports it, on 2026-12-05:
   question included, and a search with no engine named tries the default engines in turn, so it
   can meet one at each. Add one wait for the question whether a host may load with the user's
   session and one for the page loads: 25 minutes with the three built-in engines, counted from
-  the catalog. rmcp can't extend a task's TTL, and fails a task still running past it at the
-  next task request (it has no timer). The host polls every two seconds, as often as ssoxy checks
-  a page the user is answering.
+  the catalog. rmcp can't extend a task's TTL, and fails a task still running past it only at the
+  next task request (it has no timer), so ssoxy stops it at the TTL itself, to log it. The host
+  polls every two seconds, as often as ssoxy checks a page the user is answering.
 - `tasks/cancel` drops the call, which closes its tab, as cancelling a plain call does.
 - Every tool takes part, with no per-tool flag: a call becomes a task only by waiting.
+- A task whose result the host may never read leaves a `dropped` line in the local log, and every
+  `tool` line of a call that became a task has its id, so `unknown task: <id>` can be looked up.
+  *Added 2026-12-31* ([#462](https://github.com/felipecrs/ssoxy/issues/462)). In the case behind
+  it the TTL and the poll interval were not at fault: the call ended after 5 minutes (an `allow`
+  question nobody answered), its result was kept for 25 more, and Claude Code, whose background
+  subagent had made the call, asked for it 4 hours later.
 
 ## Consequences
 

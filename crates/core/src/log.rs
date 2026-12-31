@@ -573,6 +573,9 @@ pub fn unread(host: &str, why: Option<&str>) {
 pub struct Tool<'a> {
     pub at: Timestamp,
     pub tool: &'a str,
+    /// The call's MCP task, when it became one: what the host names it by (ADR 0023).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<&'a str>,
     /// The MCP host's name, when it gave one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<&'a str>,
@@ -595,6 +598,28 @@ pub struct Tool<'a> {
 impl Tool<'_> {
     pub fn write(&self, path: &Path) -> Result<()> {
         append(path, "tool", self)
+    }
+}
+
+/// The `dropped` event of the MCP server: a task whose result the host has not read, and may never
+/// (ADR 0023). `at` is when it happened.
+#[derive(Debug, Serialize)]
+pub struct Dropped<'a> {
+    pub at: Timestamp,
+    pub tool: &'a str,
+    pub task: &'a str,
+    /// As on a `tool` line, which a task that did not end has none of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<&'a str>,
+    /// What happened to it, in ssoxy's own words.
+    pub why: &'a str,
+}
+
+impl Dropped<'_> {
+    pub fn write(&self, path: &Path) -> Result<()> {
+        append(path, "dropped", self)
     }
 }
 
@@ -891,6 +916,7 @@ mod tests {
         Tool {
             at,
             tool: "fetch",
+            task: None,
             client: Some("claude-code"),
             host: Some("www.example.com".into()),
             site: None,
