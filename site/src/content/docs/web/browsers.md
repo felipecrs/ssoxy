@@ -390,8 +390,10 @@ a check, a `404` or `410` (a private page answers a stranger so), or a site file
 `other` (the browser closed during it).
 
 Two cases are never read this way. A tab that stalls: the browser is there, so call again. Something
-to fix, such as `ssoxy setup` never run, several browsers connected with none chosen, or a browser
-policy that blocks the extension: the error says what to change.
+that has to be fixed first, such as `ssoxy setup` never run, several browsers connected with none
+chosen, or a browser policy that blocks the extension in every browser ssoxy is set up in: the error
+says what to change. Where a closed browser may be the cause all the same (one of two registrations
+is broken, say), the page is read and the warning says what ssoxy found.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and

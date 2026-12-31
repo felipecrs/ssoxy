@@ -433,10 +433,10 @@ pub fn reachable() -> Result<()> {
     open().map(drop)
 }
 
-/// What the user does, when `e`, from [`reachable`], is only a browser that isn't running: not
-/// something that `ssoxy setup` or a choice of browser would fix.
-pub fn not_running(e: &anyhow::Error) -> Option<String> {
-    (e.downcast_ref::<Unavailable>().filter(|u| u.soft)).map(|u| u.ask.clone())
+/// Whether `e`, from [`reachable`], may be only a browser that isn't running. Not so when
+/// `ssoxy setup` or a choice of browser has to come first.
+pub fn not_running(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Unavailable>().is_some_and(|u| u.soft)
 }
 
 /// An extension connected now, as its host says: the browser it runs in, and what the extension
@@ -1720,8 +1720,8 @@ mod tests {
         let hard = || Unavailable::hard("its own words", "What to do");
         let soft = || Unavailable::soft("its own words", "What to do");
         let allow = || anyhow::Error::from(NotAllowed("click Allow".into()));
-        assert_eq!(not_running(&soft()).as_deref(), Some("What to do"));
-        assert_eq!(not_running(&hard()), None, "not a closed browser");
+        assert!(not_running(&soft()));
+        assert!(!not_running(&hard()), "not a closed browser");
         let class = |e: anyhow::Error| {
             (
                 e.is::<NotReady>(),

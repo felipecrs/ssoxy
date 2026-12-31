@@ -424,10 +424,10 @@ pub trait Browse: Send + Sync + 'static {
     /// the extension missing, with what ssoxy can see of it ([`ssoxy_extension::sees`]). Asks
     /// nothing of the user. Never for ssoxy's own browser, which starts with the first page.
     fn unreachable(&self) -> impl Future<Output = Option<String>> + Send;
-    /// What the user does, when [`Browse::unreachable`] is only a browser that isn't running
+    /// Whether [`Browse::unreachable`] may be only a browser that isn't running
     /// ([`ssoxy_extension::not_running`]).
-    fn closed(&self) -> impl Future<Output = Option<String>> + Send {
-        async { None }
+    fn closed(&self) -> impl Future<Output = bool> + Send {
+        async { false }
     }
     /// The name of the browser that loads the pages, when ssoxy knows it: its own, or the user's
     /// that the extension answers in.
@@ -558,8 +558,8 @@ const CANARY: &str = "ssoxy-guard.invalid";
 struct Reach {
     /// Why it can't be reached, with what ssoxy can see of it; `None` when it can.
     why: Option<String>,
-    /// What the user does, when `why` is only a browser that isn't running.
-    closed: Option<String>,
+    /// Whether `why` may be only a browser that isn't running.
+    closed: bool,
     /// The browser it answers in, when that is known.
     browser: Option<String>,
 }
@@ -844,7 +844,7 @@ impl Browser {
             .await
             .unwrap_or_else(|_| Reach {
                 why: Some("ssoxy could not look for the extension".into()),
-                closed: None,
+                closed: false,
                 browser: None,
             });
         *lock(&self.reach) = Some((Instant::now(), r.clone()));
@@ -1530,7 +1530,7 @@ fn a_file(url: &Url, seen: Option<&Landing>, asked: bool) -> Option<Failure> {
 fn look() -> Reach {
     let up = ssoxy_extension::connected();
     let failed = ssoxy_extension::reachable().err();
-    let closed = failed.as_ref().and_then(ssoxy_extension::not_running);
+    let closed = failed.as_ref().is_some_and(ssoxy_extension::not_running);
     let why = failed.map(|e| {
         let said = format!("{e:#}");
         format!(
@@ -1588,11 +1588,8 @@ impl Browse for Browser {
         }
     }
 
-    async fn closed(&self) -> Option<String> {
-        match self.via {
-            Via::Own => None,
-            Via::User => self.reach().await.closed,
-        }
+    async fn closed(&self) -> bool {
+        self.via == Via::User && self.reach().await.closed
     }
 
     async fn browser(&self) -> Option<String> {

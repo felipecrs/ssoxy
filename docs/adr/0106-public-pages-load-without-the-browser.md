@@ -26,16 +26,20 @@ why the page couldn't be read without the session. "Can't be asked" is:
   hangs. `background.js` ends a read in 35 s and the host waits 45 s, so silence past that is not a
   slow page.
 
-Not covered: a failure that setup or a choice would fix (`ssoxy setup` never ran, a broken host
-registration, a browser policy that blocks the extension, several browsers connected and none
-chosen). Its error says the fix, and a read with no session would hide it for good.
+Not covered: a failure where setup or a choice has to come first (`ssoxy setup` never ran, every
+host registration broken, a policy that blocks the extension in every browser it is set up in,
+several browsers connected and none chosen). Its error says the fix, and a read with no session
+would hide it for good. Where a closed browser may be the cause all the same (one registration of
+two is broken, the extension may still be off, a policy blocks it in some browsers), the page is
+read, and the warning carries everything ssoxy found.
 
 Not covered either: a tab that stalled or froze (`read_failed`, `timed_out`). The extension
 answered, the browser works, and a retry after `retry_after_s` reads the user's own page. Reading it
 signed out instead could give other prices for a site they allowed.
 
-A `404` or `410` on that read fails as without the browser, with the status in the message: a
-private page, such as a private repository, answers a stranger so.
+A `404` or `410` on that read fails as without the browser, with the status in the message and in
+`status`: a private page, such as a private repository, answers a stranger so. A lookup that tries
+several addresses, as the cashback one does, goes on to the next.
 
 The answer says how it loaded: a warning names the reason, `via.started_by` is `ssoxy`, and the page
 is not kept in the cache. `started_by` is now `ssoxy` for every page ssoxy loaded itself, the quiet

@@ -1739,20 +1739,17 @@ impl<B: Browse> Web<B> {
                 format!("ssoxy can't reach the user's browser to load {host}."),
                 format!("ssoxy can't reach your browser: {why}"),
             );
-            // Only for a browser that isn't running: what `ssoxy setup` or a choice of browser
-            // fixes, the failure says.
-            let closed = match load.anonymous {
-                true => self.browser.closed().await,
-                false => None,
-            };
-            let Some(ask) = closed else {
+            // Only where the browser may just not be running: what `ssoxy setup` or a choice of
+            // browser has to fix first, the failure says.
+            if !(load.anonymous && self.browser.closed().await) {
                 trace(host, by, &f);
                 return Err(f.into());
-            };
+            }
             load.no_extension = true;
+            // All of `why`: besides a closed browser, it may name something to fix.
             let told = format!(
                 "as ssoxy can't reach their browser. If it should show what the user sees signed \
-                 in, call again once they have done this: {ask}."
+                 in, call again once that is fixed. Why: {why}"
             );
             no_extension = Some((f, told));
         }
@@ -1928,6 +1925,8 @@ impl<B: Browse> Web<B> {
                     // fails as without it.
                     Some((want, _)) => {
                         let mut f = want.clone();
+                        // For a caller that goes on past a missing page, as `offers_at` does.
+                        f.status = Some(page.status);
                         f.message = format!(
                             "{}. Without their session the site answered HTTP {}.",
                             f.message.trim_end_matches('.'),
@@ -3645,10 +3644,17 @@ impl<B: Browse> Web<B> {
                                 break;
                             }
                         }
+                        // A `404` read with no session, the browser closed, keeps its status.
                         Err(e)
                             if matches!(
-                                Failure::of(&e).code,
-                                Code::HttpStatus | Code::Unfinished
+                                Failure::of(&e),
+                                Failure {
+                                    code: Code::HttpStatus | Code::Unfinished,
+                                    ..
+                                } | Failure {
+                                    status: Some(404 | 410),
+                                    ..
+                                }
                             ) =>
                         {
                             failed.get_or_insert(e);
@@ -4902,8 +4908,9 @@ pub(crate) mod tests {
                     url.host_str().unwrap_or_default().to_owned(),
                     load.anonymous,
                 ));
-                let page = self.anonymous.get(url.host_str().unwrap_or_default());
+                let page = self.anonymous.get(url.as_str());
                 let page = page
+                    .or_else(|| self.anonymous.get(url.host_str().unwrap_or_default()))
                     .filter(|_| load.anonymous)
                     .context("no answer without it")?;
                 return Ok(Page {
@@ -5018,10 +5025,8 @@ pub(crate) mod tests {
             self.unreachable.clone().filter(|_| self.via == Via::User)
         }
 
-        async fn closed(&self) -> Option<String> {
-            let why = self.unreachable().await;
-            why.filter(|_| !self.misconfigured)
-                .map(|_| "Start Chrome".into())
+        async fn closed(&self) -> bool {
+            self.unreachable().await.is_some() && !self.misconfigured
         }
 
         async fn browser(&self) -> Option<String> {
@@ -8567,6 +8572,11 @@ pub(crate) mod tests {
     /// CompareMania, as on 2026-12-09: the page of a store it doesn't know has no offers (HTTP
     /// 200), its list names "Booking" and "Hoteis.com", and "Trip.com" is `tripcom`.
     fn comparemania(pages: &[(&'static str, &str)]) -> Web<Fake> {
+        web(comparemania_pages(pages))
+    }
+
+    /// The pages of [`comparemania`], each with its address.
+    fn comparemania_pages(pages: &[(&'static str, &str)]) -> Vec<(&'static str, Page)> {
         let pages = pages.iter().map(|&(path, fixture_name)| {
             let url: &'static str =
                 Box::leak(format!("https://www.comparemania.com.br/{path}").into_boxed_str());
@@ -8577,7 +8587,7 @@ pub(crate) mod tests {
             }
             (url, page)
         });
-        web(pages.collect())
+        pages.collect()
     }
 
     #[tokio::test]
@@ -8646,6 +8656,23 @@ pub(crate) mod tests {
         let w = pages("comparemania-empty.html", "comparemania-empty.html");
         let f = Failure::of(&w.cashback("Trip.com", false).await.err().unwrap());
         assert_eq!(f.code, Code::NotFound);
+        // With the browser closed, a `404` fails as without the browser (ADR 0106), and the next
+        // spelling is still tried.
+        let mut closed = comparemania_pages(&[
+            ("cashback", "comparemania-index.html"),
+            ("cashback-trip-com", "comparemania-empty.html"),
+            ("cashback-tripcom", "comparemania-empty.html"),
+            ("cashback-trip", "comparemania-booking.html"),
+        ]);
+        closed[2].1.status = 404;
+        let fake = Fake {
+            unreachable: Some(OFF.into()),
+            anonymous: closed.into_iter().collect(),
+            ..Fake::default()
+        };
+        let got = web_with(Via::User, fake).cashback("Trip.com", false).await;
+        let url = got.unwrap().url;
+        assert!(url.ends_with("/cashback-trip"), "{url}");
     }
 
     #[tokio::test]
@@ -10046,7 +10073,7 @@ pub(crate) mod tests {
         assert_eq!(got.via.tiers, [Tier::Quiet]);
         let said = got.warnings.join(" ");
         assert!(said.contains("can't reach their browser"), "{said}");
-        assert!(said.contains("Start Chrome"), "{said}");
+        assert!(said.contains(OFF), "{said}");
         // Not kept: once the browser is back, the user's own load shows.
         fetch().await.unwrap();
         assert_eq!(lock(&w.browser.anonymous_seen).len(), 2);
@@ -10088,6 +10115,7 @@ pub(crate) mod tests {
         let f = Failure::of(&e);
         assert_eq!(f.code, Code::ExtensionNotConnected, "{e:#}");
         assert!(f.message.contains("answered HTTP 404"), "{f:?}");
+        assert_eq!(f.status, Some(404));
     }
 
     #[tokio::test]
