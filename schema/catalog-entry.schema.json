@@ -1263,6 +1263,14 @@
           "default": null,
           "description": "Which tool searches it; none for a site that only has actions."
         },
+        "links": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Rules"
+            }
+          ],
+          "description": "How to cut the tracking off the links on its pages, for `fetch`: the first rule whose `matches` fits a link's address (a rule without one fits any) rewrites it, by `matches`, `prefix`, `suffix`, `unwrap`, `strip_query` and `strip_params`, and the link's fragment goes. Only links on the `session` hosts; a link no rule fits stays as it is."
+        },
         "name": {
           "description": "The name people know it by.",
           "type": "string"

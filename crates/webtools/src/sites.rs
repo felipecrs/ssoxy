@@ -242,6 +242,12 @@ pub struct Site {
     /// Its product pages, whose product it reads with fields of their own.
     #[serde(default)]
     pub product: Option<ProductPage>,
+    /// How to cut the tracking off the links on its pages, for `fetch`: the first rule whose
+    /// `matches` fits a link's address (a rule without one fits any) rewrites it, by `matches`,
+    /// `prefix`, `suffix`, `unwrap`, `strip_query` and `strip_params`, and the link's fragment
+    /// goes. Only links on the `session` hosts; a link no rule fits stays as it is.
+    #[serde(default)]
+    pub links: Rules,
     /// A cashback site's names for the catalog's stores, by their id, where they differ from the
     /// store's `name`: `{"amazon": "Amazon"}`. `cashback` takes a store's id as well as its name.
     #[serde(default)]
@@ -309,7 +315,7 @@ impl Index {
             let href = n.attr("href")?;
             Some(Item::from([
                 ("title".to_owned(), dom::text(n)),
-                ("url".to_owned(), link(&href, &page.url, None)),
+                ("url".to_owned(), link(&href, &page.url, &[])),
             ]))
         };
         links.nodes().iter().filter_map(item).collect()
@@ -1878,10 +1884,51 @@ impl Site {
                 checked().with_context(|| format!("field `{name}`"))?;
             }
         }
+        for r in &self.links.0 {
+            let reads = [
+                r.css.is_some(),
+                r.closest.is_some(),
+                r.attr.is_some(),
+                r.words,
+                r.leaves,
+                r.template.is_some(),
+                r.pointer.is_some(),
+                r.divide.is_some(),
+            ];
+            if reads.contains(&true) {
+                bail!(
+                    "`links` rules rewrite a link's address: they take `matches`, `prefix`, \
+                     `suffix`, `unwrap`, `strip_query` and `strip_params`"
+                );
+            }
+            if r.unwrap.iter().any(|u| u.param.is_empty()) {
+                bail!("`links`: `unwrap` names a query parameter, such as \"url\"");
+            }
+        }
         if let Some(case) = &self.test {
             case.check(self).context("test")?;
         }
         Ok(())
+    }
+
+    /// Rewrites a link on one of this site's pages without what only tracks the click, by the
+    /// first of `links` that fits it: `None` for another site's link, or one no rule fits.
+    pub fn cleaner(&self) -> impl Fn(&Url) -> Option<String> {
+        let hosts = self.session();
+        let ctx = Ctx {
+            query: "",
+            caches: Default::default(),
+        };
+        move |url: &Url| {
+            let host = url.host_str()?;
+            if !hosts.iter().any(|p| browser::matches(p, host)) {
+                return None;
+            }
+            self.links.0.iter().find_map(|r| {
+                let cut = r.finish(url.as_str(), &ctx)?;
+                Some(link(&cut, url, std::slice::from_ref(r)))
+            })
+        }
     }
 
     /// What the entry is for, in a listing: its kind, else what it holds besides a search.
@@ -2082,7 +2129,7 @@ impl Site {
         }
         for item in &mut items {
             if let Some(u) = item.get_mut("url") {
-                *u = link(u, &page.url, req.fields.get("url"));
+                *u = link(u, &page.url, rules_of(req.fields.get("url")));
             }
         }
         items
@@ -2187,7 +2234,7 @@ impl Site {
                 items
             }
         };
-        let url_rules = self.fields.get("url");
+        let url_rules = rules_of(self.fields.get("url"));
         // A store that found nothing for the query, showing other products instead. One whose
         // title holds every word of the query is a match all the same.
         let related = self.kind == Some(Kind::Shop) && about.contains_key("related");
@@ -2249,7 +2296,10 @@ impl Site {
             .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
             .collect();
         let url = item.remove("url").unwrap_or_else(|| page.url.to_string());
-        item.insert("url".into(), link(&url, &page.url, def.fields.get("url")));
+        item.insert(
+            "url".into(),
+            link(&url, &page.url, rules_of(def.fields.get("url"))),
+        );
         Some(item)
     }
 }
@@ -2261,7 +2311,7 @@ pub fn described(page: &Page) -> (Vec<Item>, Vec<Item>) {
     let read = |v: &Value, fields| {
         let mut item = schema_item(v, fields);
         if let Some(u) = item.get_mut("url") {
-            *u = link(u, &page.url, None);
+            *u = link(u, &page.url, &[]);
         }
         item
     };
@@ -2492,27 +2542,26 @@ fn text(v: &Value) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
+fn rules_of(rules: Option<&Rules>) -> &[Rule] {
+    rules.map_or(&[], |r| &r.0)
+}
+
 /// A result link made absolute and final: the redirect it goes through taken off when its rule
 /// says to, and the fragment (which only marks the click) dropped.
-fn link(href: &str, base: &Url, rules: Option<&Rules>) -> String {
+fn link(href: &str, base: &Url, rules: &[Rule]) -> String {
     let Ok(mut u) = base.join(href) else {
         return href.to_owned();
     };
-    let any = |f: fn(&Rule) -> bool| rules.is_some_and(|r| r.0.iter().any(f));
-    let params = rules.into_iter().flat_map(|r| &r.0).flat_map(|r| &r.unwrap);
+    let params = rules.iter().flat_map(|r| &r.unwrap);
     if same_site(&u, base)
         && let Some(target) = params.into_iter().find_map(|p| target(&u, p))
     {
         u = target;
     }
-    if any(|r| r.strip_query) {
+    if rules.iter().any(|r| r.strip_query) {
         u.set_query(None);
     }
-    let drop: Vec<&String> = rules
-        .into_iter()
-        .flat_map(|r| &r.0)
-        .flat_map(|r| &r.strip_params)
-        .collect();
+    let drop: Vec<&String> = rules.iter().flat_map(|r| &r.strip_params).collect();
     if let Some(query) = u.query().filter(|_| !drop.is_empty()).map(str::to_owned) {
         // Each pair as it is written: only the key is decoded, to compare.
         let dropped = |pair: &&str| {
@@ -3534,6 +3583,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("field `price`"), "{e}");
+    }
+
+    #[test]
+    fn links_rules_read_nothing_of_the_page() {
+        let parse = |links: &str| {
+            let json = format!(
+                r#"{{"entries": [{{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={{query}}", "each": "li", "links": {links}}}]}}"#
+            );
+            Sites::parse(&json)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(parse(r#"{"strip_params": ["t"]}"#), Ok(()));
+        for reads in [r#""a""#, r#""/url""#, r#"{"attr": "href"}"#] {
+            let e = parse(reads).unwrap_err();
+            assert!(e.contains("`links` rules rewrite"), "{reads}: {e}");
+        }
     }
 
     #[test]

@@ -2897,7 +2897,11 @@ impl<B: Browse> Web<B> {
                 let drop = (self.sites.product_page(&p.url))
                     .and_then(|s| s.product.as_ref())
                     .map_or(&[][..], |d| &d.drop);
-                let doc = markdown::convert(&p.html, &p.url, extract, drop);
+                // A store's page without the tracking on its links.
+                let clean = self.sites.owner(&p.url).map(|s| s.cleaner());
+                let doc = markdown::convert_cleaned(&p.html, &p.url, extract, drop, &|u| {
+                    clean.as_ref().and_then(|clean| clean(u))
+                });
                 let found = doc.markdown.chars().count() > 1500;
                 (Some(doc), Ok(found))
             })
