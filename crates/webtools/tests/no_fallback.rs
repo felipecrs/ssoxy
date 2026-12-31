@@ -1,6 +1,7 @@
 //! Under the method `extension`, the user's own browser loads every page it may, and nothing else
-//! does but one thing: a page the extension refused (the user hasn't allowed its site) may load
-//! with no session at all, in the quiet client (ADR 0066, which narrows ADR 0030 and ADR 0058) or,
+//! does but one thing: a page the extension refused (the user hasn't allowed its site), or can't
+//! be asked about (the browser is closed or gave no answer, ADR 0106), may load with no session
+//! at all, in the quiet client (ADR 0066, which narrows ADR 0030 and ADR 0058) or,
 //! when it needs its scripts, in ssoxy's own browser behind the guard that keeps it off private
 //! addresses (ADR 0094; `screenshot`'s browser, below, is older). And before a tab, the quiet
 //! client asks with no session where a caller's address leads (ADR 0096). Never a plain request,
@@ -284,16 +285,17 @@ fn under_the_extension_the_quiet_client_loads_only_a_refused_page_with_no_sessio
         "{wrapper}"
     );
     assert!(functions(&file, "quiet_version")[0].contains("Quiet::major"));
-    // The extension's arm of `open_once` doesn't name it: it asks `anonymous` after the extension's
-    // refusal, and only then.
+    // The extension's arms of `open_once` don't name it: they ask `anonymous` after the
+    // extension's refusal, and when the caller says the extension can't be asked (ADR 0106), and
+    // only then.
     let open = &functions(&file, "open_once")[0];
     let (user_arm, own_arm) = open.split_once("Via::Own=>").expect("an own-browser arm");
     assert!(!user_arm.contains("quiet"), "{user_arm}");
     assert!(
-        user_arm.contains("refusal(&e)") && user_arm.contains("self.anonymous("),
+        user_arm.contains("refusal(&e)") && user_arm.contains("Via::User if load.no_extension=>"),
         "{user_arm}"
     );
-    assert_eq!(browser.matches("self.anonymous(").count(), 1);
+    assert_eq!(browser.matches("self.anonymous(").count(), 2);
     // `anonymous` loads through the one method with no session, when the load says it may, and
     // never through the one that has it.
     let anonymous = &functions(&file, "anonymous")[0];

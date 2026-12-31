@@ -302,6 +302,9 @@ pub struct Load {
     /// 0094). Set for a page no action reads, of a site that needs neither the user's browser nor
     /// a sign-in.
     pub anonymous: bool,
+    /// Under the extension, the user's browser can't be asked (it is closed, or the extension gave
+    /// no answer): read with no session as [`Load::anonymous`] says, or fail (ADR 0106).
+    pub no_extension: bool,
     /// Under the extension, ssoxy's quiet client may ask where this address goes, with no session,
     /// before it opens a tab there and when the extension closes its tab at an address it won't
     /// give. Not for a page of a site only the user's browser opens (ADR 0085), nor for an
@@ -1037,6 +1040,17 @@ impl Browser {
         let tab = Arc::new(Arc::clone(&self.tabs).acquire_owned().await?);
         *lock(&self.last_use) = Instant::now();
         let page = match self.via {
+            // Nothing to ask the extension: a page with no session, or nothing (ADR 0106).
+            Via::User if load.no_extension => {
+                Box::pin(self.anonymous(url, load)).await.map_err(|why| {
+                    let f =
+                        Failure::new(Code::ExtensionNotConnected, "the extension can't be asked");
+                    match why {
+                        Some(why) => Unread(f, why).into(),
+                        None => f.into(),
+                    }
+                })
+            }
             Via::User => match self.through_extension(url, load, &tab).await {
                 // The user hasn't allowed the site in the extension: a page that needs no session
                 // may load without one (ADR 0066, 0094). The user's browser stays the one for the
@@ -1294,6 +1308,15 @@ fn not_allowed(url: &Url, e: anyhow::Error, unread: Option<String>) -> anyhow::E
 fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
     e.chain()
         .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
+}
+
+/// Whether `e` is a read the extension gave no answer to at all: its browser closed during it, or
+/// it hung past the host's wait, which `background.js` ends a read well within. Not a tab that
+/// stalled, which the extension answers for.
+pub(crate) fn unanswered(e: &anyhow::Error) -> bool {
+    e.chain()
+        .find_map(|e| e.downcast_ref::<ssoxy_extension::ExtensionFailed>())
+        .is_some_and(|f| f.code == ssoxy_extension::code::NO_ANSWER)
 }
 
 /// Why a page read with no session is no answer: a mark takes it for a check, a sign-in, a consent
@@ -3228,6 +3251,30 @@ pub(crate) mod tests {
         // A page that isn't there is an answer: nobody is asked for a session to learn it (#470).
         let page = b.anonymous(&at(gone), &may).await.unwrap();
         assert_eq!((page.status, page.anonymous), (404, true));
+    }
+
+    /// ADR 0106: with no extension to ask, the load is the one with no session, or nothing.
+    #[tokio::test]
+    async fn with_no_extension_to_ask_only_a_load_with_no_session_is_made() {
+        let text = "<main>".to_owned() + &"words of the page ".repeat(20) + "</main>";
+        let (port, hits) = serve_html(200, text).await;
+        let quiet = crate::quiet::Quiet::with_reachable(BrowserKind::Chrome, &["127.0.0.1"]);
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        b.quiet.set(quiet.unwrap()).ok();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let may = Load {
+            anonymous: true,
+            no_extension: true,
+            ..Load::default()
+        };
+        assert!(b.open(&url, may).await.unwrap().anonymous);
+        let may_not = Load {
+            no_extension: true,
+            ..Load::default()
+        };
+        let e = b.open(&url, may_not).await.unwrap_err();
+        assert_eq!(Failure::of(&e).code, Code::ExtensionNotConnected, "{e:#}");
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
     }
 
     /// ADR 0094: a redirect of a read with no session is followed, and never to this machine or
