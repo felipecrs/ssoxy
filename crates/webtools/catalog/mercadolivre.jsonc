@@ -15,6 +15,9 @@
       "url": "https://lista.mercadolivre.com.br/{query:slug}",
       // Its listings and product pages are on other hosts of the domain.
       "session": ["*.mercadolivre.com.br"],
+      // The header's account menu and delivery address: they name the user and where they live.
+      "private": [".nav-header-user", ".nav-header-menu-mobile-logged", ".nav-menu-cp",
+        ".nav-header-cp-anchor"],
       // Some of its links carry the user's postal code (`zip_code`, without which the pick-up map
       // it opens isn't set to it) and a device id, and recommendations carry their tracking in the
       // fragment, whose `wid` picks the listing and stays.

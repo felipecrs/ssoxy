@@ -116,6 +116,7 @@ impl<B: Browse> Web<B> {
             let load = Load {
                 ready: shoot.selector.clone(),
                 shoot: Some(Box::new(shoot.clone())),
+                show_private: shoot.show_private,
                 ..Load::default()
             };
             let (_, page) = Box::pin(self.visit(&url, load, backend, |p| {

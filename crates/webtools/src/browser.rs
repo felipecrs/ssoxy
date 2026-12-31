@@ -144,6 +144,29 @@ const UNROLL_JS: &str = "async (selector, side) => { \
         pane?.clientHeight ?? 0]; \
 }";
 
+/// Hides what each of `selectors` matches, in the document and every open shadow tree, for a
+/// picture (ADR 0105): at no opacity, which nothing inside can undo, so nothing moves. The sheet
+/// covers what the page draws again before the picture, the inline style what a rule of the page
+/// would put back. Gives the first selector the browser can't read, else `null`.
+const HIDE_JS: &str = r#"(selectors) => {
+    for (const s of selectors) {
+        try { document.createDocumentFragment().querySelector(s); } catch { return s; }
+    }
+    const roots = [document];
+    for (const root of roots)
+        for (const e of root.querySelectorAll("*")) if (e.shadowRoot) roots.push(e.shadowRoot);
+    for (const root of roots) {
+        const sheet = new CSSStyleSheet();
+        for (const s of selectors) sheet.insertRule(`${s} { transition: none !important; opacity: 0 !important }`);
+        root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+        for (const e of root.querySelectorAll(selectors.join(","))) {
+            e.style.setProperty("transition", "none", "important");
+            e.style.setProperty("opacity", "0", "important");
+        }
+    }
+    return null;
+}"#;
+
 /// How long a window gets to answer the disguise before it is resumed to be able to.
 const WINDOW_ANSWERS: Duration = Duration::from_millis(300);
 /// ssoxy's own browser quits after this long without a request; the next one starts it again,
@@ -289,6 +312,11 @@ pub struct Load {
     /// Take a picture of the page once it has loaded, which comes back as [`Page::shot`] (ADR
     /// 0069). Only ssoxy's own browser takes one: it loads the page, never the quiet tier.
     pub shoot: Option<Box<Shoot>>,
+    /// Give what a site's file marks `private` as the page has it.
+    pub show_private: bool,
+    /// The blocks to leave out of the page and of its picture, none with `show_private`
+    /// (ADR 0105).
+    pub private: Arc<crate::page::Private>,
 }
 
 /// What a picture is of, and its size: [`Load::shoot`]. ssoxy's own browser lays the page out in a
@@ -309,6 +337,8 @@ pub struct Shoot {
     pub height: u32,
     /// The colour scheme the page is asked for. `None` leaves it as the browser has it.
     pub theme: Option<Theme>,
+    /// Show the blocks a site's file marks `private`, which are blank otherwise.
+    pub show_private: bool,
 }
 
 // The colour scheme a picture's page is asked for (ADR 0069): what its `prefers-color-scheme`
@@ -342,6 +372,7 @@ impl Default for Shoot {
             width: 1280,
             height: 800,
             theme: None,
+            show_private: false,
         }
     }
 }
@@ -2210,6 +2241,7 @@ impl Tab {
         if !load.isolated && outside(&load.scope, &page.url) {
             return Err(Escaped { to: page.url }.into());
         }
+        self.hide(&load.private.on(&page.url)).await?;
         let shot = self.shoot(shoot).await?;
         page.shot = shot.map(|mut p| {
             p.left_out.extend(left_out.map(str::to_owned));
@@ -2250,6 +2282,24 @@ impl Tab {
         }
         Ok((pane[1] == true)
             .then_some("an element of the page scrolls on past what the picture holds."))
+    }
+
+    /// Makes what `selectors` match invisible in the page and its open shadow trees, with nothing
+    /// else moving, so that a picture doesn't show it. Fails for a selector the browser can't
+    /// read, rather than take a picture that shows what it names.
+    async fn hide(&self, selectors: &[&str]) -> Result<()> {
+        if selectors.is_empty() {
+            return Ok(());
+        }
+        let call = format!("({HIDE_JS})({})", json!(selectors));
+        match self.eval_again(&call).await?.as_str() {
+            None => Ok(()),
+            Some(wrong) => bail!(
+                "no picture: `{}`, a site file's `private` selector, is not a CSS selector the \
+                 browser reads",
+                crate::page::line(wrong, 100)
+            ),
+        }
     }
 
     /// Fails as `invalid_input` for a selector the browser can't parse, before the page waits for

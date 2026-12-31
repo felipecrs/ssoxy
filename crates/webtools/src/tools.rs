@@ -4,7 +4,7 @@ use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via, belongs, sen
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
-use crate::page::{Marks, Page, Refusal, Tier};
+use crate::page::{Marks, Page, Private, Refusal, Tier};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
@@ -164,7 +164,8 @@ const COUNTED: usize = 500;
 /// How a page was read: converted in an extract mode, or with the `site` definition of that id.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Reader {
-    Page(Extract),
+    /// With the mode, and whether the page's private blocks are in it.
+    Page(Extract, bool),
     Site(String),
 }
 
@@ -698,6 +699,8 @@ pub struct Web<B> {
     sites: Sites,
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
+    /// The catalog's blocks that hold who the user is or where they live.
+    private: Arc<Private>,
     /// Hosts whose pages may load with the user's session: the config's `allow`, those the user
     /// added while this runs included, and, in the user's own browser, the catalog's too. In
     /// ssoxy's own browser a catalog entry's `session` hosts are not here: copying the user's
@@ -1074,6 +1077,7 @@ impl<B: Browse> Web<B> {
         Web {
             browser,
             marks: Arc::new(marks),
+            private: Arc::new(sites.private()),
             sites,
             session: Mutex::new(session),
             save_allow: None,
@@ -1657,6 +1661,10 @@ impl<B: Browse> Web<B> {
         let mut load = Load {
             hold: true,
             marks: self.marks.clone(),
+            private: match load.show_private {
+                true => Arc::default(),
+                false => self.private.clone(),
+            },
             isolated,
             public_outside_scope: via == Via::Own && !self.this_machine,
             anonymous: !self.as_configured
@@ -1790,6 +1798,8 @@ impl<B: Browse> Web<B> {
                     return Err(f.into());
                 }
             };
+            // Before anything reads it: what comes of this page never held what's private.
+            load.private.blank(&mut page);
             // A refusal, or a page that never showed what its site waits for.
             let judge = |p: &Page, found: &Result<bool, Refusal>| {
                 let has = found == &Ok(true);
@@ -1836,6 +1846,7 @@ impl<B: Browse> Web<B> {
                     match boxed(|| self.answered(tab, url, e, &load, has)).await {
                         Ok(answered) => {
                             page = answered;
+                            load.private.blank(&mut page);
                             (got, found) = read(&page);
                             verdict = judge(&page, &found);
                         }
@@ -2849,7 +2860,8 @@ impl<B: Browse> Web<B> {
     }
 
     /// The page at `url` as Markdown, `max_length` characters from `start_index`. Its URL and
-    /// title come cut to [`URL_MAX`] and [`TITLE_MAX`] characters.
+    /// title come cut to [`URL_MAX`] and [`TITLE_MAX`] characters. The blocks the catalog marks
+    /// `private` are not in it.
     pub async fn fetch(
         &self,
         url: &str,
@@ -2857,12 +2869,25 @@ impl<B: Browse> Web<B> {
         start_index: usize,
         max_length: usize,
     ) -> Result<Fetched> {
+        let fetch = self.fetch_showing(url, extract, start_index, max_length, false);
+        fetch.await
+    }
+
+    /// [`Web::fetch`], with the blocks the catalog marks `private` too when `show_private`.
+    pub async fn fetch_showing(
+        &self,
+        url: &str,
+        extract: Extract,
+        start_index: usize,
+        max_length: usize,
+        show_private: bool,
+    ) -> Result<Fetched> {
         self.in_call(async {
             at_least_one("max_length", max_length)?;
             let url = Url::parse(url).map_err(|e| {
                 Failure::new(Code::InvalidInput, format!("`{url}` is not a URL: {e}"))
             })?;
-            let r = self.rendered(&url, extract).await?;
+            let r = self.rendered(&url, extract, show_private).await?;
             // No text at all is no answer: the agent can't tell it from a page that is blank.
             if r.is_blank() {
                 let f = Failure::empty(r.url.as_str(), &r.doc.title, &r.content_type);
@@ -2982,16 +3007,23 @@ impl<B: Browse> Web<B> {
         in_time(&key.0, async { got.await.clone().map_err(Into::into) }).await
     }
 
-    async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
-        let key = (url.to_string(), Reader::Page(extract));
-        self.page(key, Box::pin(self.render(url, extract))).await
+    async fn rendered(
+        &self,
+        url: &Url,
+        extract: Extract,
+        show_private: bool,
+    ) -> Result<Arc<Rendered>> {
+        let key = (url.to_string(), Reader::Page(extract, show_private));
+        let load = Box::pin(self.render(url, extract, show_private));
+        self.page(key, load).await
     }
 
-    async fn render(&self, url: &Url, extract: Extract) -> Result<Rendered> {
+    async fn render(&self, url: &Url, extract: Extract, show_private: bool) -> Result<Rendered> {
         // A page of a defined site loads in the browser its definition names.
         let backend = self.sites.backend(url);
         let load = Load {
             ready: self.sites.ready(url),
+            show_private,
             ..Load::default()
         };
         let (doc, page) = self
@@ -3135,12 +3167,12 @@ impl<B: Browse> Web<B> {
             };
             let load = async |url: &Url| match defined {
                 Some(s) => self.listing(s, url, query).await,
-                None => self.rendered(url, Extract::Auto).await,
+                None => self.rendered(url, Extract::Auto, false).await,
             };
             // How the page cache keys this site's pages: read with its definition, or as any page.
             let reader = match defined {
                 Some(s) => Reader::Site(s.id.clone()),
-                None => Reader::Page(Extract::Auto),
+                None => Reader::Page(Extract::Auto, false),
             };
             let one_page = url_of(2)?.is_none();
             let want = page.max(1) as usize - 1;
@@ -7352,7 +7384,10 @@ pub(crate) mod tests {
     async fn a_cancelled_load_leaves_nothing_behind() {
         let w = web_with(Via::Own, Fake::default());
         let load = || {
-            let key = ("https://a.test/".to_owned(), Reader::Page(Extract::Auto));
+            let key = (
+                "https://a.test/".to_owned(),
+                Reader::Page(Extract::Auto, false),
+            );
             let never = Box::pin(std::future::pending::<Result<Rendered>>());
             tokio::time::timeout(Duration::from_millis(50), w.page(key, never))
         };
@@ -9966,6 +10001,57 @@ pub(crate) mod tests {
         assert_eq!(p.url, "https://store.test/p/kettle");
     }
 
+    /// The account and delivery blocks of the stores the catalog knows are left out of a fetch, in
+    /// either mode, unless it asks for them, and the page cache keeps the two apart. The name,
+    /// city and address are made up.
+    #[tokio::test]
+    async fn fetch_leaves_out_who_the_user_is_unless_asked() {
+        let shops = [
+            (
+                "www.amazon.com.br",
+                r#"<div id=nav-link-accountList><a>Olá, Alex</a></div>
+                <div id=nav-global-location-slot>Enviar para Alex - Exampleville</div>
+                <a id=contextualIngressPtLink aria-label="Enviar para Alex - Exampleville">Alex</a>"#,
+            ),
+            (
+                "pt.aliexpress.com",
+                r#"<div class="my-account--text--x">Olá, Alex</div>
+                <div class="ship-to--text--x">Exampleville</div>"#,
+            ),
+            (
+                "www.mercadolivre.com.br",
+                r#"<a class=nav-menu-cp>Enviar para Alex Exampleville</a>
+                <div class=nav-header-user><a href=/u><img alt=Alex>Alex</a></div>"#,
+            ),
+            (
+                "www.google.com",
+                r#"<header id=gb><a aria-label="Alex (alex@example.com)" href=/out><img></a></header>
+                <div class=gb_5><div class=gb_g>alex@example.com</div></div>"#,
+            ),
+        ];
+        for (host, header) in shops {
+            let url = format!("https://{host}/item");
+            let html = format!("{header}<main><h1>Kettle</h1><p>Boils water.</p></main>");
+            let w = web(vec![(host, Page::from_html(&url, &html))]);
+            let names = |text: &str| {
+                let text = text.to_lowercase();
+                text.contains("alex") || text.contains("exampleville")
+            };
+            for extract in [Extract::Page, Extract::Auto] {
+                let got = w.fetch(&url, extract, 0, 20_000).await.unwrap();
+                assert!(
+                    got.content.contains("Boils water"),
+                    "{host}: {}",
+                    got.content
+                );
+                assert!(!names(&got.content), "{host}: {}", got.content);
+            }
+            let got = w.fetch_showing(&url, Extract::Page, 0, 20_000, true).await;
+            let got = got.unwrap().content;
+            assert!(names(&got), "{host}: {got}");
+        }
+    }
+
     #[tokio::test]
     async fn fetch_lists_a_few_products_once() {
         let items: String = (0..15)
@@ -10553,7 +10639,7 @@ pub(crate) mod tests {
 
     #[test]
     fn kept_things_last_ten_minutes() {
-        let key = |s: &str| (s.to_owned(), Reader::Page(Extract::Auto));
+        let key = |s: &str| (s.to_owned(), Reader::Page(Extract::Auto, false));
         let ago = |m: u64| {
             Instant::now()
                 .checked_sub(Duration::from_secs(m * 60))

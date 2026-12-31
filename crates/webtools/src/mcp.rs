@@ -100,6 +100,9 @@ pub struct FetchArgs {
     #[serde(default = "max_length")]
     #[schemars(range(min = 1))]
     pub max_length: usize,
+    /// The account and delivery blocks too, which are left out on the stores ssoxy knows.
+    #[serde(default)]
+    pub show_private: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -147,6 +150,9 @@ pub struct ScreenshotArgs {
     /// browser's own scheme.
     #[serde(default)]
     pub theme: Option<Theme>,
+    /// Show the account and delivery blocks, which are blank on the stores ssoxy knows.
+    #[serde(default)]
+    pub show_private: bool,
 }
 
 fn shot_width() -> u32 {
@@ -822,9 +828,13 @@ impl<B: Acts + 'static> Server<B> {
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<FetchArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let call = self
-            .web
-            .fetch(&a.url, a.extract, a.start_index, a.max_length);
+        let call = self.web.fetch_showing(
+            &a.url,
+            a.extract,
+            a.start_index,
+            a.max_length,
+            a.show_private,
+        );
         run(cx, call, |_| false).await
     }
 
@@ -880,6 +890,7 @@ impl<B: Acts + 'static> Server<B> {
             width: a.width,
             height: a.height,
             theme: a.theme,
+            show_private: a.show_private,
         };
         run_with(
             cx,

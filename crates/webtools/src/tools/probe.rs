@@ -732,6 +732,8 @@ impl<B: Browse + 'static> Web<B> {
             let load = Load {
                 probe: true,
                 probe_request: request.map(Into::into),
+                // Structure only: no value of the page comes back, so it is reported as it is.
+                show_private: true,
                 ..Load::default()
             };
             let (seen, page): (Seen, Page) = self
