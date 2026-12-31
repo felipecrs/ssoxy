@@ -1043,14 +1043,30 @@ async function snapshot(linked, ms) {
       if (r.ok) text = await r.text();
     } catch {}
   }
-  return {
-    url: location.href,
-    title: document.title,
-    html: composed(),
-    status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
-    type: document.contentType,
-    linked: text,
-  };
+  const html = composed();
+  const status = globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0;
+  const type = document.contentType;
+  // A response that is no web page (JSON, XML, text), as it was sent, when something redrew it: a
+  // JSON viewer extension of the user's, or Chrome's XML tree. The browser's own view is one `pre`,
+  // which ssoxy reads (`plain_view` in crates/webtools/src/browser.rs, on this same `html`). Asked
+  // for once more, past the cache: what a tab moved with `tabs.update` loaded isn't there for the
+  // page's `fetch`, which would find an older copy or none.
+  let body = null;
+  if (!type.includes("html") && type !== "text/event-stream" && /^text\/|json$|xml$/.test(type)) {
+    try {
+      const [pre, ...rest] = new DOMParser().parseFromString(html, "text/html").body.children;
+      if (pre?.localName !== "pre" || rest.some((e) => e.textContent.trim())) {
+        const r = await fetch(location.href, { cache: "no-store", signal: AbortSignal.timeout(Math.min(ms, 5000)) });
+        // Only the answer the page shows: not another status, nor where the address leads now.
+        if (!r.redirected && r.status === (status || 200)) {
+          const sent = new TextDecoder(document.characterSet).decode(await r.arrayBuffer());
+          // ssoxy takes no answer past `MAX_ANSWER`, and `html` is in it too.
+          if (sent.length <= 4 << 20) body = sent;
+        }
+      }
+    } catch {}
+  }
+  return { url: location.href, title: document.title, html, status, type, linked: text, body };
 }
 
 // The listeners make the browser start this service worker when the profile opens.

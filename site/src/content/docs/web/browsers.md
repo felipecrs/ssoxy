@@ -110,8 +110,9 @@ When ssoxy clicks, running an [action](/web/actions/):
 
 ssoxy never types into a page. Reading one changes nothing in it, but a [site's entry](/web/sites/)
 can have ssoxy scroll, which moved the test page without giving it a `scroll` event, or ask for the
-page's data once more, and `search_website` can fetch the search description the page links. The
-site's server sees those requests. ssoxy doesn't move a pointer like a person
+page's data once more, and `search_website` can fetch the search description the page links. For a
+JSON, XML or text response that a viewer redrew (an extension of yours, or Chrome's XML tree), the
+extension asks for it once more. The site's server sees those requests. ssoxy doesn't move a pointer like a person
 would, or work around a check
 ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)).
 

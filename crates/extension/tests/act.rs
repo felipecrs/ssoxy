@@ -98,6 +98,18 @@ fn lab() -> (u16, Hits) {
                     }
                     // Beacons to its own host every 100 ms while it is open.
                     "/beacons" => "<main>beacons</main><script>setInterval(() => fetch('/beacon'), 100)</script>".into(),
+                    // JSON, which says how often its address was asked, and XML: see
+                    // `a_redrawn_json_page_is_read_as_sent`.
+                    "/json" => {
+                        kind = "application/json";
+                        let want = format!("{host} {path}");
+                        let asked = log.lock().unwrap().iter().filter(|h| **h == want).count();
+                        format!(r#"{{"text":"<b> & é","asked":{asked}}}"#)
+                    }
+                    "/xml" => {
+                        kind = "application/xml";
+                        "<a><b x=\"1\">text</b></a>".into()
+                    }
                     // Opens another site's page on load, with no user gesture.
                     "/popup" => format!("<main>page</main><script>window.open('{other}/secret?pop')</script>"),
                     "/rj" => {
@@ -1035,6 +1047,65 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(out["rules"], json!([]), "{out:#}");
     assert_eq!(out["left"], 0, "{out:#}");
     assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
+}
+
+/// #465: a JSON viewer extension of the user's redraws the page, and Chrome redraws XML itself: the
+/// read brings the response as it was sent.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_redrawn_json_page_is_read_as_sent() {
+    let Some(lab) = start().await else { return };
+    let read = r##"
+  const read = async (path) => {
+    const r = await readPage(`BASE/${path}`, { scope: ["127.0.0.1"] });
+    return { body: r.page.body, tree: html(r).includes("viewer-tree") };
+  };
+"##;
+    let plain = lab
+        .run(&format!(
+            "{read} return {{ json: await read('json?plain'), xml: await read('xml') }};"
+        ))
+        .await;
+    // Chrome's own view of JSON is read from the DOM; its XML tree is not the document.
+    assert_eq!(
+        plain,
+        json!({
+            "json": { "body": null, "tree": false },
+            "xml": { "body": "<a><b x=\"1\">text</b></a>", "tree": false },
+        }),
+        "{plain:#}"
+    );
+
+    let viewer = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "manifest_version": 3,
+        "name": "viewer",
+        "version": "1",
+        "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["viewer.js"] }],
+    });
+    std::fs::write(viewer.path().join("manifest.json"), manifest.to_string()).unwrap();
+    let redraw = "if (document.contentType === 'application/json') \
+        document.body.innerHTML = '<div class=viewer-tree><span>country</span>:<span>\"AU\"</span></div>';";
+    std::fs::write(viewer.path().join("viewer.js"), redraw).unwrap();
+    let params = json!({ "path": viewer.path() });
+    let loaded = lab.mux.call("Extensions.loadUnpacked", params, None, WAIT);
+    loaded.await.unwrap();
+
+    let redrawn = lab
+        .run(&format!(
+            "{read} return {{ first: await read('json?kept'), again: await read('json?kept') }};"
+        ))
+        .await;
+    // Asked for once more each read, and never an older copy.
+    let sent = |asked: u8| format!(r#"{{"text":"<b> & é","asked":{asked}}}"#);
+    assert_eq!(
+        redrawn,
+        json!({
+            "first": { "body": sent(2), "tree": true },
+            "again": { "body": sent(4), "tree": true },
+        }),
+        "{redrawn:#}"
+    );
 }
 
 /// #394: on a busy machine a tab shows no address for a moment while it loads, which is not a hop to

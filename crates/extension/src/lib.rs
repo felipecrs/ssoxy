@@ -509,7 +509,7 @@ pub fn chosen() -> Option<HostBrowser> {
 /// it as `read` says (`{ready, scroll, state, linked, stop}`, see `ssoxy web`), and close the
 /// tab, or keep it with `keep` (the page then has its `tab`). With `tab` and `op` (`front`, `read`
 /// or `close`), acts on a tab it keeps instead. The page as `{url, title, html, status, type,
-/// state, linked}`. Only for a site the user allowed in the extension. Blocking; call from
+/// state, linked, body}`. Only for a site the user allowed in the extension. Blocking; call from
 /// `spawn_blocking`.
 pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::Value> {
     let mut reply = ask_extension(&read_request(target, read), "read the page")?;

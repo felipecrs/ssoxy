@@ -407,9 +407,12 @@ impl Rendered {
     /// ellipsis of a page that hasn't built itself is no content. Kept by no cache, so the next
     /// read looks again.
     fn is_blank(&self) -> bool {
+        // A response body of `[]` or `{}` is an answer too.
+        let text = crate::page::is_text(&self.content_type);
         self.listed.0.is_empty()
             && self.products.0.is_empty()
-            && !self.doc.markdown.chars().any(char::is_alphanumeric)
+            && !(self.doc.markdown.chars())
+                .any(|c| c.is_alphanumeric() || text && !c.is_whitespace())
     }
 }
 
@@ -2897,7 +2900,15 @@ impl<B: Browse> Web<B> {
                 let drop = (self.sites.product_page(&p.url))
                     .and_then(|s| s.product.as_ref())
                     .map_or(&[][..], |d| &d.drop);
-                let doc = markdown::convert(&p.html, &p.url, extract, drop);
+                let doc = match &p.body {
+                    // No web page to convert: the answer is the body.
+                    Some(body) => markdown::Doc {
+                        title: String::new(),
+                        markdown: body.clone(),
+                        hollow: false,
+                    },
+                    None => markdown::convert(&p.html, &p.url, extract, drop),
+                };
                 let found = doc.markdown.chars().count() > 1500;
                 (Some(doc), Ok(found))
             })
@@ -9331,6 +9342,22 @@ pub(crate) mod tests {
         );
         // Only the home page loaded.
         assert_eq!(loads(&w), [("evil.test".to_owned(), Via::Own)]);
+    }
+
+    #[tokio::test]
+    async fn fetch_answers_a_response_that_is_no_web_page_with_its_body() {
+        let url = "https://api.test/reviews";
+        // What the DOM holds, as a viewer drew it, is left aside. `[]` is an answer too.
+        for body in [r#"{"country":"AU"}"#, "[]"] {
+            let page = Page {
+                content_type: "application/json".into(),
+                body: Some(body.into()),
+                ..Page::from_html(url, "<main>country : AU</main>")
+            };
+            let w = web_user(vec![("api.test", page)]);
+            let got = w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+            assert_eq!(got.content, body);
+        }
     }
 
     #[tokio::test]
