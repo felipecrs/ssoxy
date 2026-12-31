@@ -476,7 +476,13 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
 /// store writes money, and how many there are in all. Products with the same `id`, or else URL,
 /// are one: an ad for a product the results also list on their own gives way to that listing,
 /// where the listing is.
-pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
+pub fn products(mut items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
+    // A page may describe the variant it shows again, as a product of its own: the variant (with
+    // an `id`) is the one kept.
+    let variants: HashSet<String> = (items.iter().filter(|i| i.contains_key("id")))
+        .filter_map(|i| i.get("url").cloned())
+        .collect();
+    items.retain(|i| i.contains_key("id") || !i.get("url").is_some_and(|u| variants.contains(u)));
     once(items, |i| product(i, store, how), |p| p.sponsored)
 }
 

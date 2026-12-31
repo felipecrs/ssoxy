@@ -244,8 +244,8 @@ pub struct Site {
     pub product: Option<ProductPage>,
     /// How to cut the tracking off the links on its pages, for `fetch`: the first rule whose
     /// `matches` fits a link's address (a rule without one fits any) rewrites it, by `matches`,
-    /// `prefix`, `suffix`, `unwrap`, `strip_query` and `strip_params`, and the link's fragment
-    /// goes. Only links on the `session` hosts; a link no rule fits stays as it is.
+    /// `prefix`, `suffix`, `unwrap`, `strip_path_from`, `strip_query` and `strip_params`. Only
+    /// links on the `session` hosts; a link no rule fits stays as it is.
     #[serde(default)]
     pub links: Rules,
     /// A cashback site's names for the catalog's stores, by their id, where they differ from the
@@ -746,10 +746,14 @@ pub struct Rule {
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "unwraps")]
     unwrap: Vec<Unwrap>,
+    /// URLs: drop the path from where this text first is in it, keeping the query: `/ref=` cuts a
+    /// path segment that only tracks the click, and all after it.
+    strip_path_from: Option<String>,
     /// URLs: drop the query, which only tracks the click.
     #[serde(default)]
     strip_query: bool,
-    /// URLs: drop these query parameters, which only track the click.
+    /// URLs: drop these query parameters, which only track the click (in `links`, from the
+    /// fragment too).
     #[serde(default)]
     strip_params: Vec<String>,
     /// JSON items: the value is a number written in small units, so divide it by this and round it
@@ -1898,7 +1902,7 @@ impl Site {
             if reads.contains(&true) {
                 bail!(
                     "`links` rules rewrite a link's address: they take `matches`, `prefix`, \
-                     `suffix`, `unwrap`, `strip_query` and `strip_params`"
+                     `suffix`, `unwrap`, `strip_path_from`, `strip_query` and `strip_params`"
                 );
             }
             if r.unwrap.iter().any(|u| u.param.is_empty()) {
@@ -1926,7 +1930,13 @@ impl Site {
             }
             self.links.0.iter().find_map(|r| {
                 let cut = r.finish(url.as_str(), &ctx)?;
-                Some(link(&cut, url, std::slice::from_ref(r)))
+                let mut u = untracked(&cut, url, std::slice::from_ref(r))?;
+                // A fragment can pick what opens, as `#wid=` does: only what tracks leaves it.
+                let drop: Vec<&String> = r.strip_params.iter().collect();
+                if let Some(kept) = u.fragment().and_then(|f| without(f, &drop)) {
+                    u.set_fragment(Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
+                }
+                Some(u.into())
             })
         }
     }
@@ -2551,37 +2561,57 @@ fn rules_of(rules: Option<&Rules>) -> &[Rule] {
     rules.map_or(&[], |r| &r.0)
 }
 
-/// A result link made absolute and final: the redirect it goes through taken off when its rule
-/// says to, and the fragment (which only marks the click) dropped.
+/// A result link made absolute and final: [`untracked`], and the fragment (which only marks the
+/// click) dropped.
 fn link(href: &str, base: &Url, rules: &[Rule]) -> String {
-    let Ok(mut u) = base.join(href) else {
-        return href.to_owned();
-    };
+    match untracked(href, base, rules) {
+        Some(mut u) => {
+            u.set_fragment(None);
+            u.into()
+        }
+        None => href.to_owned(),
+    }
+}
+
+/// `href` made absolute, with the redirect it goes through taken off and its path and query cut as
+/// its rules say. `None` when it is no URL.
+fn untracked(href: &str, base: &Url, rules: &[Rule]) -> Option<Url> {
+    let mut u = base.join(href).ok()?;
     let params = rules.iter().flat_map(|r| &r.unwrap);
     if same_site(&u, base)
         && let Some(target) = params.into_iter().find_map(|p| target(&u, p))
     {
         u = target;
     }
+    for from in rules.iter().filter_map(|r| r.strip_path_from.as_deref()) {
+        if let Some(at) = u.path().find(from) {
+            let path = u.path()[..at].to_owned();
+            u.set_path(&path);
+        }
+    }
     if rules.iter().any(|r| r.strip_query) {
         u.set_query(None);
     }
     let drop: Vec<&String> = rules.iter().flat_map(|r| &r.strip_params).collect();
-    if let Some(query) = u.query().filter(|_| !drop.is_empty()).map(str::to_owned) {
-        // Each pair as it is written: only the key is decoded, to compare.
-        let dropped = |pair: &&str| {
-            let key = pair.split('=').next().unwrap_or_default();
-            let key = url::form_urlencoded::parse(key.as_bytes()).next();
-            key.is_some_and(|(k, _)| drop.iter().any(|d| **d == k))
-        };
-        let (gone, kept): (Vec<&str>, Vec<&str>) = query.split('&').partition(dropped);
-        if !gone.is_empty() {
-            let kept = kept.join("&");
-            u.set_query(Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
-        }
+    if let Some(kept) = u.query().and_then(|q| without(q, &drop)) {
+        u.set_query(Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
     }
-    u.set_fragment(None);
-    u.into()
+    Some(u)
+}
+
+/// `a=1&b=2` without the pairs `drop` names, the rest as written. `None` when none is there.
+fn without(pairs: &str, drop: &[&String]) -> Option<String> {
+    if drop.is_empty() {
+        return None;
+    }
+    // Only the key is decoded, to compare.
+    let dropped = |pair: &&str| {
+        let key = pair.split('=').next().unwrap_or_default();
+        let key = url::form_urlencoded::parse(key.as_bytes()).next();
+        key.is_some_and(|(k, _)| drop.iter().any(|d| **d == k))
+    };
+    let (gone, kept): (Vec<&str>, Vec<&str>) = pairs.split('&').partition(dropped);
+    (!gone.is_empty()).then(|| kept.join("&"))
 }
 
 /// Whether `a` and `b` are on one site: `html.duckduckgo.com` and `duckduckgo.com` are. Only a

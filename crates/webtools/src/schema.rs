@@ -2,7 +2,7 @@
 //! products on most store pages, whatever the store, with no site-specific rules.
 use dom_query::{Document, NodeRef, Selection};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Every item of schema.org type `ty` (such as `Product`) on the page, JSON-LD first. Items
 /// nested in one already found (a product's related products) are left out.
@@ -29,25 +29,34 @@ pub const VARIANT: &str = "ssoxy:variant";
 /// Under which [`products`] tells apart variants that may share a URL.
 pub const ID: &str = "ssoxy:id";
 
+/// The most offers of one product read apart, far more than are listed: what a page repeats
+/// thousands of times would copy its product as often.
+const OFFERS: usize = 1000;
+/// The longest text a variant takes of its group.
+const TAKEN: usize = 1000;
+
 /// The page's products, each variant apart: a `ProductGroup`'s variants take what the group says
 /// of them all, and a product whose `offers` lists several becomes one product per offer.
 pub fn products(doc: &Document) -> Vec<Value> {
     let groups = objects(doc, "ProductGroup");
-    let group_of = |p: &Value| {
-        groups.iter().find(|g| match g.get("hasVariant") {
-            Some(Value::Array(all)) => all.contains(p),
-            one => one == Some(p),
-        })
-    };
+    let said: Vec<Group> = groups.iter().map(Group::new).collect();
+    // Each variant's group, by the variant as written: searching every group for every product
+    // would grow with the square of their number.
+    let group_of: HashMap<String, &Group> = groups
+        .iter()
+        .zip(&said)
+        .filter_map(|(g, said)| Some((g.get("hasVariant")?, said)))
+        .flat_map(|(all, said)| list(all).iter().map(move |v| (v.to_string(), said)))
+        .collect();
     objects(doc, "Product")
         .into_iter()
-        .map(|p| {
+        .map(|mut p| {
+            if let Some(group) = group_of.get(&p.to_string()) {
+                return variant(p, group);
+            }
             // A variant written apart from its group names it in `isVariantOf`.
-            match group_of(&p).or_else(|| p.get("isVariantOf")) {
-                Some(group) => {
-                    let group = group.clone();
-                    variant(p, &group)
-                }
+            match p.as_object_mut().and_then(|o| o.remove("isVariantOf")) {
+                Some(group) => variant(p, &Group::new(&group)),
                 None => p,
             }
         })
@@ -55,28 +64,60 @@ pub fn products(doc: &Document) -> Vec<Value> {
         .collect()
 }
 
+/// What a `ProductGroup` says of all its variants: only what is read of it, cut short, as each
+/// variant takes a copy.
+struct Group {
+    /// The properties it `variesBy`.
+    by: Vec<String>,
+    /// Its `name` and `aggregateRating`.
+    said: Map<String, Value>,
+}
+
+impl Group {
+    fn new(group: &Value) -> Self {
+        let cut = |s: &str| s.chars().take(TAKEN).collect::<String>();
+        let by = match group.get("variesBy") {
+            Some(by) => strings(by)
+                .take(8)
+                // `https://schema.org/color` is the property `color`.
+                .map(|s| cut(s.rsplit(['/', '#']).next().unwrap_or(s)))
+                .collect(),
+            None => ["color", "size", "material", "pattern"]
+                .map(str::to_owned)
+                .to_vec(),
+        };
+        let mut said = Map::new();
+        if let Some(name) = group.get("name").and_then(Value::as_str) {
+            said.insert("name".into(), cut(name).into());
+        }
+        if let Some(rating) = group.get("aggregateRating").and_then(|r| list(r).first()) {
+            let read = ["ratingValue", "ratingCount", "reviewCount"]
+                .into_iter()
+                .filter_map(|k| match rating.get(k)? {
+                    Value::String(s) => Some((k.to_owned(), cut(s).into())),
+                    v @ Value::Number(_) => Some((k.to_owned(), v.clone())),
+                    _ => None,
+                })
+                .collect::<Map<_, _>>();
+            said.insert("aggregateRating".into(), read.into());
+        }
+        Self { by, said }
+    }
+}
+
 /// `p`, a variant of `group`: with the group's name and rating where it sells something and has
 /// none, and labeled by its values of the properties the group `variesBy`. A variant sold on
 /// another page is only its `url` there, so it gets no name and isn't listed.
-fn variant(mut p: Value, group: &Value) -> Value {
-    let by: Vec<String> = match group.get("variesBy") {
-        Some(by) => strings(by)
-            // `https://schema.org/color` is the property `color`.
-            .map(|s| s.rsplit(['/', '#']).next().unwrap_or(s).to_owned())
-            .collect(),
-        None => ["color", "size", "material", "pattern"]
-            .map(str::to_owned)
-            .to_vec(),
-    };
+fn variant(mut p: Value, group: &Group) -> Value {
     let Some(o) = p.as_object_mut() else { return p };
     if o.contains_key("offers") {
-        for key in ["name", "aggregateRating"] {
-            if let Some(v) = group.get(key) {
-                o.entry(key).or_insert_with(|| v.clone());
-            }
+        for (key, v) in &group.said {
+            o.entry(key.as_str()).or_insert_with(|| v.clone());
         }
     }
-    let options: Vec<_> = by.iter().filter_map(|k| name_of(o.get(k)?)).collect();
+    let options: Vec<_> = (group.by.iter())
+        .filter_map(|k| name_of(o.get(k)?))
+        .collect();
     if !options.is_empty() {
         o.insert(VARIANT.into(), options.join(", ").into());
     }
@@ -85,8 +126,8 @@ fn variant(mut p: Value, group: &Value) -> Value {
 }
 
 /// `p`, or one product per offer when its `offers` lists several that each say which they are, by
-/// a `name`, `sku` or `url` of its own.
-fn apart(p: Value) -> Vec<Value> {
+/// a `name` or `url` of its own. A `sku` alone says nothing to a reader.
+fn apart(mut p: Value) -> Vec<Value> {
     let offers = match p.get("offers") {
         Some(Value::Array(all)) => all,
         // An `AggregateOffer` with its offers.
@@ -100,30 +141,43 @@ fn apart(p: Value) -> Vec<Value> {
         let values: HashSet<_> = offers.iter().filter_map(|o| o.get(key)?.as_str()).collect();
         values.len() == offers.len()
     };
-    if offers.len() < 2 || !["name", "sku", "url"].into_iter().any(own) {
+    if offers.len() < 2 || !["name", "url"].into_iter().any(own) {
         return vec![p];
     }
-    let currency = p.get("offers").and_then(|o| o.get("priceCurrency"));
-    let one = |offer: &Value| {
-        let mut offer = offer.clone();
-        if let (Some(o), Some(currency)) = (offer.as_object_mut(), currency) {
+    // Taken out, so that each copy of the product holds only its own offer.
+    let Some(mut said) = p.as_object_mut().and_then(|o| o.remove("offers")) else {
+        return vec![p];
+    };
+    let currency = said.get("priceCurrency").cloned();
+    let offers = said.get_mut("offers").map(Value::take).unwrap_or(said);
+    let Value::Array(offers) = offers else {
+        return vec![p];
+    };
+    let one = |mut offer: Value| {
+        if let (Some(o), Some(currency)) = (offer.as_object_mut(), &currency) {
             o.entry("priceCurrency").or_insert_with(|| currency.clone());
         }
         let mut p = p.clone();
         if let Some(o) = p.as_object_mut() {
-            // The offer's own address and name are the variant's.
+            // The offer's own address is the variant's, and its name adds to the variant's options.
             if let Some(url) = offer.get("url") {
                 o.insert("url".into(), url.clone());
             }
             if let Some(name) = offer.get("name").and_then(name_of) {
-                o.insert(VARIANT.into(), name.into());
+                let label = match o.get(VARIANT).and_then(Value::as_str) {
+                    Some(options) => format!("{options}, {name}"),
+                    None => name,
+                };
+                o.insert(VARIANT.into(), label.into());
             }
             o.insert("offers".into(), offer);
             identify(o);
         }
         p
     };
-    offers.iter().map(one).collect()
+    // shortcut: past `OFFERS` they go uncounted, and each copy holds the whole product: keep only
+    // what is read, should a page ever make that too much.
+    offers.into_iter().take(OFFERS).map(one).collect()
 }
 
 /// Gives a variant an id of its own, from what tells it apart.
@@ -158,8 +212,12 @@ fn name_of(v: &Value) -> Option<String> {
 
 /// The strings of a value: itself, or those of a list.
 fn strings(v: &Value) -> impl Iterator<Item = &str> {
-    let all = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
-    all.iter().filter_map(Value::as_str)
+    list(v).iter().filter_map(Value::as_str)
+}
+
+/// A value's entries: itself, or those of a list.
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice)
 }
 
 /// The entries of the page's schema.org lists (`ItemList`) that are not products: a site's

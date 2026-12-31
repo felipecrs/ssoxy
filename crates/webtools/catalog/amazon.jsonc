@@ -13,15 +13,19 @@
       "currency": "BRL",
       "decimal": ",",
       "url": "https://www.amazon.com.br/s?k={query}",
-      // Its links carry tracking that names the session and the search.
+      // Its links carry tracking that names the session and the search. Only that goes: the seller
+      // (`smid`, `m`), condition and offers list (`aod`) a link asks for stay.
       "links": [
-        // A sponsored card's click counter, for the product it goes to.
-        { "matches": "^https://www\\.amazon\\.com\\.br/sspa/click\\?(?:.*&)?url=[^&]*?%2[Ff]dp%2[Ff]([A-Z0-9]{10})", "prefix": "https://www.amazon.com.br/dp/" },
-        // A product's page needs only its ASIN.
-        { "matches": "^https://www\\.amazon\\.com\\.br/(?:[^?#]*/)?(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", "prefix": "https://www.amazon.com.br/dp/" },
-        // A path ending in the session's id: `/ref=.../000-0000000-0000000`.
-        { "matches": "^(https://[^?#]*?)/ref=[^?#]*/\\d{3}-\\d{7}-\\d{7}" },
-        { "strip_params": ["ref", "ref_", "keywords", "dib", "dib_tag", "qid", "sr", "content-id", "pd_rd_i", "pd_rd_r", "pd_rd_w", "pd_rd_wg", "pf_rd_p", "pf_rd_r"] }
+        // A sponsored card's click counter that names a seller or an offer stays whole.
+        { "matches": "^https://www\\.amazon\\.com\\.br/sspa/click\\?[^#]*url=[^&#]*(?:%3[Ff]|%26)(?:smid|m|aod|condition)%3[Dd]" },
+        // Any other goes to the product it counts.
+        { "matches": "^https://www\\.amazon\\.com\\.br/sspa/click\\?(?:[^#]*&)?url=[^&#]*?%2[Ff]dp%2[Ff]([A-Z0-9]{10})", "prefix": "https://www.amazon.com.br/dp/" },
+        // A product's link without its name. `keywords` is the search on a results page, and only
+        // tracking here.
+        { "matches": "^https://www\\.amazon\\.com\\.br/(?:[^?#]*/)?((?:dp|gp/product)/[A-Z0-9]{10}(?:[/?#].*)?)$", "prefix": "https://www.amazon.com.br/",
+          "strip_path_from": "/ref=", "strip_params": ["ref", "ref_", "keywords", "dib", "dib_tag", "qid", "sr", "ufe", "content-id", "pd_rd_i", "pd_rd_r", "pd_rd_w", "pd_rd_wg", "pf_rd_p", "pf_rd_r"] },
+        // A path's `ref=` segment, and the session's id after it, are tracking too.
+        { "strip_path_from": "/ref=", "strip_params": ["ref", "ref_", "dib", "dib_tag", "qid", "sr", "ufe", "content-id", "pd_rd_i", "pd_rd_r", "pd_rd_w", "pd_rd_wg", "pf_rd_p", "pf_rd_r"] }
       ],
       "ready": "[data-component-type=s-search-result]",
       "each": "[data-component-type=s-search-result]",

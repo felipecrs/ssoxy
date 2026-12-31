@@ -43,10 +43,15 @@ fn a_store_pages_links_lose_their_tracking() {
     ));
     assert!(got.len() > 5, "{got:?}");
     for url in &got {
-        assert!(url.ends_with(".html"), "{url}");
+        // A bundle deal keeps its own page, with every item of the bundle.
+        let bundle = url.contains("/BundleDeals2?productIds=1005007129568085:");
+        assert!(url.ends_with(".html") || bundle, "{url}");
+        assert!(
+            !url.contains("pdp_npi") && !url.contains("utparam-url"),
+            "{url}"
+        );
     }
-    // A bundle deal's card opens the item's page.
-    assert!(got.contains(&"https://www.aliexpress.com/item/1005007129568085.html".to_owned()));
+    assert!(got.iter().any(|u| u.contains("/BundleDeals2?")), "{got:?}");
 
     let got = links(page("https://www.amazon.com.br/s?k=ssd", "amazon.html"));
     let products: Vec<_> = got.iter().filter(|u| u.contains("/dp/")).collect();
@@ -55,6 +60,8 @@ fn a_store_pages_links_lose_their_tracking() {
         let asin = url
             .strip_prefix("https://www.amazon.com.br/dp/")
             .unwrap_or(url);
+        // A fragment, as `#customerReviews`, stays.
+        let asin = asin.split('#').next().unwrap();
         assert_eq!(asin.len(), 10, "{url}");
     }
     assert!(!got.iter().any(|u| u.contains("dib=")), "{got:?}");
@@ -68,44 +75,112 @@ fn a_store_pages_links_lose_their_tracking() {
         [
             "https://envios.mercadolivre.com.br/shipping/agencies-map/pick-up?item_id=MLB1000000001&quantity=1",
             "https://www.mercadolivre.com.br/noindex/catalog/reviews/MLB32057414?noIndex=true&modal=true",
-            "https://www.mercadolivre.com.br/outro-kit-protoboard/p/MLB1000000002",
+            // `wid` picks the listing.
+            "https://www.mercadolivre.com.br/outro-kit-protoboard/p/MLB1000000002#wid=MLB1000000003&sid=recos",
             // Another site's link stays as it is.
             "https://example.com/guide?zip_code=00000000#section",
         ]
     );
 }
 
+/// Only what tracks leaves a link: every parameter that changes what opens stays.
 #[test]
-fn a_links_variant_and_a_session_id_in_its_path() {
-    let html = r#"<a href="/item/100.html?algo_pvid=a&pdp_ext_f=%7B%22sku_id%22%3A%2212%22%7D&pdp_npi=b">A</a>
-        <a href="/item/101.html?algo_pvid=a&pdp_ext_f=%7B%22order%22%3A%222%22%7D">B</a>"#;
-    let got = links(Page::from_html(
-        "https://pt.aliexpress.com/item/99.html",
-        html,
-    ));
-    assert_eq!(
-        got,
-        [
-            "https://pt.aliexpress.com/item/100.html?pdp_ext_f=%7B%22sku_id%22%3A%2212%22%7D",
-            "https://pt.aliexpress.com/item/101.html",
-        ]
-    );
-
-    let html = r#"<a href="/Nome-Do-Produto/dp/B000000001/ref=pd_x/000-0000000-0000000?psc=1">A</a>
-        <a href="/product-reviews/B000000001/ref=cm_cr/000-0000000-0000000?pf_rd_p=x">B</a>
-        <a href="/sspa/click?ie=UTF8&spc=abc&url=%2FNome%2Fdp%2FB000000002%2Fref%3Dsr_1">C</a>"#;
-    let got = links(Page::from_html(
-        "https://www.amazon.com.br/dp/B000000000",
-        html,
-    ));
-    assert_eq!(
-        got,
-        [
-            "https://www.amazon.com.br/dp/B000000001",
-            "https://www.amazon.com.br/product-reviews/B000000001",
-            "https://www.amazon.com.br/dp/B000000002",
-        ]
-    );
+fn a_store_link_keeps_what_opens() {
+    let sites = Sites::built_in().unwrap();
+    // A link and what it becomes; `""` for one that stays as it is.
+    let amazon = [
+        (
+            "/b/ref=nav_cs/000-0000000-0000000?ie=UTF8&node=16243780011",
+            "/b?ie=UTF8&node=16243780011",
+        ),
+        (
+            "/gp/help/customer/display.html/ref=footer/000-0000000-0000000?nodeId=201909000",
+            "/gp/help/customer/display.html?nodeId=201909000",
+        ),
+        (
+            "/s/ref=sr_pg_2/000-0000000-0000000?k=ssd&page=2",
+            "/s?k=ssd&page=2",
+        ),
+        ("/s?keywords=ssd", ""),
+        ("/dp/B000000001?smid=A1SELLER&psc=1", ""),
+        (
+            "/dp/B000000001/ref=dp_olp_NEW?ie=UTF8&condition=new&aod=1",
+            "/dp/B000000001?ie=UTF8&condition=new&aod=1",
+        ),
+        (
+            "/Nome/dp/B000000001/ref=sr_1_1?keywords=ssd&dib=x&m=A1SELLER",
+            "/dp/B000000001?m=A1SELLER",
+        ),
+        (
+            "/Nome/dp/B000000001/ref=pd_x/000-0000000-0000000#customerReviews",
+            "/dp/B000000001#customerReviews",
+        ),
+        (
+            "/gp/product/B000000001/ref=ox_sc?smid=A1SELLER",
+            "/gp/product/B000000001?smid=A1SELLER",
+        ),
+        (
+            "/sspa/click?ie=UTF8&spc=abc&url=%2FNome%2Fdp%2FB000000002%2Fref%3Dsr_1%3Fpsc%3D1",
+            "/dp/B000000002",
+        ),
+        ("/sspa/click?url=%2Fdp%2FB000000002%3Fsmid%3DA1SELLER", ""),
+        (
+            "/product-reviews/B000000001/ref=cm_cr?filterByStar=five_star&pf_rd_p=x",
+            "/product-reviews/B000000001?filterByStar=five_star",
+        ),
+    ];
+    let aliexpress = [
+        (
+            "/item/100.html?algo_pvid=a&pdp_ext_f=%7B%22sku_id%22%3A%2212%22%7D&pdp_npi=b",
+            "/item/100.html?pdp_ext_f=%7B%22sku_id%22%3A%2212%22%7D",
+        ),
+        (
+            "/item/101.html?algo_pvid=a&pdp_ext_f=%7B%22order%22%3A%222%22%7D",
+            "/item/101.html",
+        ),
+        ("/item/101.html?sellerAdminSeq=9&couponId=7", ""),
+        ("/item/101.html#nav-specification", ""),
+        (
+            "/ssr/300000512/BundleDeals2?productIds=111:1,222:2&utparam-url=x&pvid=y",
+            "/ssr/300000512/BundleDeals2?productIds=111:1,222:2",
+        ),
+        ("/?returnUrl=https://www.aliexpress.com/item/123.html", ""),
+        (
+            "/send.htm?sellerId=5&itemUrl=//www.aliexpress.com/item/123.html",
+            "",
+        ),
+    ];
+    let mercadolivre = [
+        (
+            "/kit/p/MLB1#polycard_client=x&wid=MLB9&reco_id=z",
+            "/kit/p/MLB1#wid=MLB9",
+        ),
+        ("/kit/p/MLB1#reco_backend=x", "/kit/p/MLB1"),
+        // The postal code is the user's own, so it goes though the map then opens without it.
+        (
+            "/p/MLB1?zip_code=00000000&device_id_variant=y&item_id=MLB2",
+            "/p/MLB1?item_id=MLB2",
+        ),
+    ];
+    for (site, links) in [
+        ("https://www.amazon.com.br", &amazon[..]),
+        ("https://pt.aliexpress.com", &aliexpress[..]),
+        ("https://www.mercadolivre.com.br", &mercadolivre[..]),
+    ] {
+        let clean = sites
+            .owner(&url::Url::parse(site).unwrap())
+            .unwrap()
+            .cleaner();
+        for &(from, to) in links {
+            let from = url::Url::parse(&format!("{site}{from}")).unwrap();
+            let got = clean(&from).unwrap_or_else(|| from.to_string());
+            let want = match to {
+                "" => from.to_string(),
+                to => format!("{site}{to}"),
+            };
+            assert_eq!(got, want, "{from}");
+        }
+    }
 }
 
 /// A product's variant, price, availability and URL.
@@ -182,6 +257,83 @@ fn a_products_offers_that_say_which_they_are_are_each_a_product() {
     );
     assert!(got.iter().all(|p| p.currency.as_deref() == Some("BRL")));
     // Offers that don't say what tells them apart, as two prices of one product, are one product.
-    let got = listed(r#"[{"price": 10}, {"price": 12}]"#);
-    assert_eq!(variants(&got), [(None, Some(10.0), None, url)]);
+    // A `sku` alone says nothing either.
+    for offers in [
+        r#"[{"price": 10}, {"price": 12}]"#,
+        r#"[{"sku": "1", "price": 10}, {"sku": "2", "price": 12}]"#,
+    ] {
+        assert_eq!(variants(&listed(offers)), [(None, Some(10.0), None, url)]);
+    }
+}
+
+/// The products of a page whose data is `json`, as `fetch` lists them.
+fn read(json: &str) -> Vec<items::Product> {
+    let url = "https://store.example/coat";
+    let html = format!(r#"<script type="application/ld+json">{json}</script>"#);
+    let (found, _) = sites::described(&Page::from_html(url, html));
+    items::products(found, "store", Default::default()).0
+}
+
+#[test]
+fn a_variants_offers_keep_its_options() {
+    let variant = |color: &str| {
+        format!(
+            r#"{{"@type": "Product", "color": "{color}", "offers": [
+                 {{"name": "Standard", "price": 10}}, {{"name": "Express", "price": 12}}]}}"#
+        )
+    };
+    let group = format!(
+        r#"{{"@type": "ProductGroup", "name": "Coat", "variesBy": "color",
+             "hasVariant": [{}, {}]}}"#,
+        variant("Blue"),
+        variant("Red")
+    );
+    let got = read(&group);
+    let labels: Vec<_> = got.iter().filter_map(|p| p.variant.as_deref()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Blue, Standard",
+            "Blue, Express",
+            "Red, Standard",
+            "Red, Express"
+        ]
+    );
+}
+
+#[test]
+fn the_shown_variant_described_again_is_listed_once() {
+    let got = read(
+        r#"[{"@type": "Product", "name": "Coat", "offers": {"price": 10}},
+            {"@type": "ProductGroup", "name": "Coat", "variesBy": "size", "hasVariant": [
+              {"@type": "Product", "size": "S", "offers": {"price": 10}},
+              {"@type": "Product", "size": "M", "offers": {"price": 11}}]}]"#,
+    );
+    let labels: Vec<_> = got.iter().map(|p| p.variant.as_deref()).collect();
+    assert_eq!(labels, [Some("S"), Some("M")]);
+}
+
+/// What a hostile page repeats thousands of times is read without copying it all for each.
+#[test]
+fn a_page_repeating_variants_copies_little_for_each() {
+    let entries = |one: &dyn Fn(usize) -> String| (0..4000).map(one).collect::<Vec<_>>().join(",");
+    let described = |json: String| {
+        let html = format!(r#"<script type="application/ld+json">{json}</script>"#);
+        sites::described(&Page::from_html("https://store.example/coat", html)).0
+    };
+    // Each variant takes the group's name cut short.
+    let got = described(format!(
+        r#"{{"@type": "ProductGroup", "name": "{}", "hasVariant": [{}]}}"#,
+        "n".repeat(100_000),
+        entries(&|i| format!(
+            r#"{{"@type": "Product", "size": "{i}", "offers": {{"price": 10}}}}"#
+        ))
+    ));
+    assert_eq!((got.len(), got[0]["title"].len()), (4000, 1000));
+    // A product's offers are read only so far.
+    let got = described(format!(
+        r#"{{"@type": "Product", "name": "Coat", "offers": [{}]}}"#,
+        entries(&|i| format!(r#"{{"name": "{i}", "price": 10}}"#))
+    ));
+    assert_eq!(got.len(), 1000);
 }
