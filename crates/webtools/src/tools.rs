@@ -1309,19 +1309,26 @@ impl<B: Browse> Web<B> {
     /// fails fails the call: ssoxy never goes on to another on its own (ADR 0038).
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
         self.in_call(async {
-            // Again when a check rested the engine while its load waited for a turn.
-            loop {
-                match boxed(|| self.search_once(query, engine, page)).await {
-                    Err(e) if e.is::<pace::Rested>() => {}
-                    got => return got,
+            match boxed(|| self.search_once(query, engine, page, true)).await {
+                // A check rested the engine while its load waited for a turn: pick again. Once,
+                // and that try gives way to nothing, so no site definition can make this spin.
+                Err(e) if e.is::<pace::Rested>() => {
+                    boxed(|| self.search_once(query, engine, page, false)).await
                 }
+                got => got,
             }
         })
         .await
     }
 
     /// One engine's try at [`Web::search`].
-    async fn search_once(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
+    async fn search_once(
+        &self,
+        query: &str,
+        engine: Option<&str>,
+        page: u32,
+        may_give_way: bool,
+    ) -> Result<Searched> {
         given(query)?;
         let named = engine.map(|e| vec![e.to_owned()]);
         let (engines, skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
@@ -1352,7 +1359,8 @@ impl<B: Browse> Web<B> {
         // With an engine to go to, a check met while this one's load waits for its turn sends
         // the search there (ADR 0109). Never from one holding a tab left for the user, which
         // calling again takes up.
-        let give_way = named.is_none()
+        let give_way = may_give_way
+            && named.is_none()
             && (e.host()).is_some_and(|h| !lock(&self.left_open).contains_key(&h))
             && engines.iter().skip(1).any(|s| self.rests(s).is_none());
         let load = Load {
@@ -1627,6 +1635,8 @@ impl<B: Browse> Web<B> {
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = boxed(|| self.visit_as(&at, load.clone(), backend, &read, own.clone(), host));
+            // Only the first load gives way: a redirect hop or a reload is this call's own.
+            load.give_way = false;
             let got = in_time(at.as_str(), Duration::ZERO, got).await;
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
@@ -7980,6 +7990,34 @@ pub(crate) mod tests {
         // Google's gap reached the browser, and Bing has none.
         let gap = Some(Duration::from_secs(10));
         assert_eq!(*lock(&w.browser.paces), [gap, None, gap]);
+    }
+
+    /// Only a call's first load gives way: the page a redirect goes on to is the call's own.
+    #[tokio::test(start_paused = true)]
+    async fn a_redirect_hop_does_not_give_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let google = fixture("google-search.html", "https://www.google.com/search?q=x");
+        // A site outside the catalog, whose tab goes on to Google.
+        let fake = Fake {
+            pages: [
+                ("start.example", google.clone()),
+                ("www.google.com", google),
+            ]
+            .into(),
+            stops: true,
+            checked_in_line: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).paced_in(dir.path().to_owned());
+        let url = Url::parse("https://start.example/").unwrap();
+        let load = Load {
+            give_way: true,
+            ..Load::default()
+        };
+        let got = w.visit(&url, load, Backend::Auto, |_| ((), Ok(true))).await;
+        assert!(got.is_ok(), "{:?}", got.err());
+        let gap = Some(Duration::from_secs(10));
+        assert_eq!(*lock(&w.browser.paces), [None, gap]);
     }
 
     /// With every default engine resting, a search that names none still searches the first, one
