@@ -2052,6 +2052,10 @@ mod tests {
         assert_eq!(one.nights, Some(2));
         assert_eq!(one.provider.as_deref(), Some("Booking.com"));
         assert_eq!(
+            got.iter().map(|s| s.sponsored).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert_eq!(
             (one.stars, one.rating, one.reviews),
             (Some(3), Some(4.1), Some(2204))
         );
