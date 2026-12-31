@@ -49,6 +49,10 @@ pub struct Page {
     pub content_type: String,
     /// The DOM at the time of reading, scripts' changes included.
     pub html: String,
+    /// The response body of a page that is no web page (JSON, XML, plain text): what `fetch`
+    /// answers with, since the browser, or a viewer extension, draws it as something else. `None`
+    /// for a web page, and when it was redrawn and the extension is too old to send it.
+    pub body: Option<String>,
     /// The text of [`Load::linked`](crate::browser::Load)'s target, when the page fetched it.
     pub linked: Option<String>,
     /// What replaying [`Load::page_request`](crate::browser::Load) in the page gave: the body of
@@ -135,6 +139,7 @@ impl Page {
             title: String::new(),
             content_type: "text/html".into(),
             html: html.into(),
+            body: None,
             linked: None,
             request: None,
             probe: None,
@@ -151,6 +156,14 @@ impl Page {
     pub fn host(&self) -> &str {
         self.url.host_str().unwrap_or_default()
     }
+}
+
+/// Whether the MIME type is text that is no web page: JSON, XML, plain text. `snapshot` in
+/// `background.js` has the same test.
+pub(crate) fn is_text(mime: &str) -> bool {
+    !mime.contains("html")
+        && mime != "text/event-stream"
+        && (mime.starts_with("text/") || mime.ends_with("json") || mime.ends_with("xml"))
 }
 
 /// Why a site gave no answer. Each message says what the agent, or the user, can do about it.
@@ -416,8 +429,8 @@ impl Private {
     /// selector that looks for one still finds it.
     pub(crate) fn blank(&self, page: &mut Page) {
         let selectors = self.on(&page.url);
-        // JSON that quotes markup is not to be rewritten as a page.
-        if selectors.is_empty() || page.content_type.contains("json") {
+        // Text that quotes markup is no page to rewrite: `fetch` answers with its body.
+        if selectors.is_empty() || is_text(&page.content_type) {
             return;
         }
         let doc = scripted(&page.html);
@@ -438,7 +451,20 @@ impl Private {
                 }
             }
         }
-        page.html = doc.html().to_string();
+        // Not `doc.html()`: it escapes what a `noscript` holds, which was read as raw text.
+        use html5ever::serialize::{SerializeOpts, TraversalScope, serialize};
+        let opts = SerializeOpts {
+            scripting_enabled: true,
+            traversal_scope: TraversalScope::IncludeNode,
+            create_missing_parent: false,
+        };
+        let mut html = Vec::new();
+        let root = dom_query::SerializableNodeRef::from(doc.root());
+        page.html = match serialize(&mut html, &root, opts) {
+            Ok(()) => String::from_utf8_lossy(&html).into_owned(),
+            // No page rather than one with the blocks still in it.
+            Err(_) => String::new(),
+        };
     }
 }
 

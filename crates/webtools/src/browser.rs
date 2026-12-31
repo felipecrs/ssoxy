@@ -278,6 +278,11 @@ pub struct Load {
     /// A `Box<str>`, so that [`Load`] stays small: a debug test's stack is close to its limit
     /// (ADR 0069).
     pub probe_request: Option<Box<str>>,
+    /// `fetch` answers a response that is no web page (JSON, XML, text) with its body, so the
+    /// extension may ask the site for a redrawn one once more, with the user's cookies, for
+    /// [`Page::body`] (ADR 0104). Set only for a page read for its text, by `fetch` or by
+    /// `search_website` on a site with no definition: the second request can do something twice.
+    pub body: bool,
     /// In the user's browser, leave the tab open when the page needs them (as `marks` tell): the
     /// page comes back with [`Page::held`] set, for [`Browse::front`] and [`Browse::peek`].
     pub hold: bool,
@@ -1710,6 +1715,7 @@ fn read_args(load: &Load, extra: Value) -> Value {
         "request": load.page_request,
         "probe": load.probe,
         "probe_request": load.probe_request,
+        "body": load.body,
         "stop": load.marks.stops(),
         // Where the tab may be when it is read; the extension reads nothing elsewhere.
         "scope": load.scope.patterns(),
@@ -1789,9 +1795,29 @@ fn hidden_hop(url: &Url, load: &Load, landing: Option<Landing>) -> anyhow::Error
     }
 }
 
-/// The [`Page`] a tab read, as `{url, title, html, status, type, linked, data, data_error, probe}`.
+/// The text of the browser's own view of a response that is no web page: one `pre`, with nothing
+/// showing beside it (Chrome adds an empty `div`; a `style` or `script` shows nothing). `None` when
+/// something redrew it: a JSON viewer extension, or Chrome's XML tree. `snapshot` in
+/// `background.js` asks for the response again only then.
+fn plain_view(html: &str) -> Option<String> {
+    let doc = dom_query::Document::from(html);
+    let children = doc.select("body").nodes().first()?.element_children();
+    let mut shown = (children.iter()).filter(|n| !n.has_name("style") && !n.has_name("script"));
+    let pre = shown.next()?;
+    (pre.has_name("pre") && shown.all(|n| n.text().trim().is_empty()))
+        .then(|| pre.text().to_string())
+}
+
+/// The [`Page`] a tab read, as `{url, title, html, status, type, body, linked, data, data_error,
+/// probe}`.
 fn page_from(v: &Value, asked: &Url) -> Page {
+    let content_type = v["type"].as_str().unwrap_or("text/html").to_owned();
+    let html = v["html"].as_str().unwrap_or_default().to_owned();
+    let body = (crate::page::is_text(&content_type))
+        .then(|| (v["body"].as_str().map(str::to_owned)).or_else(|| plain_view(&html)))
+        .flatten();
     Page {
+        body,
         linked: v["linked"].as_str().map(str::to_owned),
         request: match (v["data"].as_str(), v["data_error"].as_str()) {
             (Some(body), _) => Some(Ok(body.to_owned())),
@@ -1805,8 +1831,8 @@ fn page_from(v: &Value, asked: &Url) -> Page {
             .unwrap_or_else(|| asked.clone()),
         status: v["status"].as_u64().unwrap_or_default() as u16,
         title: v["title"].as_str().unwrap_or_default().to_owned(),
-        content_type: v["type"].as_str().unwrap_or("text/html").to_owned(),
-        html: v["html"].as_str().unwrap_or_default().to_owned(),
+        content_type,
+        html,
         held: None,
         state: v["state"].as_str().unwrap_or_default().to_owned(),
         tier: Tier::Browser,
@@ -3089,6 +3115,13 @@ pub(crate) mod tests {
         let args = read_args(&Load::default(), json!({}));
         assert_eq!(args["probe"], false);
         assert!(args["probe_request"].is_null());
+        // Nor is a redrawn response asked for again.
+        assert_eq!(args["body"], false);
+        let wanted = Load {
+            body: true,
+            ..Load::default()
+        };
+        assert_eq!(read_args(&wanted, json!({}))["body"], true);
         // What it answered is kept as it came: an object. Anything else is no answer.
         let asked = Url::parse("https://shop.test/search").unwrap();
         let probe = |v: Value| page_from(&v, &asked).probe;
@@ -3236,6 +3269,33 @@ pub(crate) mod tests {
             .context("loading the page");
         assert!(refusal(&refused).is_some());
         assert!(refusal(&anyhow!("the user's browser crashed")).is_none());
+    }
+
+    #[test]
+    fn a_response_that_is_no_web_page_has_the_body_its_dom_or_the_extension_gives() {
+        let url = Url::parse("https://api.test/a").unwrap();
+        let body = |kind: &str, html: &str, sent: Option<&str>| {
+            page_from(&json!({ "type": kind, "html": html, "body": sent }), &url).body
+        };
+        // Chrome's own view of a JSON or text response, with its empty `div`.
+        let plain = "<html><head></head><body><pre>{\"a\":\"&lt;b&gt; &amp;\"}\n</pre>\
+            <div class=\"json-formatter-container\"></div></body></html>";
+        let text = "{\"a\":\"<b> &\"}\n";
+        assert_eq!(body("application/json", plain, None).as_deref(), Some(text));
+        // Styles and scripts beside it, or before it, show nothing.
+        let styled =
+            "<body><style>a{}</style><pre>y</pre><script>1</script><style>b{}</style></body>";
+        assert_eq!(body("text/plain", styled, None).as_deref(), Some("y"));
+        // A viewer extension redrew it: what was sent, when the extension gives it.
+        let tree = "<html><body><pre hidden>x</pre><div>a : \"b\"</div></body></html>";
+        assert_eq!(
+            body("application/json", tree, Some("x")).as_deref(),
+            Some("x")
+        );
+        assert_eq!(body("application/ld+json", tree, None), None);
+        // A web page with one `pre` is still a web page.
+        assert_eq!(body("text/html", plain, Some("x")), None);
+        assert_eq!(body("application/xhtml+xml", plain, None), None);
     }
 
     #[test]

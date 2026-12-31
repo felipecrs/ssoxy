@@ -195,8 +195,9 @@ read-only, give it certain paths only, or both.
   path, and `ssoxy request` exits 1 (22 for a `HEAD`, whose answer has no body).
 - `run`, shims, `mcp`, `request` and API tools are checked request by request. `ssoxy web` checks
   the pages it opens, and runs no [action](/web/actions/) on a narrowed host. On a host with
-  `paths` it also asks a page for nothing more: no `web probe --request`, and a search reads the
-  page's HTML instead of replaying its request.
+  `paths` it also asks a page for nothing more: no `web probe --request`, a search reads the
+  page's HTML instead of replaying its request, and a redrawn JSON or text response isn't asked for
+  again.
 - Loading a login page sends your session there, so ssoxy opens one by itself only where the limit
   lets a `GET` through. Elsewhere it gives you the address to open. To have it opened, list its
   path in `paths`. The button on ssoxy's sign-in page or card still opens it: that click is yours.

@@ -54,5 +54,6 @@ both places are now blank.
   a saved dump holds it.
 - Stores with no `private` yet (Casas Bahia, KaBuM!, Magalu, Shopee, OLX, Facebook Marketplace).
 - What an action's own tab reads for `run_action`: only its recipe's selectors.
-- A site's own API answers (`page_request`, API tools): a definition picks their fields.
+- A site's own API answers (`page_request`, API tools, a `fetch` of a JSON address): there are no
+  blocks to select in them.
 - In a screenshot, frames. A selector on a shadow host covers a closed shadow root.
