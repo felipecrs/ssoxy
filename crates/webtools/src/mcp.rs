@@ -49,7 +49,7 @@ pub struct Server<B: Acts + 'static> {
     calls: Arc<std::sync::atomic::AtomicUsize>,
     /// The tasks whose end the host has not read: rmcp keeps a finished one for the host's
     /// `tasks/get` until its time is up, and no other server has it. For [`Server::idle`].
-    unread: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    unread: tasks::Unread,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
     /// What the control tools work with, when they are served ([`Server::with_control`]).
     control: Option<Arc<control::Control>>,
@@ -693,12 +693,13 @@ impl<B: Acts + 'static> Server<B> {
             }
         }
         slim(&mut tool_router);
+        let unread = tasks::Unread::new(acting.log.path().to_owned());
         Server {
             acting: Arc::new(acting),
             web: Arc::new(web),
             tasks: Default::default(),
             calls: Default::default(),
-            unread: Default::default(),
+            unread,
             tool_router,
             control: None,
             downloads: None,
@@ -725,14 +726,12 @@ impl<B: Acts + 'static> Server<B> {
 
     /// What a replacement would lose, if anything this server holds: a call that is running, a
     /// task that is working or finished with its answer unread by the host, or a plan that waits
-    /// for the user's answer (ADR 0084). A task the host never reads is dropped when rmcp evicts
-    /// it, after its time and as long again.
+    /// for the user's answer (ADR 0084). A task the host never reads is waited for until its time
+    /// limit passes again after it ended.
     fn busy(&self) -> Option<&'static str> {
-        let mut unread = self.unread.lock().expect("unread tasks lock");
-        unread.retain(|id| self.tasks.get_task(id).is_ok());
         if self.calls.load(std::sync::atomic::Ordering::SeqCst) > 0 {
             Some("a call running")
-        } else if !unread.is_empty() {
+        } else if !self.unread.is_empty() {
             Some("a task the host has not read")
         } else if !self.acting.plans.is_empty() {
             Some("an action waiting for your answer")
@@ -1096,18 +1095,9 @@ impl Drop for Running {
 }
 
 impl<B: Acts + 'static> Server<B> {
-    /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
-    /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
-    /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
-    /// search text, no page content.
-    async fn routed(
-        &self,
-        request: rmcp::model::CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
-        let at = jiff::Timestamp::now();
-        let began = std::time::Instant::now();
-        let _running = Running::start(&self.calls);
+    /// What the log says of the call `request` asks for: the host of a `url` and the id of a
+    /// `site`, and nothing else of its arguments.
+    fn named(&self, request: &rmcp::model::CallToolRequestParams) -> tasks::Named {
         let tool = request.name.to_string();
         let arg = |key: &str| {
             let value = request.arguments.as_ref()?.get(key)?;
@@ -1134,6 +1124,22 @@ impl<B: Acts + 'static> Server<B> {
         let tool = known(self.tool_router.has_route(&tool), tool);
         let site =
             arg("site").map(|site| known(self.web.sites().iter().any(|s| s.id == site), site));
+        tasks::Named { tool, host, site }
+    }
+
+    /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
+    /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
+    /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
+    /// search text, no page content.
+    async fn routed(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let at = jiff::Timestamp::now();
+        let began = std::time::Instant::now();
+        let _running = Running::start(&self.calls);
+        let tasks::Named { tool, host, site } = self.named(&request);
         // The client names itself, and may say anything: cut.
         let client = context
             .client_info()
@@ -1180,9 +1186,12 @@ impl<B: Acts + 'static> Server<B> {
         .filter(|t| matches!(*t, "quiet" | "browser"))
         .map(str::to_owned)
         .collect();
+        // Set once the call turned into a task, which may be while it ran.
+        let task = tasks::TASK.try_with(|t| t.task_id()).ok().flatten();
         let line = ssoxy_core::log::Tool {
             at,
             tool: &tool,
+            task: task.as_deref(),
             client: client.as_deref(),
             host,
             site: site.as_deref(),
@@ -1258,10 +1267,7 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
     ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
         let task = self.tasks.get_task(&request.task_id)?;
         if task.status().is_terminal() {
-            self.unread
-                .lock()
-                .expect("unread tasks lock")
-                .remove(&request.task_id);
+            self.unread.read(&request.task_id);
         }
         Ok(rmcp::model::GetTaskResult::new(task))
     }
@@ -1282,7 +1288,7 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         self.tasks.cancel_task(&request.task_id)?;
         // The host gave the task up: it reads no answer, and the call stops (so it is no reason
         // to keep a replacement waiting, ADR 0084).
-        (self.unread.lock().expect("unread tasks lock")).remove(&request.task_id);
+        (self.unread).drop_task(&request.task_id, "the host cancelled it");
         Ok(())
     }
 

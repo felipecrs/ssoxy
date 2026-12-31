@@ -216,6 +216,7 @@ impl Event {
         let kind = s("event");
         let what = match kind.as_str() {
             "tool" => s("tool"),
+            "dropped" => format!("{} dropped", s("tool")),
             "action" => format!("{} {}", s("site"), s("action")).trim().to_owned(),
             _ => s("command"),
         };
