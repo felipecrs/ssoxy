@@ -46,7 +46,8 @@ captcha stops the item, as `needs_user`, unless your MCP host can ask you during
 the extension, ssoxy then frees the tab for you (so that a sign-in may go through another site), brings it to the
 front, asks you in the host's form, and goes on from the same item once the page is past the check
 ([Errors](/web/errors/)). As on [any page](/web/errors/#when-a-check-shows-up), a bot check that passes
-by itself is waited out first, and one that reaches you is logged as a `check`. Before each page load and click, and after each item, an `action` event goes to [ssoxy's one log](/reference/log/), `log.jsonl` in its data folder.
+by itself is waited out first, unless the item has already clicked: then you're told at once, since
+going on by itself could click again. A check that reaches you is logged as a `check`. Before each page load and click, and after each item, an `action` event goes to [ssoxy's one log](/reference/log/), `log.jsonl` in its data folder.
 Cancelling the tool call stops the run where it is and closes the tab; the stopped item counts
 toward the action's daily limit, and the ones not started don't.
 
