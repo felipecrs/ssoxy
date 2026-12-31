@@ -1287,6 +1287,8 @@ impl<B: Browse> Web<B> {
     /// `call` is boxed before the future exists: an `async fn` kept it in each tool's future
     /// several times over, and Windows test threads (2 MiB) overflowed.
     fn in_call<T>(&self, call: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+        // TODO: measure again whether the box is needed once an async fn no longer keeps its
+        // argument twice (https://github.com/rust-lang/rust/issues/62958).
         let call = Box::pin(call);
         let call = async {
             call.await.map_err(|e| match self.warnings() {
