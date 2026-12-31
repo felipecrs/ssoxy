@@ -54,7 +54,8 @@ sign in:
 - When a site the extension isn't allowed on is needed, ssoxy asks the extension to open its popup in
   your browser, with the site and an **Allow** button, once every five minutes at most. The browser
   opens it only in its active window, so when a call of `ssoxy web` or `ssoxy mcp` waits for you
-  the extension brings the browser forward first; otherwise, when it isn't in front, the
+  the extension brings the browser forward first (not for `download`, nor for the
+  [`ssoxy mcp <url>` bridge](/guides/remote-mcp/)); otherwise, when it isn't in front, the
   extension's icon shows a badge with the number of sites that wait. Your click is the one that
   allows the site, and the browser asks once more
   ([the extension](/getting-started/extension/#the-popup-opens-by-itself)). `--ask never` turns it

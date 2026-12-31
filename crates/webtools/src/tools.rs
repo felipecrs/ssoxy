@@ -2101,8 +2101,12 @@ impl<B: Browse> Web<B> {
         let time = answer_by().map_or(ANSWER_WITHIN, |at| {
             (at.saturating_duration_since(tokio::time::Instant::now())).min(ANSWER_WITHIN)
         });
-        // What is left when the question is asked, for its text.
-        let within = how_long(time.saturating_sub(QUESTION_AFTER));
+        // For the question's text: what is left when it is asked. A call with no limit of its own, a
+        // task's, says the whole wait, "5 minutes" and not "280 seconds".
+        let within = how_long(match answer_by() {
+            Some(_) => time.saturating_sub(QUESTION_AFTER),
+            None => time,
+        });
         let mut card = None;
         let front = !cached && self.tell_due(host);
         if front {
@@ -5236,6 +5240,23 @@ pub(crate) mod tests {
                 yes
             })
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_of_a_call_with_no_limit_says_the_whole_wait() {
+        let flag = Arc::<std::sync::atomic::AtomicBool>::default();
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        ASK.scope(user.clone() as Arc<dyn Ask>, fetch)
+            .await
+            .unwrap();
+        let asked = lock(&user.asked).clone();
+        assert!(asked[0].contains("it waits up to 5 minutes"), "{asked:?}");
     }
 
     /// The user's browser, through the extension.
