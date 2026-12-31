@@ -93,6 +93,20 @@ pub(crate) fn measure(since: Option<Times>, page_loads: usize) -> Computer {
     }
 }
 
+/// How far the last input's tick can be ahead of the tick count and still mean "just now":
+/// `SendInput` brings a time of its own (`GetLastInputInfo`'s remarks).
+#[cfg(any(windows, test))]
+const AHEAD_MS: u32 = 60_000;
+
+/// Milliseconds since the last input, both in `GetTickCount`'s 32 bits, which wrap every 49.7 days.
+#[cfg(any(windows, test))]
+fn idle_ms(now: u32, last: u32) -> u32 {
+    match last.wrapping_sub(now) <= AHEAD_MS {
+        true => 0,
+        false => now.wrapping_sub(last),
+    }
+}
+
 /// `/proc/stat`'s first line: the time in each state, of all processors together.
 #[cfg(any(not(windows), test))]
 fn proc_stat(text: &str) -> Option<Times> {
@@ -233,13 +247,9 @@ mod os {
         if unsafe { GetLastInputInfo(&mut last) } == 0 {
             return None;
         }
-        // The last input can be ahead of the tick count (`SendInput` brings its own time): that
-        // is no idle time.
         // SAFETY: takes nothing.
-        let ms = unsafe { GetTickCount() }
-            .wrapping_sub(last.dwTime)
-            .cast_signed();
-        Some(u64::from(ms.max(0).unsigned_abs()) / 1000)
+        let now = unsafe { GetTickCount() };
+        Some(u64::from(super::idle_ms(now, last.dwTime)) / 1000)
     }
 
     pub(crate) fn times() -> Option<Times> {
@@ -313,6 +323,15 @@ mod tests {
             "the session is locked, the display is off, no keyboard or mouse input for 12 min, \
              the CPU 97% busy, 9 page loads under way"
         );
+    }
+
+    #[test]
+    fn the_idle_time_counts_past_24_days_and_across_the_wrap() {
+        const DAY: u32 = 24 * 60 * 60 * 1000;
+        assert_eq!(idle_ms(1000, 1000), 0);
+        assert_eq!(idle_ms(1000, 1005), 0, "an input ahead of the count");
+        assert_eq!(idle_ms(30 * DAY, 0), 30 * DAY);
+        assert_eq!(idle_ms(5, u32::MAX - 4), 10);
     }
 
     #[test]

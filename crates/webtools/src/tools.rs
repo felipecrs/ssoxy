@@ -1532,7 +1532,7 @@ impl<B: Browse> Web<B> {
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = boxed(|| self.visit_as(&at, load.clone(), backend, &read, own.clone(), host));
-            let got = in_time(at.as_str(), got, self.browser.computer()).await;
+            let got = in_time(at.as_str(), Duration::ZERO, got).await;
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
             let went = (got.as_ref().err())
@@ -3038,7 +3038,7 @@ impl<B: Browse> Web<B> {
         // shortcut: one that joined late gets the loader's `timed_out` with time of its own left;
         // it loads anew when called again.
         let got = async { got.await.clone().map_err(Into::into) };
-        in_time(&key.0, got, self.browser.computer()).await
+        in_time(&key.0, SHARED_GRACE, got).await
     }
 
     async fn rendered(
@@ -4326,13 +4326,19 @@ fn goes_on(once: &str, left: Duration) -> String {
     }
 }
 
-/// `load`, of the page at `url`, given up when the running call has to answer (ADR 0091):
-/// `timed_out` then, so a search of many keeps what did load, with what `computer` says ssoxy sees
-/// (asked only then: ADR 0107). A task and a command have no limit.
+/// How much later than a page load's own limit a call gives up on a load it may share
+/// ([`Web::page`]). Its own page loads end at the limit, and then say the host they were on and
+/// how they loaded (`via`), for which they look at the browser: this limit must not end first and
+/// say less. Well within the margin of `READ_WITHIN`.
+const SHARED_GRACE: Duration = Duration::from_secs(3);
+
+/// `load`, of the page at `url`, given up when the running call has to answer (ADR 0091), `grace`
+/// after that: `timed_out` then, so a search of many keeps what did load. A task and a command have
+/// no limit.
 async fn in_time<T>(
     url: &str,
+    grace: Duration,
     load: impl Future<Output = Result<T>>,
-    computer: impl Future<Output = Option<ssoxy_extension::Computer>>,
 ) -> Result<T> {
     let Ok(call) = CALL.try_with(Arc::clone) else {
         return load.await;
@@ -4341,7 +4347,7 @@ async fn in_time<T>(
         return load.await;
     };
     let mut load = std::pin::pin!(load);
-    if let Ok(got) = tokio::time::timeout_at(by, load.as_mut()).await {
+    if let Ok(got) = tokio::time::timeout_at(by + grace, load.as_mut()).await {
         return got;
     }
     if (call.is_task)() {
@@ -4354,7 +4360,7 @@ async fn in_time<T>(
          before your MCP host gives up: its tab was slow or stuck, or behind other loads",
         ssoxy_core::allow::READ_WITHIN.as_secs()
     ));
-    Err(f.host(host).seeing(computer.await).into())
+    Err(f.host(host).into())
 }
 
 /// A future built and boxed in a frame of its own. A debug build gives a future built where it is
@@ -4944,6 +4950,8 @@ pub(crate) mod tests {
         }
 
         async fn browser(&self) -> Option<String> {
+            // The real one looks at the extension's endpoint again after a few seconds.
+            tokio::task::yield_now().await;
             Some("chrome".into())
         }
 
@@ -9008,6 +9016,24 @@ pub(crate) mod tests {
         assert_eq!(f.host.as_deref(), Some("slow.example"));
         assert_eq!(f.retry_after_s, Some(10));
         assert!(f.message.contains("hadn't loaded 100 seconds"), "{f}");
+        // Its own load's answer, not the shared one's, which says no more than the host.
+        assert!(f.via.is_some(), "{f:?}");
+        // A redirect that stalls is the hop's failure.
+        let moved = Fake {
+            pages: [(
+                "start.example",
+                Page::from_html("https://hop.example/", "<p>moved</p>"),
+            )]
+            .into(),
+            stops: true,
+            hangs: vec!["hop.example"],
+            ..Fake::default()
+        };
+        let w2 = web_with(Via::User, moved);
+        let (f, took) = cut(w2.fetch("https://start.example/", Extract::Auto, 0, 100)).await;
+        assert_eq!((f.code, took), (Code::TimedOut, READ_WITHIN), "{f}");
+        assert_eq!(f.host.as_deref(), Some("hop.example"), "{f}");
+        assert!(f.via.is_some(), "{f:?}");
         // The first of these two has no limit, as a task has none.
         let w = web_with(Via::User, fake());
         let fetch = || w.fetch("https://slow.example/", Extract::Auto, 0, 100);
@@ -9019,7 +9045,8 @@ pub(crate) mod tests {
             _ = fetch() => unreachable!("it never loads"),
             got = second => got,
         };
-        assert_eq!((f.code, took), (Code::TimedOut, READ_WITHIN), "{f}");
+        let shared = READ_WITHIN + SHARED_GRACE;
+        assert_eq!((f.code, took), (Code::TimedOut, shared), "{f}");
     }
 
     #[tokio::test(start_paused = true)]

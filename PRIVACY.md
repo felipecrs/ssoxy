@@ -105,6 +105,17 @@ browser that syncs it. A site you remove in the browser's own extension settings
 and is offered again in the popup. Turn off Extensions in the browser's sync settings, or sync altogether, to keep the list on
 this computer. Sites you allowed before the extension kept this list are added when it starts.
 
+## What the program reads of your computer
+
+On Windows, the `ssoxy` program that your browser starts for the extension reads whether your
+session is locked, whether the display is off, how long the keyboard and mouse have been idle and
+how busy the processors are, and counts its own page loads under way. On Linux it reads only the
+processors' load and counts the loads; on macOS it only counts them. It reads them when your browser
+doesn't answer a page load in time and when `status` is asked, and never gives them to the
+extension. They go, in that load's error and in `status`, to whatever asked: a command prints them,
+and with `ssoxy mcp` your MCP client gets them and may pass them to its model. ssoxy writes none of
+them to disk or to its log.
+
 ## Where the cookies go
 
 The extension sends cookies only through the browser's native messaging to the `ssoxy`

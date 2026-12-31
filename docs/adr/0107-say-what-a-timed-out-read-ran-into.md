@@ -33,6 +33,10 @@ Report what was measured, and nothing about what caused the timeout.
   | `page_loads` | the host's own count |
 
   Linux has `cpu_percent` (`/proc/stat`) and `page_loads`; macOS `page_loads`.
+- Only a load the user's browser didn't answer (no answer, or a stalled tab) says it. The call's own
+  time limit (ADR 0091) says nothing of the computer: it also ends loads that never used that
+  browser (the quiet fetch, ssoxy's own browser), and a locked screen is no reason for those. One
+  load in the user's browser usually ends first, at the host's 45 seconds.
 - A failure's `message` says only what stands out: locked, display off, 5 minutes or more without
   input, processors 90% busy or more, more than one page load. When nothing does, it reads as
   before.

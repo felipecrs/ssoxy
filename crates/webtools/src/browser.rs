@@ -421,11 +421,6 @@ pub trait Browse: Send + Sync + 'static {
     /// the extension missing, with what ssoxy can see of it ([`ssoxy_extension::sees`]). Asks
     /// nothing of the user. Never for ssoxy's own browser, which starts with the first page.
     fn unreachable(&self) -> impl Future<Output = Option<String>> + Send;
-    /// What ssoxy sees of the computer the user's browser runs on, for a page load there that
-    /// timed out (ADR 0107): `None` for ssoxy's own browser, and when nothing tells.
-    fn computer(&self) -> impl Future<Output = Option<ssoxy_extension::Computer>> + Send {
-        async { None }
-    }
     /// The name of the browser that loads the pages, when ssoxy knows it: its own, or the user's
     /// that the extension answers in.
     fn browser(&self) -> impl Future<Output = Option<String>> + Send;
@@ -1547,18 +1542,6 @@ impl Browse for Browser {
                 self.open_once(&to, &load).await
             }
         }
-    }
-
-    async fn computer(&self) -> Option<ssoxy_extension::Computer> {
-        if self.via == Via::Own {
-            return None;
-        }
-        // Bounded: the call that asks is out of time already.
-        let asked = tokio::task::spawn_blocking(ssoxy_extension::computer);
-        tokio::time::timeout(Duration::from_secs(2), asked)
-            .await
-            .ok()?
-            .ok()?
     }
 
     async fn unreachable(&self) -> Option<String> {

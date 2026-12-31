@@ -481,16 +481,21 @@ fn from_host(browser: Option<HostBrowser>, request: &[u8]) -> Option<serde_json:
 }
 
 /// What the hosts see of the computer (ADR 0107), with the page loads of all their browsers.
-/// `None` when none says: no host listens, or each was started by an older ssoxy. Blocking; call
-/// from `spawn_blocking`.
+/// `None` when none says: no host listens, or each was started by an older ssoxy. Each takes half
+/// a second to look, so they are asked at once. Blocking; call from `spawn_blocking`.
 pub fn computer() -> Option<Computer> {
-    let request = encode(br#"{"type":"computer"}"#);
-    serving()
-        .filter_map(|browser| seen_in(&from_host(browser, &request)?))
-        .reduce(|all, one| Computer {
-            page_loads: all.page_loads.zip(one.page_loads).map(|(a, b)| a + b),
-            ..all
-        })
+    let request = &encode(br#"{"type":"computer"}"#);
+    std::thread::scope(|threads| {
+        let asked: Vec<_> = serving()
+            .map(|browser| threads.spawn(move || seen_in(&from_host(browser, request)?)))
+            .collect();
+        (asked.into_iter())
+            .filter_map(|one| one.join().ok()?)
+            .reduce(|all, one| Computer {
+                page_loads: all.page_loads.zip(one.page_loads).map(|(a, b)| a + b),
+                ..all
+            })
+    })
 }
 
 /// What a host's `reply` says it sees of the computer.
