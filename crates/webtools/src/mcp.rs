@@ -800,7 +800,9 @@ impl<B: Acts + 'static> Server<B> {
 
     #[tool(
         description = "Read a web page as Markdown, loaded and rendered by a real browser, or the \
-                       text of a PDF, page by page. Long pages come in parts: call again with \
+                       text of a PDF, page by page. JSON and plain text come as their body, and an \
+                       address that acts on each request may be requested twice. Long pages come \
+                       in parts: call again with \
                        `start_index` set to the last answer's `next_start_index`. On a store's \
                        product page, `products` gives \
                        its price and availability, when the page describes them. A page that \

@@ -98,6 +98,29 @@ fn lab() -> (u16, Hits) {
                     }
                     // Beacons to its own host every 100 ms while it is open.
                     "/beacons" => "<main>beacons</main><script>setInterval(() => fetch('/beacon'), 100)</script>".into(),
+                    // JSON, which says how often its address was asked, and XML: see
+                    // `a_redrawn_json_page_is_read_as_sent`.
+                    "/json" => {
+                        kind = "application/json";
+                        let want = format!("{host} {path}");
+                        let asked = log.lock().unwrap().iter().filter(|h| **h == want).count();
+                        // A refusal, and second answers unlike the one the page shows.
+                        match path.split_once('?').map_or("", |(_, q)| q) {
+                            "no" => status = "403 Forbidden",
+                            "hop" if asked > 1 => {
+                                status = "302 Found";
+                                extra = "Location: /json?target\r\n".into();
+                            }
+                            "other" if asked > 1 => kind = "text/html",
+                            "fail" if asked > 1 => status = "500 Internal Server Error",
+                            _ => {}
+                        }
+                        format!(r#"{{"text":"<b> & é","asked":{asked}}}"#)
+                    }
+                    "/xml" => {
+                        kind = "application/xml";
+                        "<a><b x=\"1\">text</b></a>".into()
+                    }
                     // Opens another site's page on load, with no user gesture.
                     "/popup" => format!("<main>page</main><script>window.open('{other}/secret?pop')</script>"),
                     "/rj" => {
@@ -1035,6 +1058,121 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(out["rules"], json!([]), "{out:#}");
     assert_eq!(out["left"], 0, "{out:#}");
     assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
+}
+
+/// #465: a JSON viewer extension of the user's redraws the page, and Chrome redraws XML itself: a
+/// read that asks for it (`body`) brings the response as it was sent.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_redrawn_json_page_is_read_as_sent() {
+    let Some(lab) = start().await else { return };
+    let read = r##"
+  const read = async (path, body = true) => {
+    const r = await readPage(`BASE/${path}`, { scope: ["127.0.0.1"], body });
+    return { body: r.page.body, tree: html(r).includes("viewer-tree") };
+  };
+"##;
+    let plain = lab
+        .run(&format!(
+            "{read} return {{ json: await read('json?plain'), xml: await read('xml') }};"
+        ))
+        .await;
+    // Chrome's own view of JSON is read from the DOM; its XML tree is not the document.
+    assert_eq!(
+        plain,
+        json!({
+            "json": { "body": null, "tree": false },
+            "xml": { "body": "<a><b x=\"1\">text</b></a>", "tree": false },
+        }),
+        "{plain:#}"
+    );
+
+    let viewer = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "manifest_version": 3,
+        "name": "viewer",
+        "version": "1",
+        "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["viewer.js"] }],
+    });
+    std::fs::write(viewer.path().join("manifest.json"), manifest.to_string()).unwrap();
+    // Draws a tree in the page's place, or, for `?styled`, adds only a style beside its `pre`.
+    let redraw = "if (location.search === '?styled') \
+            document.body.append(Object.assign(document.createElement('style'), { textContent: 'pre { color: red }' })); \
+        else if (document.contentType === 'application/json') \
+            document.body.innerHTML = '<div class=viewer-tree><span>country</span>:<span>\"AU\"</span></div>';";
+    std::fs::write(viewer.path().join("viewer.js"), redraw).unwrap();
+    let params = json!({ "path": viewer.path() });
+    let loaded = lab.mux.call("Extensions.loadUnpacked", params, None, WAIT);
+    loaded.await.unwrap();
+
+    let redrawn = lab
+        .run(&format!(
+            "{read} return {{ first: await read('json?kept'), again: await read('json?kept') }};"
+        ))
+        .await;
+    // Asked for once more each read, and never an older copy.
+    let sent = |asked: u8| format!(r#"{{"text":"<b> & é","asked":{asked}}}"#);
+    assert_eq!(
+        redrawn,
+        json!({
+            "first": { "body": sent(2), "tree": true },
+            "again": { "body": sent(4), "tree": true },
+        }),
+        "{redrawn:#}"
+    );
+
+    // Nothing is asked again when the read didn't ask for the body, the status refused, or only a
+    // style is new; a second answer that redirects or has another type or status is not the page's.
+    let guarded = lab
+        .run(&format!(
+            "{read} return {{ unasked: await read('json?unasked', false), no: await read('json?no'), \
+             styled: await read('json?styled'), hop: await read('json?hop'), other: await read('json?other'), \
+             fail: await read('json?fail') }};"
+        ))
+        .await;
+    let none = |tree: bool| json!({ "body": null, "tree": tree });
+    assert_eq!(
+        guarded,
+        json!({
+            "unasked": none(true),
+            "no": none(true),
+            "styled": none(false),
+            "hop": none(true),
+            "other": none(true),
+            "fail": none(true),
+        }),
+        "{guarded:#}"
+    );
+    let asked = |query: &str| {
+        let want = format!("127.0.0.1 /json?{query}");
+        lab.hits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|h| **h == want)
+            .count()
+    };
+    let queries = ["unasked", "no", "styled", "hop", "other", "fail", "target"];
+    assert_eq!(queries.map(asked), [1, 1, 1, 2, 2, 2, 0]);
+
+    // An answer too large with the body goes without it, and only one too large anyway fails.
+    let sized = lab
+        .run(
+            r##"
+  const [saved, sent] = [port, []];
+  port = { postMessage: (m) => sent.push(m) };
+  reply(1, { page: { html: "h", body: "x".repeat(MAX_ANSWER) } }, "read");
+  reply(2, { page: { html: "x".repeat(MAX_ANSWER), body: "b" } }, "read");
+  port = saved;
+  return { sent: sent.map((m) => [m.id, m.type, m.code ?? null, m.page?.body ?? null]) };
+"##,
+        )
+        .await;
+    assert_eq!(
+        sized,
+        json!({ "sent": [[1, "read", null, null], [2, "error", "too_large", null]] }),
+        "{sized:#}"
+    );
 }
 
 /// #394: on a busy machine a tab shows no address for a moment while it loads, which is not a hop to

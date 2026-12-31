@@ -17,9 +17,14 @@ name, directly or through the proxy server your system is configured with.
 - Pages of the sites you allow, when `ssoxy web` on your computer asks for one. The extension
   opens the page in a background tab, waits for it to load, reads its HTML (and, when asked, the
   file the page links as its search description), passes them to that program and closes the
-  tab. When the page is at a captcha or sign-in address instead, the program can ask it to keep
-  that tab, bring it to the front for you to answer, read it again, and close it after; the
-  extension closes a kept tab after six minutes in any case. While it reads, a browser rule on
+  tab. When the program reads a page for its text (`ssoxy web fetch`, or `ssoxy web website` on a
+  site with no definition) and one that is no web page (JSON, XML, plain text) was redrawn, by a
+  viewer extension of yours or by the browser itself, the extension also asks the site for that
+  address once more, with your cookies, and passes what it sends to the program. So such an address
+  is requested twice. It doesn't ask again after an error, and follows no redirect there. When the
+  page is at a captcha or sign-in address instead, the program can ask it to keep that tab, bring it
+  to the front for you to answer, read it again, and close it after; the extension closes a kept tab
+  after six minutes in any case. While it reads, a browser rule on
   that tab blocks its top-level loads (a redirect, a script or a meta refresh) to any host the
   program didn't ask for, and the extension closes the tab unread. Three things still go out with
   your cookies: a load to a host the program asked for but you haven't allowed in the extension
@@ -81,8 +86,9 @@ after the extension updates, only those still in the ssoxy group. After the brow
 when tab numbers start over, it drops the list and closes nothing; the browser remembers which sites you
 allowed, and you can remove them from the same popup or from the browser's extension settings.
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read
-an allowed page, and makes no network requests besides loading that page and the search
-description it links.
+an allowed page, and makes no network requests besides loading that page, the search description it
+links, a redrawn response it asks for again (above), and the page's own request that a site
+definition or `ssoxy web probe` has it make again.
 
 ## The list of allowed sites
 

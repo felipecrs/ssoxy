@@ -413,9 +413,12 @@ impl Rendered {
     /// ellipsis of a page that hasn't built itself is no content. Kept by no cache, so the next
     /// read looks again.
     fn is_blank(&self) -> bool {
+        // A response body of `[]` or `{}` is an answer too.
+        let text = crate::page::is_text(&self.content_type);
         self.listed.0.is_empty()
             && self.products.0.is_empty()
-            && !self.doc.markdown.chars().any(char::is_alphanumeric)
+            && !(self.doc.markdown.chars())
+                .any(|c| c.is_alphanumeric() || text && !c.is_whitespace())
     }
 }
 
@@ -872,7 +875,8 @@ pub struct Fetched {
     /// Where the page ended up, after redirects.
     pub url: String,
     pub title: String,
-    /// This part of the page as Markdown.
+    /// This part of the page as Markdown. JSON and plain text come as their body instead, and an
+    /// address that acts on each request may be requested twice.
     pub content: String,
     /// The character where this part starts.
     pub start_index: usize,
@@ -1640,8 +1644,9 @@ impl<B: Browse> Web<B> {
             self.limits.check("GET", url)?;
         }
         let mut load = load;
-        // What a page fetches for ssoxy, its own request again or a linked file, can't be held to
-        // `paths`: it isn't asked to. A site's `page_request` then reads the page's HTML instead.
+        // What a page fetches for ssoxy, its own request again, a linked file or a redrawn
+        // response, can't be held to `paths`: it isn't asked to. A site's `page_request` then reads
+        // the page's HTML instead.
         if carries && self.limits.path_scoped(host) {
             if load.probe_request.is_some() {
                 let why = "a probe's `request` could read outside its `paths`".to_owned();
@@ -1649,6 +1654,7 @@ impl<B: Browse> Web<B> {
             }
             load.page_request = None;
             load.linked = None;
+            load.body = false;
         }
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
@@ -2989,6 +2995,7 @@ impl<B: Browse> Web<B> {
         let backend = self.sites.backend(url);
         let load = Load {
             ready: self.sites.ready(url),
+            body: true,
             ..Load::default()
         };
         let (doc, page) = self
@@ -2999,7 +3006,15 @@ impl<B: Browse> Web<B> {
                 let drop = (self.sites.product_page(&p.url))
                     .and_then(|s| s.product.as_ref())
                     .map_or(&[][..], |d| &d.drop);
-                let doc = markdown::convert(&p.html, &p.url, extract, drop);
+                let doc = match &p.body {
+                    // No web page to convert: the answer is the body.
+                    Some(body) => markdown::Doc {
+                        title: String::new(),
+                        markdown: body.clone(),
+                        hollow: false,
+                    },
+                    None => markdown::convert(&p.html, &p.url, extract, drop),
+                };
                 let found = doc.markdown.chars().count() > 1500;
                 (Some(doc), Ok(found))
             })
@@ -4727,6 +4742,8 @@ pub(crate) mod tests {
         pub(crate) vetted: Mutex<Vec<bool>>,
         /// What each load waits for (`Load::ready`).
         readies: Mutex<Vec<Option<String>>>,
+        /// Whether each load asked for the body as it was sent (`Load::body`).
+        bodies: Mutex<Vec<bool>>,
         /// Whether each load asked for the browser in front (`Load::front`).
         fronts: Mutex<Vec<bool>>,
         /// What the quiet client gets, with no session, for a site the extension refuses, by
@@ -4761,6 +4778,7 @@ pub(crate) mod tests {
             lock(&self.loads).push((host.to_owned(), self.via));
             lock(&self.vetted).push(load.vetted);
             lock(&self.readies).push(load.ready.clone());
+            lock(&self.bodies).push(load.body);
             lock(&self.fronts).push(load.front);
             lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
@@ -9654,6 +9672,35 @@ pub(crate) mod tests {
         );
         // Only the home page loaded.
         assert_eq!(loads(&w), [("evil.test".to_owned(), Via::Own)]);
+    }
+
+    #[tokio::test]
+    async fn fetch_answers_a_response_that_is_no_web_page_with_its_body() {
+        let url = "https://api.test/reviews";
+        // What the DOM holds, as a viewer drew it, is left aside. `[]` is an answer too.
+        for body in [r#"{"country":"AU"}"#, "[]"] {
+            let page = Page {
+                content_type: "application/json".into(),
+                body: Some(body.into()),
+                ..Page::from_html(url, "<main>country : AU</main>")
+            };
+            let w = web_user(vec![("api.test", page)]);
+            let got = w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+            assert_eq!(got.content, body);
+            assert_eq!(*lock(&w.browser.bodies), [true]);
+        }
+        // A host with `paths` is asked for nothing more.
+        let mut config = ssoxy_core::settings::Config::default();
+        let paths = vec!["/reviews".to_owned()];
+        let limit = ssoxy_core::limits::Limit {
+            paths,
+            ..Default::default()
+        };
+        config.limits.insert("api.test".into(), limit);
+        let w = web_user(vec![("api.test", Page::from_html(url, "<pre>words</pre>"))])
+            .with_limits(ssoxy_core::limits::Limits::of(&config));
+        w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+        assert_eq!(*lock(&w.browser.bodies), [false]);
     }
 
     #[tokio::test]
