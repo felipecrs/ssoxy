@@ -38,6 +38,10 @@ Two settings decide it, and they are about different things:
   `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
   extension versions. When the extension runs in more than one browser, `--browser`, the config
   file's `web.browser` or its `browser` picks one.
+  A browser runs background tabs at the lowest priority, so on a busy computer a read could time
+  out. On Windows 11 22H2 or later, ssoxy raises your browser's background tabs to normal priority
+  while it reads a page, and puts them back after (not if the helper is killed mid-read)
+  ([ADR 0100](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0100-raise-background-tabs-while-reading.md)).
 - `cookies` or `capture`: **ssoxy's own browser**, behind [a quiet fetch](#the-quiet-fetch),
   with your session copied in for the sites you allowed, started without a window on the first
   request that needs it, on a new temporary profile that ssoxy deletes

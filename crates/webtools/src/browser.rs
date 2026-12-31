@@ -1705,8 +1705,8 @@ async fn holding<T: Send + 'static>(
 /// extension takes for that: so when the address shows a page of its own, it is read once more
 /// (`read(true)`). Never otherwise: a redirect would be loaded twice with the session. One that only
 /// a signed-in visit gets looks like a page from here, and still is (PRIVACY.md).
-// TODO: remove the second read once `MIN_EXTENSION` (crates/extension/src/protocol.rs) is a release
-// whose extension waits for the address, as https://github.com/felipecrs/ssoxy/issues/394 asks.
+// TODO: remove the second read once `MIN_EXTENSION` (crates/extension/src/protocol.rs) reaches
+// 0.18.0, the first release whose extension waits for the address.
 async fn read_tab<F: Future<Output = Result<Value>>>(
     mut read: impl FnMut(bool) -> F,
     landing: impl Future<Output = Option<Landing>>,

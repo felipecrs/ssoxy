@@ -427,6 +427,15 @@ other methods:
   supports (the `chromium` and `brave` snaps, and the `com.google.Chrome`, `com.microsoft.Edge`,
   `com.brave.Browser` and `org.chromium.Chromium` Flatpaks): any other snap or Flatpak app runs as
   the same user, so it could listen in its own folder and pass the same-user check.
+- On Windows the host changes another process's priority. While a page is read, it raises the
+  processes that the browser which started it holds in the background (idle class with EcoQoS) to
+  the normal class, and puts them back when no read is left. A host that is killed, or panics,
+  mid-read can't put them back: they stay at the normal class until the browser changes them or
+  they exit. It opens only that browser's child
+  processes, with the right to query them and set their priority, not to read or write their memory,
+  and raises only those that run the browser's own executable.
+  This covers your other background tabs too, for those seconds
+  ([ADR 0100](docs/adr/0100-raise-background-tabs-while-reading.md)).
 - When `ssoxy web` asks for a site the extension isn't allowed on, the extension keeps the site's name
   (never an address) in the browser's session storage for a day, in memory only, so the popup can
   list it under "Requested by ssoxy" with one click to allow it ([ADR 0049](docs/adr/0049-wait-for-the-allow.md)).

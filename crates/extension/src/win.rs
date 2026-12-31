@@ -1,8 +1,21 @@
-//! Windows: the registry key that points a browser at the host manifest. The current user's SID, the
-//! pipe only this user can open and the owner check a client makes are in `ssoxy-endpoint`.
+//! Windows: the registry key that points a browser at the host manifest, the browser that started
+//! the host and the priority of its background tabs. The current user's SID, the pipe only this
+//! user can open and the owner check a client makes are in `ssoxy-endpoint`.
 pub use ssoxy_endpoint::{PipeSecurity, UserSid, check_owner};
 use ssoxy_endpoint::{check, wide};
-use std::{ffi::OsStr, io, os::windows::ffi::OsStringExt, path::PathBuf, ptr};
+use std::{
+    collections::HashMap,
+    ffi::OsStr,
+    io,
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::PathBuf,
+    ptr,
+    time::Duration,
+};
+use tokio::sync::watch;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, INVALID_HANDLE_VALUE},
     System::{
@@ -15,8 +28,11 @@ use windows_sys::Win32::{
             RegGetValueW, RegSetKeyValueW,
         },
         Threading::{
-            GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-            QueryFullProcessImageNameW,
+            GetCurrentProcessId, GetPriorityClass, GetProcessInformation, IDLE_PRIORITY_CLASS,
+            NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, ProcessPowerThrottling,
+            QueryFullProcessImageNameW, SetPriorityClass,
         },
     },
 };
@@ -78,24 +94,140 @@ pub fn delete_registry(machine: bool, subkey: &str) -> io::Result<bool> {
     }
 }
 
-/// The executable of the browser that started this host. Windows starts a host through
+/// The browser that started this host: its process ID and executable. Windows starts a host through
 /// `cmd.exe /d /s /c "<host>"` unless the NativeHostsExecutablesLaunchDirectly policy says to start
 /// it directly (Chromium's `launch_context_win.cc`: the policy is off by default, and a host
 /// started by Brave Origin 159 here was a child of that cmd.exe), so this climbs past a `cmd.exe`.
 /// `None` when Windows won't say, such as for a process of another user.
-pub fn launcher_exe() -> Option<PathBuf> {
+pub fn launcher() -> Option<(u32, PathBuf)> {
     let parents = parents()?;
     // SAFETY: takes nothing.
     let mut pid = unsafe { GetCurrentProcessId() };
     // The host, the cmd.exe, the browser.
     for _ in 0..2 {
         pid = *parents.get(&pid)?;
-        let exe = image(pid)?;
+        let exe = image(&open(pid, 0)?)?;
         if !exe.file_name()?.eq_ignore_ascii_case("cmd.exe") {
-            return Some(exe);
+            return Some((pid, exe));
         }
     }
     None
+}
+
+/// The processes of the browser that runs `exe` as `browser` which [`Raised::raise`] put at the
+/// normal priority class, by ID. Chromium runs the renderer of a background tab at the idle class
+/// with EcoQoS (`Process::SetPriority` in its `base/process/process_win.cc`), so while every core is
+/// busy it gets almost no CPU and a read of the tab times out (ADR 0100).
+struct Raised {
+    browser: u32,
+    exe: PathBuf,
+    processes: HashMap<u32, OwnedHandle>,
+}
+
+impl Raised {
+    /// Raises the browser's children that Chromium holds in the background, those new since the
+    /// last call too.
+    fn raise(&mut self) {
+        let children = parents().into_iter().flatten();
+        for (pid, _) in children.filter(|&(_, parent)| parent == self.browser) {
+            // Looked at each time: a tab shown and hidden again is back at the idle class.
+            // Chromium's processes run its own executable. A child that runs another one is an app
+            // it started, an orphan whose parent's ID it now has, or what a shell that started the
+            // host runs.
+            if let Some(process) = open(pid, PROCESS_SET_INFORMATION)
+                && image(&process)
+                    .is_some_and(|exe| exe.as_os_str().eq_ignore_ascii_case(&self.exe))
+                && background_class(&process) == Some(IDLE_PRIORITY_CLASS)
+                && set_class(&process, NORMAL_PRIORITY_CLASS)
+            {
+                self.processes.insert(pid, process);
+            }
+        }
+    }
+
+    /// Puts back what [`Raised::raise`] took, except where Chromium has set the process since: with
+    /// its default features it takes EcoQoS off a tab it shows, and that one stays as it is.
+    fn lower(&mut self) {
+        for (_, process) in self.processes.drain() {
+            if background_class(&process) == Some(NORMAL_PRIORITY_CLASS) {
+                set_class(&process, IDLE_PRIORITY_CLASS);
+            }
+        }
+    }
+}
+
+impl Drop for Raised {
+    fn drop(&mut self) {
+        self.lower();
+    }
+}
+
+/// Keeps the background processes of the browser `browser` raised while `pages` counts a page
+/// request under way, and puts them back when it counts none, or when this is dropped. With no
+/// browser to look at, it waits for ever.
+pub async fn raise_while(mut pages: watch::Receiver<usize>, browser: Option<(u32, PathBuf)>) {
+    let Some((browser, exe)) = browser else {
+        return std::future::pending().await;
+    };
+    let mut raised = Raised {
+        browser,
+        exe,
+        processes: HashMap::new(),
+    };
+    loop {
+        if *pages.borrow_and_update() == 0 {
+            raised.lower();
+            if pages.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        raised.raise();
+        // A load starts renderers of its own, which Chromium puts in the background at once.
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            changed = pages.changed() => if changed.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// The priority class of `process` when it has EcoQoS on, which Chromium, with its default
+/// features, sets on a process it holds in the background (Windows 11 22H2 and later) and on no
+/// other.
+fn background_class(process: &OwnedHandle) -> Option<u32> {
+    let mut state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: 0,
+        StateMask: 0,
+    };
+    // SAFETY: the buffer is the structure the class asks for, and its size is given.
+    let read = unsafe {
+        GetProcessInformation(
+            process.as_raw_handle(),
+            ProcessPowerThrottling,
+            (&raw mut state).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    };
+    let eco = state.ControlMask & state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
+    // SAFETY: the handle is open while `process` is.
+    (read != 0 && eco).then(|| unsafe { GetPriorityClass(process.as_raw_handle()) })
+}
+
+fn set_class(process: &OwnedHandle, class: u32) -> bool {
+    // SAFETY: the handle is open while `process` is.
+    unsafe { SetPriorityClass(process.as_raw_handle(), class) != 0 }
+}
+
+/// A handle on process `pid` with `access` besides the right to ask about it.
+fn open(pid: u32, access: u32) -> Option<OwnedHandle> {
+    // SAFETY: a handle Windows returns is this process's to close, which `OwnedHandle` does.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | access, 0, pid);
+        (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle))
+    }
 }
 
 /// Each process's parent, by ID, as of now.
@@ -120,19 +252,115 @@ fn parents() -> Option<std::collections::HashMap<u32, u32>> {
     }
 }
 
-/// The executable `pid` runs, if Windows says.
-fn image(pid: u32) -> Option<PathBuf> {
-    // SAFETY: the handle is closed after the one query that uses it, into a buffer whose length
-    // the call is given.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return None;
+/// The executable `process` runs, if Windows says.
+fn image(process: &OwnedHandle) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: the handle is open, and the call is given the buffer's length.
+    let done = unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
+    };
+    (done != 0).then(|| std::ffi::OsString::from_wide(&buf[..len as usize]).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use windows_sys::Win32::System::Threading::SetProcessInformation;
+
+    /// A child of this process, as a browser's renderer is of the browser.
+    struct Renderer(Child, OwnedHandle);
+
+    impl Renderer {
+        /// One at the idle class, with EcoQoS when `eco`: with it, as Chromium leaves a tab in the
+        /// background.
+        fn idle(eco: bool) -> Self {
+            Self::of(&["cmd", "/d", "/c", "pause"], eco)
         }
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let done = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len);
-        CloseHandle(process);
-        (done != 0).then(|| std::ffi::OsString::from_wide(&buf[..len as usize]).into())
+
+        fn of(command: &[&str], eco: bool) -> Self {
+            let child = Command::new(command[0])
+                .args(&command[1..])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let process = open(child.id(), PROCESS_SET_INFORMATION).unwrap();
+            assert!(set_class(&process, IDLE_PRIORITY_CLASS));
+            let renderer = Self(child, process);
+            renderer.eco(eco);
+            renderer
+        }
+
+        fn eco(&self, on: bool) {
+            let speed = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+            let state = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: if on { speed } else { 0 },
+                StateMask: if on { speed } else { 0 },
+            };
+            // SAFETY: the structure is the one the class takes, and its size is given.
+            let set = unsafe {
+                SetProcessInformation(
+                    self.1.as_raw_handle(),
+                    ProcessPowerThrottling,
+                    (&raw const state).cast(),
+                    size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+                )
+            };
+            assert_ne!(set, 0, "{}", io::Error::last_os_error());
+        }
+
+        fn class(&self) -> u32 {
+            // SAFETY: the handle is open while `self` is.
+            unsafe { GetPriorityClass(self.1.as_raw_handle()) }
+        }
+
+        async fn until(&self, class: u32) {
+            for _ in 0..200 {
+                if self.class() == class {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("still at class {:#x}, not {class:#x}", self.class());
+        }
+    }
+
+    impl Drop for Renderer {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[tokio::test]
+    async fn background_renderers_are_raised_while_a_page_is_read_and_then_given_back() {
+        let (hidden, shown) = (Renderer::idle(true), Renderer::idle(true));
+        // Idle for a reason of its own, not Chromium's background.
+        let other = Renderer::idle(false);
+        // Another program the browser started.
+        let app = Renderer::of(&["findstr", "x"], true);
+        let pages = watch::Sender::new(0);
+        // `cmd` stands for the browser's executable.
+        let browser = (std::process::id(), image(&hidden.1).unwrap());
+        let task = tokio::spawn(raise_while(pages.subscribe(), Some(browser)));
+        pages.send_replace(1);
+        hidden.until(NORMAL_PRIORITY_CLASS).await;
+        shown.until(NORMAL_PRIORITY_CLASS).await;
+        assert_eq!(other.class(), IDLE_PRIORITY_CLASS);
+        assert_eq!(app.class(), IDLE_PRIORITY_CLASS);
+        // Chromium shows a tab: it takes EcoQoS off, and the class is its own from then.
+        shown.eco(false);
+        pages.send_replace(0);
+        hidden.until(IDLE_PRIORITY_CLASS).await;
+        assert_eq!(shown.class(), NORMAL_PRIORITY_CLASS);
+        // A host that exits mid-read gives the priority back too.
+        pages.send_replace(1);
+        hidden.until(NORMAL_PRIORITY_CLASS).await;
+        task.abort();
+        let _ = task.await;
+        assert_eq!(hidden.class(), IDLE_PRIORITY_CLASS);
     }
 }
