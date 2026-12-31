@@ -305,7 +305,8 @@ pub const READ_WITHIN: Duration = Duration::from_secs(100);
 /// Reads the session for `target` from `source`. When the extension refuses the site until the
 /// user allows it ([`CookieSource::refused_until_allowed`]) and `attended` (somebody can be asked:
 /// see [`crate::ask::attended`], and not under `--ask never`), the call waits as `ssoxy web` does:
-/// it tells the user once, on stderr, and reads again every [`POLL`], and goes on with the same call
+/// it tells the user once, on stderr, brings their browser to the front
+/// ([`CookieSource::load_in_front`]), and reads again every [`POLL`], and goes on with the same call
 /// the moment the extension serves the site. After [`ANSWER_WITHIN`] (less, under [`WAIT_ENV`]) it
 /// ends with the refusal, `site_not_allowed`. Unattended it fails at once, as before. Nothing here
 /// clicks Allow: only the user can.
@@ -329,9 +330,14 @@ async fn load_within(
     let mut told = false;
     loop {
         let (s, t) = (source.clone(), target.clone());
-        let read = tokio::task::spawn_blocking(move || s.load(&t))
-            .await
-            .context("cookie read task panicked")?;
+        // Only the look that may tell the user brings their browser forward, not each one.
+        let front = attended && !told;
+        let read = tokio::task::spawn_blocking(move || match front {
+            true => s.load_in_front(&t),
+            false => s.load(&t),
+        })
+        .await
+        .context("cookie read task panicked")?;
         let Err(e) = read else { return read };
         if !attended || !source.refused_until_allowed(&e) {
             return Err(e);
@@ -721,6 +727,8 @@ mod tests {
     struct Refusing {
         looks: std::sync::atomic::AtomicUsize,
         allowed_at: Option<usize>,
+        /// The looks that asked for the browser to come forward, by number.
+        in_front: std::sync::Mutex<Vec<usize>>,
     }
 
     #[derive(Debug)]
@@ -747,6 +755,12 @@ mod tests {
             }
         }
 
+        fn load_in_front(&self, target: &Url) -> Result<Found> {
+            let next = 1 + self.looks.load(std::sync::atomic::Ordering::SeqCst);
+            self.in_front.lock().unwrap().push(next);
+            self.load(target)
+        }
+
         fn refused_until_allowed(&self, e: &anyhow::Error) -> bool {
             e.is::<Refused>()
         }
@@ -758,6 +772,7 @@ mod tests {
         let source = Arc::new(Refusing {
             looks: 0.into(),
             allowed_at,
+            in_front: Default::default(),
         });
         let dynamic: Arc<dyn CookieSource> = source.clone();
         let target = Url::parse("https://a.test/").unwrap();
@@ -765,6 +780,23 @@ mod tests {
         let read = load_waiting(&dynamic, &target, attended).await;
         let looks = source.looks.load(std::sync::atomic::Ordering::SeqCst);
         (read, looks, start.elapsed())
+    }
+
+    /// Only the look that tells the user brings the browser forward (ADR 0103), and none when
+    /// nobody can be asked.
+    #[tokio::test(start_paused = true)]
+    async fn only_the_first_look_of_a_wait_brings_the_browser_forward() {
+        for (attended, want) in [(true, vec![1]), (false, vec![])] {
+            let source = Arc::new(Refusing {
+                looks: 0.into(),
+                allowed_at: Some(3),
+                in_front: Default::default(),
+            });
+            let dynamic: Arc<dyn CookieSource> = source.clone();
+            let target = Url::parse("https://a.test/").unwrap();
+            let _ = load_waiting(&dynamic, &target, attended).await;
+            assert_eq!(*source.in_front.lock().unwrap(), want, "{attended}");
+        }
     }
 
     /// The user allows the site 7 s in: the call looks at 0, 2, 4, 6 and 8 s, and goes on at 8 s.
@@ -792,6 +824,7 @@ mod tests {
         let dynamic: Arc<dyn CookieSource> = Arc::new(Refusing {
             looks: 0.into(),
             allowed_at: None,
+            in_front: Default::default(),
         });
         let target = Url::parse("https://a.test/").unwrap();
         let start = tokio::time::Instant::now();

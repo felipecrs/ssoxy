@@ -74,7 +74,7 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `tool` | each call of an MCP tool of `ssoxy mcp` with no site | `tool`, `task`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
 | `dropped` | `ssoxy mcp` with no site, when a [task](#dropped) is stopped or given up before your host read its result | `tool`, `task`, `client`, `host`, `site`, `why` |
 | `unread` | `ssoxy web` and `ssoxy mcp`, when a page of a site you haven't allowed couldn't be read with [no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) either, so the call ended as `site_not_allowed` | `command`, `host`, `why` (such as `a captcha or bot check`; left out when it was never tried) |
-| `check` | `ssoxy web` and `ssoxy mcp`, when a page they read showed a [captcha or bot check](/web/errors/#when-a-check-shows-up) for you to answer in your browser (an action's is on its `action` line) | `command`, `host` |
+| `check` | `ssoxy web` and `ssoxy mcp`, when a page they read, or a tab [an action](/web/actions/) stopped in, showed a [captcha or bot check](/web/errors/#when-a-check-shows-up) for you to answer in your browser | `command`, `host` |
 | `download` | each file [`download`](/web/download/) saved, from the command line or the MCP tool | `url` (without its query), `host`, `size`, `session` |
 | `action` | [an action](/web/actions/) | see below |
 

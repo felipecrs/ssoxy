@@ -2,7 +2,7 @@
 //! could be done to now, the plan the user confirms, and the confirmed run in a browser tab. The
 //! recipes, guards, confirmation text and audit log are in [`crate::actions`]; this is where they
 //! meet the site catalog and the browser.
-use super::{Web, lock, note, said};
+use super::{Web, check_passed, lock, note, said};
 use crate::act::Acts;
 use crate::actions::confirm::{Plan, Plans};
 use crate::actions::guard::{self, Halt, Snapshot};
@@ -298,7 +298,8 @@ impl<B: Acts> Web<B> {
     /// Runs a plan the user confirmed, in a tab of the browser the plan names, until `stop`.
     /// When an item stops at a page the user can answer in their own browser (a captcha, a
     /// sign-in, a page the recipe hands to them), ssoxy waits there for them as for any page
-    /// (see [`Web::wait_for_user`]), then runs that item and the rest once more.
+    /// (see [`Web::wait_for_user`]), then runs that item and the rest once more. An item that
+    /// has clicked waits only where the host can ask them.
     pub async fn act(
         &self,
         plan: &Plan,
@@ -349,11 +350,13 @@ impl<B: Acts> Web<B> {
         let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop, None).await;
         // ssoxy's own browser has the user's session only where a page asked for it: at a
         // sign-in, copied from their browser for the action's origins, that item and the rest
-        // run once more, as a page load does after a sign-in wall.
+        // run once more, as a page load does after a sign-in wall. An item that has clicked
+        // doesn't run again by itself: the session is copied for the next call, which asks.
         if via == Via::Own
             && let Some(i) = results.iter().position(needs_user)
             && signed_out(&mut tab, recipe).await
             && self.seed_origins(recipe, true).await
+            && results[i].clicked.is_none()
         {
             let before = Some(&results[i]);
             let rest =
@@ -362,11 +365,18 @@ impl<B: Acts> Web<B> {
         }
         let (mut leave, mut hold) = (false, None);
         if let Some(i) = results.iter().position(needs_user) {
-            match self.wait_in_tab(&mut tab, s, recipe, stop).await {
+            let clicked = results[i].clicked.is_some();
+            match self.wait_in_tab(&mut tab, s, recipe, clicked, stop).await {
                 Ok(held) => {
                     let again = &plan.items[i..];
                     let before = Some(&results[i]);
                     let rest = crate::actions::act(&job, again, &mut tab, log, stop, before).await;
+                    // A check met going on reaches the user too, in the answer (ADR 0109).
+                    if rest.iter().any(needs_user)
+                        && let Some(host) = check_at(&mut tab, recipe).await
+                    {
+                        self.check_reached(&host);
+                    }
                     results.splice(i.., rest);
                     hold = Some(held);
                 }
@@ -413,12 +423,14 @@ impl<B: Acts> Web<B> {
     /// Waits in `tab` for the user to answer what stopped it, when it is theirs to answer there:
     /// a captcha, a sign-in or a page the recipe hands to them, in their own browser. The tab's
     /// hold, to release once the action is done with it, when the user answered and the tab is
-    /// back on the action's sites with nothing in the way.
+    /// back on the action's sites with nothing in the way. `clicked`: the item it stopped has
+    /// clicked, or may have.
     async fn wait_in_tab(
         &self,
         tab: &mut B::Tab,
         site: &Site,
         recipe: &Action,
+        clicked: bool,
         stop: &CancellationToken,
     ) -> Result<u64, Unanswered> {
         // Off the action's origins, the guard stopped the tab before that page loaded: there is
@@ -429,15 +441,27 @@ impl<B: Acts> Web<B> {
         }
         let page = tab.read().await.map_err(Unanswered::said)?;
         let name = &site.name;
-        let what = match guard::settled(recipe, &page) {
+        let halt = guard::settled(recipe, &page);
+        let check = halt == Some(Halt::Challenge);
+        let what = match halt {
             Some(Halt::Challenge) => format!("{name} shows a captcha or bot check"),
             Some(Halt::SignIn) => format!("{name} wants you to sign in"),
             Some(Halt::Wall(why)) => format!("{name} needs you: {why}"),
             // Paying or a page off the action's origins: never waited for.
             _ => return Err(Unanswered::untold()),
         };
+        let asks = super::ASK.try_with(|_| ()).is_ok();
         // No one to ask: the item stops, and the tab closes with the action.
-        if super::ASK.try_with(|_| ()).is_err() && !self.attended {
+        if !asks && !self.attended {
+            return Err(Unanswered::untold());
+        }
+        let host = page.url.host_str().unwrap_or_default();
+        // Once the item has clicked, only an answer in the host may rerun it: a page that cleared
+        // by itself would click again with nobody asked (ADR 0109).
+        if clicked && !asks {
+            if check {
+                self.check_reached(host);
+            }
             return Err(Unanswered::untold());
         }
         let held = self
@@ -445,65 +469,31 @@ impl<B: Acts> Web<B> {
             .hold(tab)
             .await
             .ok_or_else(Unanswered::untold)?;
-        let still = |p: &Snapshot| {
-            let halt = guard::settled(recipe, p);
-            matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
-        };
-        // Looks at the tab without reloading it: its address and the catalog's markers each
-        // time, and the whole page, as the action reads it, once the markers are clear or only
-        // a captcha's script set them off.
-        let deadline = tokio::time::Instant::now() + super::ANSWER_WITHIN;
-        // Judged as webtools judges any wait (`Web::watch`), with the action's own read and
-        // guard in place of the catalog's: a captcha's script with no widget leaves it to the
-        // whole page, read again only once that look changes. A clear look is read every time:
-        // a sign-in the recipe's own mark shows may end with the look just as it was.
-        let watch = async {
-            let mut read_for: Option<(String, String, String, String)> = None;
-            while tokio::time::Instant::now() + super::POLL < deadline {
-                tokio::time::sleep(super::POLL).await;
-                let peeked = self
-                    .browser
-                    .peek(held, Peek::Check(self.marks.clone()))
-                    .await;
-                let look = match peeked {
-                    Err(e) if e.is::<Gone>() => {
-                        return Err(Some("ssoxy lost the tab: the user closed it.".into()));
-                    }
-                    // A navigation in flight, as the user answers: look again.
-                    Err(_) => continue,
-                    Ok(look) => look,
-                };
-                let marked = self.marks.needs_user(&look);
-                // A widget, a sign-in or a consent page, wherever the user's answer took them.
-                if marked && !self.marks.by_captcha_html(&look) {
-                    continue;
-                }
-                // Off the action's sites: never read there. The user has the tab.
-                if !recipe.allows(&look.url) {
-                    match marked {
-                        true => continue,
-                        false => return Ok(()),
-                    }
-                }
-                let key = (look.url.to_string(), look.title, look.html, look.state);
-                // Only a captcha-marked look's key is kept: a clear one is read every time.
-                if read_for.as_ref() == Some(&key) {
-                    continue;
-                }
-                // A read that fails, a navigation in flight, leaves the look to read again.
-                if let Ok(p) = tab.read().await {
-                    if marked {
-                        read_for = Some(key);
-                    }
-                    if !still(&p) {
-                        return Ok(());
-                    }
+        let waiting = format!("Waiting for the user: {what}");
+        let wait = async {
+            // As for a page: a bot check may pass by itself (a proof of work), and only one that
+            // doesn't reaches the user (ADR 0109). Not once the item has clicked: going on by
+            // itself could click again, so the user is asked at once.
+            if check && !clicked {
+                let deadline = tokio::time::Instant::now() + self.grace;
+                match self.watch_tab(tab, held, recipe, deadline).await {
+                    Err(why) if why == super::late() => {}
+                    done => return done,
                 }
             }
-            Err(super::late())
+            if check {
+                self.check_reached(host);
+            }
+            let deadline = tokio::time::Instant::now() + super::ANSWER_WITHIN;
+            let watch = self.watch_tab(tab, held, recipe, deadline);
+            let got = self
+                .wait_for_user(held, &what, &waiting, deadline, watch)
+                .await;
+            if check && got.is_ok() {
+                check_passed(host);
+            }
+            got
         };
-        let waiting = format!("Waiting for the user: {what}");
-        let wait = self.wait_for_user(held, &what, &waiting, deadline, watch);
         let waited = tokio::select! {
             w = wait => w,
             () = stop.cancelled() => Err(Some("The run was cancelled.".into())),
@@ -536,6 +526,69 @@ impl<B: Acts> Web<B> {
                 })
             }
         }
+    }
+
+    /// Looks at the held tab, without reloading it, until nothing there needs the user any more
+    /// or `deadline` passes: its address and the catalog's markers each time, and the whole page,
+    /// as the action reads it, once the markers are clear or only a captcha's script set them off.
+    /// Judged as webtools judges any wait (`Web::watch`), with the action's own read and guard in
+    /// place of the catalog's: a captcha's script with no widget leaves it to the whole page,
+    /// read again only once that look changes. A clear look is read every time: a sign-in the
+    /// recipe's own mark shows may end with the look just as it was.
+    async fn watch_tab(
+        &self,
+        tab: &mut B::Tab,
+        held: u64,
+        recipe: &Action,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), Option<String>> {
+        let still = |p: &Snapshot| {
+            let halt = guard::settled(recipe, p);
+            matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
+        };
+        let mut read_for: Option<(String, String, String, String)> = None;
+        while tokio::time::Instant::now() + super::POLL <= deadline {
+            tokio::time::sleep(super::POLL).await;
+            let peeked = self
+                .browser
+                .peek(held, Peek::Check(self.marks.clone()))
+                .await;
+            let look = match peeked {
+                Err(e) if e.is::<Gone>() => {
+                    return Err(Some("ssoxy lost the tab: the user closed it.".into()));
+                }
+                // A navigation in flight, as the user answers: look again.
+                Err(_) => continue,
+                Ok(look) => look,
+            };
+            let marked = self.marks.needs_user(&look);
+            // A widget, a sign-in or a consent page, wherever the user's answer took them.
+            if marked && !self.marks.by_captcha_html(&look) {
+                continue;
+            }
+            // Off the action's sites: never read there. The user has the tab.
+            if !recipe.allows(&look.url) {
+                match marked {
+                    true => continue,
+                    false => return Ok(()),
+                }
+            }
+            let key = (look.url.to_string(), look.title, look.html, look.state);
+            // Only a captcha-marked look's key is kept: a clear one is read every time.
+            if read_for.as_ref() == Some(&key) {
+                continue;
+            }
+            // A read that fails, a navigation in flight, leaves the look to read again.
+            if let Ok(p) = tab.read().await {
+                if marked {
+                    read_for = Some(key);
+                }
+                if !still(&p) {
+                    return Ok(());
+                }
+            }
+        }
+        Err(super::late())
     }
 
     fn action_site(&self, id: &str) -> Result<&Site> {
@@ -724,6 +777,17 @@ impl Unanswered {
 async fn signed_out<T: Tab>(tab: &mut T, recipe: &Action) -> bool {
     let page = tab.read().await;
     page.is_ok_and(|p| guard::check(recipe, &p) == Some(Halt::SignIn))
+}
+
+/// The host of the bot check `tab` stands at, on the action's sites.
+async fn check_at<T: Tab>(tab: &mut T, recipe: &Action) -> Option<String> {
+    let url = tab.url().await.ok()?;
+    if !recipe.allows(&url) {
+        return None;
+    }
+    let page = tab.read().await.ok()?;
+    let check = guard::settled(recipe, &page) == Some(Halt::Challenge);
+    check.then(|| page.url.host_str().unwrap_or_default().to_owned())
 }
 
 /// The ids once each, in their order: an agent that names one twice gets it run once.
@@ -1445,6 +1509,8 @@ pub(crate) mod tests {
         challenge: std::sync::Mutex<Option<Vec<String>>>,
         /// It is ssoxy's own browser: the user's session comes in through `seed`.
         own: bool,
+        /// The tab's first click lands where it stops signed out.
+        stops_on_click: bool,
     }
 
     /// Signed in, clicked, where the user leaves the tab once signed in, where a click hands
@@ -1459,6 +1525,7 @@ pub(crate) mod tests {
         Arc<std::sync::atomic::AtomicUsize>,
         Option<usize>,
         Option<usize>,
+        bool,
     );
 
     impl SignInTab {
@@ -1506,6 +1573,9 @@ pub(crate) mod tests {
             Ok(self.page().url)
         }
         async fn click(&mut self, _: &Locate<'_>, _: Veto<'_>, _: bool) -> Result<Option<Halt>> {
+            if self.8 && !self.1 {
+                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
             self.1 = true;
             Ok(None)
         }
@@ -1579,6 +1649,7 @@ pub(crate) mod tests {
                 self.reads.clone(),
                 self.fail_read,
                 self.signs_in_after,
+                self.stops_on_click,
             ))
         }
         async fn close_tab(&self, _: SignInTab, hand_over: bool) {
@@ -1600,6 +1671,35 @@ pub(crate) mod tests {
         async fn ready(&self, _: Via) -> Result<()> {
             Ok(())
         }
+    }
+
+    /// A sign-in that shows only after the click copies the session there for the next call, and
+    /// the item doesn't run again by itself.
+    #[tokio::test(start_paused = true)]
+    async fn in_ssoxys_own_browser_a_clicked_item_does_not_run_again() {
+        let b = SignsIn {
+            own: true,
+            stops_on_click: true,
+            signed_in: Arc::new(true.into()),
+            ..SignsIn::default()
+        };
+        let w = Web::new(Arc::new(b), shop(false), &[])
+            .with_cookies(Arc::new(crate::tools::tests::Session));
+        let plan = w
+            .plan_action("shop", "save", &BTreeMap::new(), &[])
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let stop = CancellationToken::new();
+        let ran = w
+            .act(&plan, &acting, Confirmed::Form, None, &stop)
+            .await
+            .unwrap();
+        let outcome = &ran.results[0].outcome;
+        assert!(matches!(outcome, Outcome::NeedsUser { .. }), "{outcome:?}");
+        let held = w.browser.held.lock().unwrap().clone();
+        assert!(held.contains(&"seed".to_owned()), "{held:?}");
     }
 
     /// In ssoxy's own browser, a sign-in copies the user's session on the action's origins from
@@ -1962,6 +2062,117 @@ pub(crate) mod tests {
             .unwrap();
         let outcome = ran.results.into_iter().next().unwrap().outcome;
         (outcome, reads.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// ADR 0109: a bot check the user passes in an action's tab is logged, rests its host and is
+    /// said in the answer, as one a read meets. One that passes by itself is none of those, and
+    /// the user isn't asked.
+    #[tokio::test(start_paused = true)]
+    async fn a_bot_check_in_an_action_is_logged_when_it_reaches_the_user() {
+        for passes_by_itself in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join(ssoxy_core::log::FILE);
+            ssoxy_core::log::record_waits_to(log.clone(), "mcp");
+            let pace = dir.path().join("pace");
+            let b = SignsIn {
+                stops_at: Some("https://shop.test/captcha"),
+                // The third read is the first of the wait: the check passes right after it.
+                signs_in_after: passes_by_itself.then_some(3),
+                ..SignsIn::default()
+            };
+            let w = Web::new(Arc::new(b), shop(false), &[])
+                .attended(true)
+                .paced_in(pace.clone());
+            let plan = w
+                .plan_action("shop", "save", &BTreeMap::new(), &[])
+                .await
+                .unwrap();
+            let acting = Acting::new(dir.path().join("actions.jsonl"));
+            let stop = CancellationToken::new();
+            let ran = w
+                .act(&plan, &acting, Confirmed::Form, None, &stop)
+                .await
+                .unwrap();
+            assert!(
+                matches!(ran.results[0].outcome, Outcome::Done { .. }),
+                "{:?}",
+                ran.results
+            );
+            let asked = !passes_by_itself;
+            let fronted = (w.browser.held.lock().unwrap()).contains(&"front 7".to_owned());
+            assert_eq!(fronted, asked);
+            let logged = std::fs::read_to_string(&log).unwrap_or_default();
+            let line = r#"{"event":"check","at":"#;
+            assert_eq!(logged.contains(line), asked, "{logged}");
+            assert_eq!(crate::pace::resting(&pace, "shop.test").is_some(), asked);
+            let said = ran.warnings.join(" ");
+            assert_eq!(
+                said.contains("asked to pass a bot check on shop.test"),
+                asked,
+                "{said}"
+            );
+        }
+    }
+
+    /// Once the item has clicked, only an answer in the host reruns it: without one, a bot check
+    /// or a sign-in that could clear by itself leaves the item needing the user. A check is logged
+    /// either way, and so is one met on the run that follows a wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_clicked_item_reruns_only_on_an_answer() {
+        const CHECK: Option<&str> = Some("https://shop.test/captcha");
+        // Where the tab stops, whether it did before the click too, whether the host asks, then
+        // whether the item ends done, and the `check` lines.
+        for (stops_at, at_first, asks, done, checks) in [
+            (CHECK, false, false, false, 1),
+            (None, false, false, false, 0),
+            (CHECK, false, true, true, 1),
+            (CHECK, true, false, false, 2),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join(ssoxy_core::log::FILE);
+            ssoxy_core::log::record_waits_to(log.clone(), "mcp");
+            let b = SignsIn {
+                stops_at,
+                stops_on_click: true,
+                signed_in: Arc::new((!at_first).into()),
+                ..SignsIn::default()
+            };
+            let w = Web::new(Arc::new(b), shop(false), &[])
+                .attended(true)
+                .paced_in(dir.path().join("pace"));
+            let plan = w
+                .plan_action("shop", "save", &BTreeMap::new(), &[])
+                .await
+                .unwrap();
+            let acting = Acting::new(dir.path().join("actions.jsonl"));
+            let stop = CancellationToken::new();
+            let run = w.act(&plan, &acting, Confirmed::Form, None, &stop);
+            let ran = match asks {
+                true => {
+                    let user = Arc::new(crate::tools::tests::User {
+                        yes: true,
+                        asked: Default::default(),
+                    });
+                    crate::tools::ASK.scope(user, run).await
+                }
+                false => run.await,
+            }
+            .unwrap();
+            let case = format!("{stops_at:?} {at_first} {asks}");
+            let outcome = &ran.results[0].outcome;
+            assert_eq!(
+                matches!(outcome, Outcome::Done { .. }),
+                done,
+                "{case}: {outcome:?}"
+            );
+            // A tab is waited in only where an answer may rerun the item, or nothing was clicked.
+            let held = w.browser.held.lock().unwrap().clone();
+            let fronted = held.contains(&"front 7".to_owned());
+            assert_eq!(fronted, asks || at_first, "{case}: {held:?}");
+            let logged = std::fs::read_to_string(&log).unwrap_or_default();
+            let lines = logged.matches(r#"{"event":"check","at":"#).count();
+            assert_eq!(lines, checks, "{case}: {logged}");
+        }
     }
 
     /// The wait's first read fails, a navigation in flight, and the look stays the same: the

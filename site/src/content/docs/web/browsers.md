@@ -433,11 +433,6 @@ session with an error, when `web.quiet` is `false`, or when a proxy is set. If i
 asks none of this for an action's page or a site with `"browser": "user"`, and never follows a
 redirect into such a site.
 
-When the address answers a visitor with no session with a web page of its own, your browser reads
-it once more, since on a busy machine the extension can take a loading tab for a redirect. A
-redirect is then loaded twice when only your signed-in visit gets it, when only the first visit does
-(a one-time link), or when the page makes it with a script or a `<meta>`.
-
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
 the union of the paths they list gets your session, and a site there without a list adds none. So a site
 of your own on Google's host, such as Maps at `https://www.google.com/maps/search/{query}`, loads
@@ -473,7 +468,7 @@ see signed in. An agent can't change the list. Here the list is for ssoxy's own 
 `extension` your permission in the extension decides, and `allow` is not read, unless `render` is set:
 then both must allow a host. An agent with a shell can
 run `ssoxy allow add`, as it can edit any of your files; the MCP tools can't. When a host outside it sends ssoxy's own browser to a
-sign-in or consent page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
+sign-in page and your MCP host can ask you questions (form elicitation), ssoxy asks you whether
 that host may load with your session: **Allow once** (this tool call), **Always allow** (ssoxy
 adds it to `allow` in your config file, keeping its comments and layout, and uses it at once; that also lets `ssoxy run`,
 `mcp`, `request` and `cookies` read that host's cookies) or
@@ -482,13 +477,13 @@ anything the agent passes. Other hosts tell the agent to ask you, and so does HT
 from an API host doesn't.
 
 Where that question doesn't come (the host can't
-[ask you during the call](/web/errors/#when-a-check-shows-up), the page is a bot check or a 401, or
-you run `ssoxy web` yourself), ssoxy's [card](/reference/dialogs-and-notifications/#notifications) has an
+[ask you during the call](/web/errors/#when-a-check-shows-up), the page is a 401, or you run
+`ssoxy web` yourself), ssoxy's [card](/reference/dialogs-and-notifications/#notifications) has an
 **Allow** button that adds the host to `allow`, and the waiting call loads the page again. It shows
-when somebody can be asked and notifications are on. ssoxy copies your cookies when a page asks you
-to sign in or answers 401 or 403, so a bot check or consent page may show again after **Allow**.
-Under `extension` with `render`, a bot check brings no card and no hint to allow the host, which
-would copy nothing there: ssoxy says to drop `render`.
+when somebody can be asked and notifications are on. A bot check or a cookie-consent page brings no
+question, no card and no hint to allow the host: ssoxy copies your cookies only when a page asks you
+to sign in or answers 401 or 403, so **Allow** would change nothing there. ssoxy says to switch to
+the `extension` method, or, under `extension` with `render`, to drop `render`.
 
 ## Signed-in sites
 

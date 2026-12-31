@@ -35,6 +35,13 @@ mod promos;
 mod rewards;
 mod screenshot;
 
+/// What the answer says once the user has passed a bot check on `host` (ADR 0109).
+fn check_passed(host: &str) {
+    note(format!(
+        "The user was asked to pass a bot check on {host}: load it less for a while."
+    ));
+}
+
 /// Why a wait for the user ended without them.
 pub(crate) fn late() -> Option<String> {
     Some(format!(
@@ -2423,15 +2430,18 @@ impl<B: Browse> Web<B> {
             // Nor is `allow` the fix, as the rest would say for a host outside it.
             return f.into();
         }
-        if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
+        // Nor a consent page, and ssoxy's browser gets no session for either.
+        let unanswerable = matches!(e, Refusal::Challenge { .. } | Refusal::Consent { .. });
+        if unanswerable && self.browser.via() == Via::Own {
             // Under `extension` it is there because of `render`.
             let fix = match self.method {
                 "extension" => "drop `render` (`--render`, `web.render`)",
                 _ => "switch to the extension method",
             };
             f.user = Some(format!(
-                "a captcha or bot check on {} met ssoxy's own browser, which has no tab for you to \
-                 answer it in: {fix}, so the page loads in your browser, or use another source.",
+                "{} on {} met ssoxy's own browser, which has no tab for you to answer it in: {fix}, \
+                 so the page loads in your browser, or use another source.",
+                e.what(),
                 e.site()
             ));
         }
@@ -2477,15 +2487,13 @@ impl<B: Browse> Web<B> {
         }
         // Under the extension the page loaded in the user's browser with whatever session it has
         // there: nothing for ssoxy to switch to, and `allow` changes nothing.
-        // A bot check in ssoxy's browser under `extension` is `render`'s: it copies no session, so
-        // `allow` would change nothing.
-        let render_check = matches!(e, Refusal::Challenge { .. }) && self.method == "extension";
-        if walled != Walled::No
-            || !isolated
-            || !switches(&e)
-            || self.browser.via() == Via::User
-            || render_check
-        {
+        if walled != Walled::No || !isolated || !switches(&e) || self.browser.via() == Via::User {
+            return f.into();
+        }
+        // Nor does it for a bot check or a consent page in ssoxy's browser: no session is copied
+        // for one. Only a page no session reaches says more about it, under `cookies` or
+        // `capture`.
+        if unanswerable && (!permitted || self.method == "extension") {
             return f.into();
         }
         if permitted {
@@ -2510,15 +2518,11 @@ impl<B: Browse> Web<B> {
                  without the user's session."
             ),
         };
-        // Only where the user's session could change the answer: a sign-in or consent page, a
-        // 401, or a bot check, which a browser with its session usually passes. A bare 403 from
-        // an API host stays one with their session.
+        // Only where the user's session could change the answer: a sign-in page or a 401. A bare
+        // 403 from an API host stays one with their session.
         let session_helps = matches!(
             e,
-            Refusal::SignIn { .. }
-                | Refusal::Consent { .. }
-                | Refusal::Challenge { .. }
-                | Refusal::Denied { status: 401, .. }
+            Refusal::SignIn { .. } | Refusal::Denied { status: 401, .. }
         );
         // An action stays on its own origins: it never offers the user a wider session.
         if session_helps && !acting {
@@ -2549,7 +2553,7 @@ impl<B: Browse> Web<B> {
         });
         // The page needs the user's session and the user's list doesn't have the host: that is
         // what to fix first, and then to sign in if they aren't (the next call says so).
-        if matches!(e, Refusal::SignIn { .. } | Refusal::Consent { .. }) {
+        if matches!(e, Refusal::SignIn { .. }) {
             f.code = Code::SiteNotAllowed;
         }
         if session_helps {
@@ -2563,13 +2567,10 @@ impl<B: Browse> Web<B> {
     }
 
     /// Asks the user, through the MCP host, whether `host` may load with their session, when a
-    /// sign-in or consent page (`refused`) says it might help and they weren't asked yet. `None`
+    /// sign-in page (`refused`) says it might help and they weren't asked yet. `None`
     /// when not asked; else the hint for their answer, or [`Granted`] to load it again.
     async fn ask_allow(&self, host: &str, refused: Option<&Refusal>) -> Option<Result<String>> {
-        if !matches!(
-            refused,
-            Some(Refusal::SignIn { .. } | Refusal::Consent { .. })
-        ) {
+        if !matches!(refused, Some(Refusal::SignIn { .. })) {
             return None;
         }
         let ask = ASK.try_with(Arc::clone).ok()?;
@@ -2792,10 +2793,7 @@ impl<B: Browse> Web<B> {
             && (self.attended || ASK.try_with(|_| ()).is_ok());
         let host = url.host_str().unwrap_or_default();
         if check {
-            ssoxy_core::log::check(host);
-            if let Some(dir) = &self.pace_dir {
-                pace::checked(dir, host);
-            }
+            self.check_reached(host);
         }
         let full = tokio::time::Instant::now() + ANSWER_WITHIN;
         let deadline = answer_by().map_or(full, |at| full.min(at));
@@ -2817,10 +2815,7 @@ impl<B: Browse> Web<B> {
             .wait_for_user(tab, &what, &waiting, deadline, watch)
             .await;
         if check && got.is_ok() {
-            note(format!(
-                "The user was asked to pass a bot check on {host} before this page loaded: load \
-                 it less for a while."
-            ));
+            check_passed(host);
         }
         // The call ran out before the user's time did: the tab stays for them, and the next call
         // takes it up (ADR 0091). Only for a wait that ran out, not for a lost tab, nor with
@@ -2845,6 +2840,14 @@ impl<B: Browse> Web<B> {
             ));
         }
         got
+    }
+
+    /// Logs a bot check on `host` that reaches the user, and rests the host (ADR 0109).
+    fn check_reached(&self, host: &str) {
+        ssoxy_core::log::check(host);
+        if let Some(dir) = &self.pace_dir {
+            pace::checked(dir, host);
+        }
     }
 
     /// The tab to wait in for a check at `host`, given `tab`, the one this load holds: the one
@@ -5285,9 +5288,9 @@ pub(crate) mod tests {
     }
 
     /// An MCP host's user who answers the question with `yes`, and what they were asked.
-    struct User {
-        yes: bool,
-        asked: Mutex<Vec<String>>,
+    pub(super) struct User {
+        pub(super) yes: bool,
+        pub(super) asked: Mutex<Vec<String>>,
     }
 
     impl Ask for User {
@@ -5450,8 +5453,9 @@ pub(crate) mod tests {
         on_screen(|s| assert_eq!(s.closed.len(), 1));
     }
 
-    /// A captcha page offers it too. A no earlier in the run, `--ask never` and nobody there
-    /// offer nothing.
+    /// A no earlier in the run, `--ask never` and nobody there offer nothing. Nor does a captcha
+    /// or a consent page: no session is copied for one, under `cookies` or `capture`, so
+    /// **Allow** would change nothing.
     #[tokio::test(start_paused = true)]
     async fn the_card_is_for_a_person_who_has_not_said_no() {
         use ssoxy_core::overlay::Event;
@@ -5465,14 +5469,21 @@ pub(crate) mod tests {
             let _ = w.fetch(url, Extract::Auto, 0, 100).await;
             on_screen(|s| s.shown.len())
         };
-        assert_eq!(shown(web_with_card(captcha()).0).await, 1);
-        let (w, _) = web_with_card(captcha());
+        assert_eq!(shown(web_with_card(intranet_signin()).0).await, 1);
+        let (w, _) = web_with_card(intranet_signin());
         w.decline(&["intranet.example".to_owned()]);
         assert_eq!(shown(w).await, 0);
-        let w = web_with_card(captcha()).0.ask_never(true);
+        let w = web_with_card(intranet_signin()).0.ask_never(true);
         assert_eq!(shown(w).await, 0);
-        let w = web_with_card(captcha()).0.attended(false);
+        let w = web_with_card(intranet_signin()).0.attended(false);
         assert_eq!(shown(w).await, 0);
+        let consent = || Page::from_html("https://consent.intranet.example/", "");
+        for method in ["cookies", "capture"] {
+            for page in [captcha(), consent()] {
+                let w = web_with_card(page).0.with_method(method);
+                assert_eq!(shown(w).await, 0, "{method}");
+            }
+        }
     }
 
     pub(crate) fn fixture(name: &str, url: &str) -> Page {
@@ -11580,7 +11591,7 @@ pub(crate) mod tests {
         // What to fix first: the host isn't in the user's list. Signing in comes after.
         assert_eq!(f.code, Code::SiteNotAllowed);
         assert!(f.user.unwrap().contains("`allow`"));
-        // A bot check: a browser with the user's session usually passes it.
+        // A bot check: ssoxy copies no session for one, so there is nothing to allow.
         let page = Page {
             title: "Just a moment...".into(),
             ..Page::from_html("https://www.reclameaqui.com.br/empresa/x/", "")
@@ -11598,8 +11609,9 @@ pub(crate) mod tests {
         );
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!(f.code, Code::NeedsUser);
+        let said = f.user.as_deref().unwrap_or_default();
         assert!(
-            f.user.as_deref().unwrap_or_default().contains("`allow`"),
+            said.contains("switch to the extension method") && !said.contains("allow"),
             "{f:?}"
         );
         assert!(!f.agent.unwrap().contains("engine"));
@@ -11749,16 +11761,39 @@ pub(crate) mod tests {
             user(Via::User, "extension").await,
             "open shop.test in your own browser and answer its captcha or bot check."
         );
-        // Nor is `allow` the fix for a host outside it: a bot check copies no session.
-        let w = web_with(Via::Own, Fake::default()).with_method("extension");
+        // A consent page is the same, and no session is copied for it either.
+        let w = web_with(Via::Own, Fake::default()).with_method("cookies");
+        let consent = Refusal::Consent {
+            site: "shop.test".into(),
+            url: "https://consent.shop.test/".into(),
+        };
         let failed = w
-            .refused(check(), "shop.test", true, false, Walled::No, None, false)
+            .refused(consent, "shop.test", true, false, Walled::No, None, false)
             .await;
-        let said = Failure::of(&failed).user.unwrap();
+        let failed = Failure::of(&failed);
+        assert_eq!(failed.code, Code::NeedsUser);
+        let said = failed.user.unwrap();
         assert!(
-            said.contains("drop `render`") && !said.contains("allow add"),
+            said.starts_with("a cookie-consent page on shop.test met ssoxy's own browser")
+                && !said.contains("allow add"),
             "{said}"
         );
+        // Nor is `allow` the fix for a host outside it: a bot check copies no session.
+        for (method, fix) in [
+            ("cookies", "switch to the extension method"),
+            ("capture", "switch to the extension method"),
+            ("extension", "drop `render`"),
+        ] {
+            let w = web_with(Via::Own, Fake::default()).with_method(method);
+            let failed = w
+                .refused(check(), "shop.test", true, false, Walled::No, None, false)
+                .await;
+            let said = Failure::of(&failed).user.unwrap();
+            assert!(
+                said.contains(fix) && !said.contains("allow add"),
+                "{method}: {said}"
+            );
+        }
     }
 
     /// One engine, or one store, that needs the user's browser, in a catalog of its own.

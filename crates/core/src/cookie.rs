@@ -197,6 +197,12 @@ pub trait CookieSource: Send + Sync + 'static {
         false
     }
 
+    /// [`load`](CookieSource::load) for the look that tells the user of a wait: a browser that
+    /// refuses the site may come to the front, where it asks for the click (ADR 0103).
+    fn load_in_front(&self, target: &Url) -> Result<Found> {
+        self.load(target)
+    }
+
     /// Whether `e`, a failed [`load`](CookieSource::load), is the browser refusing the site until
     /// the user allows it there: a command that somebody can be asked then waits for the click
     /// and reads again, as `ssoxy web` does (ADR 0049, [`crate::allow::load_waiting`]).
