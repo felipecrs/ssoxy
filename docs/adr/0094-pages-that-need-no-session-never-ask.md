@@ -46,6 +46,18 @@ the code, a refused page got no answer without the session when:
 8. **[`limits`](0092-read-only-hosts-and-paths.md) hold for these reads too**, though they carry no
    session: under the extension every page load is checked, before it and where it ended.
 
+## Amendment: a page that isn't there is an answer (2026-12-31, [#470](https://github.com/felipecrs/ssoxy/issues/470))
+
+Point 4 said a 404 is no answer, as a private page answers it to a visitor with no session. A guessed
+or mistyped address then asked the user to allow its site, only to answer HTTP 404 all the same (seen
+on a store: four clicks, and a plain GET had already answered 404). So a 404 or 410 that no mark
+questions is now the answer, with a page that says nothing as much as with one. It is a failure of
+the load itself, not of `fetch`, so no reader of results turns it into an empty list: searches and
+a stay's page fail the same way. The failure says the page was read without the user's
+session and to ask them to allow the site if it should exist, which keeps the private-page case one
+call away: `request_access`, then the same call again. A 401, 403, 429 or
+5xx still asks, as before.
+
 ## The guard, and why a proxy
 
 The quiet client checks addresses in its own resolver. A browser resolves names itself, so a check

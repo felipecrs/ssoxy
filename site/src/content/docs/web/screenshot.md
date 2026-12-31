@@ -1,6 +1,6 @@
 ---
 title: Take a screenshot
-description: "ssoxy web screenshot saves a picture of a page or of one element of it, or an <svg> chart or icon as SVG, taken in a browser ssoxy starts without a window, with your session where fetch would use it."
+description: "ssoxy web screenshot saves a picture of a page or of one element of it, or an <svg> chart or icon as SVG, taken in a browser ssoxy starts without a window, with your session only where a page asks you to sign in."
 sidebar:
   order: 10
 ---
@@ -106,9 +106,17 @@ Chromium-based browser installed (Chrome, Edge, Brave, Brave Origin, Chromium or
   nothing changes: the page loads in the browser `fetch` would use, the same checks apply, and your
   session is copied in where `fetch` would copy it (a host in `allow`, at a sign-in page).
 - With `extension` and no `render`, only this tool starts a browser of its own: the one
-  `--browser` or the config names when it is Chromium-based, else the first installed. Your session
-  comes through the extension, for a site you allowed in its popup and have in `allow`; any other
-  page loads with no session. Every other tool still loads its pages in your browser.
+  `--browser` or the config names when it is Chromium-based, else the first installed. As above, your
+  session is copied in only at a sign-in page: it comes through the extension, for a site you allowed
+  in its popup and have in `allow`. Every other tool still loads its pages in your browser.
+
+So under `extension` with no `render`, a picture can differ from what `fetch` reads: `fetch` loads the
+page in your browser, signed in, and a page that shows a signed-out visitor another price asks nobody
+to sign in. A picture with no copy of your session says so in `warnings`, with why. Take a price, a
+tax or an account detail from `fetch` then. ssoxy doesn't copy your cookies before a page loads: a
+site that rotates its session token, such as
+[Grafana](/recipes/mcp-servers/grafana/#session-token-rotation), can sign your browser out when a
+second one uses the same session.
 
 An address of this machine or your network, such as a development server on `localhost` or your
 router's page, is pictured only when its host is in [`allow`](/reference/configuration/#allowed-sites):
@@ -122,7 +130,9 @@ entry by its address: a Google Shopping address (`/search` with `udm=28`) is Sho
 and a Google search address is Google's, which has no mark.
 
 A captcha, a sign-in page or a consent page is `needs_user`, as for `fetch`: ssoxy never answers one,
-and takes no picture of it. As for `fetch`, a page with a long body of text (over 1,500 characters) is
+and takes no picture of it. A captcha met with `extension` and no `render` is in the browser ssoxy
+started, which has no tab to answer it in, so there is no picture: `fetch` reads the page in your
+browser, where you can answer one. As for `fetch`, a page with a long body of text (over 1,500 characters) is
 not taken for one that only asks, so a long consent notice over an article is pictured as it shows. A page that answers an error (a 404, a 500) is pictured, with a warning:
 what it shows is what a person would see.
 
