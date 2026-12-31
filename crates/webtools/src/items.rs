@@ -62,6 +62,10 @@ pub struct Hit {
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Product {
     pub title: String,
+    /// Which of the product's variants this is, by its options (`Green, small`) or its offer's
+    /// name, where the page lists each apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     /// The lowest price a buyer can pay now, in `currency`: with a cash discount (PIX) when the
     /// store shows one. Absent when the store shows none, never 0.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -569,6 +573,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         cashback: None,
         effective_price: None,
         title,
+        variant: i.remove("variant"),
         price: price.as_ref().map(|p| p.0),
         no_price,
         card_price,

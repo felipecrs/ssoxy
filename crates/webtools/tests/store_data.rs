@@ -107,3 +107,81 @@ fn a_links_variant_and_a_session_id_in_its_path() {
         ]
     );
 }
+
+/// A product's variant, price, availability and URL.
+type Variant<'a> = (Option<&'a str>, Option<f64>, Option<&'a str>, &'a str);
+
+fn variants(found: &[items::Product]) -> Vec<Variant<'_>> {
+    found
+        .iter()
+        .map(|p| {
+            let availability = p.availability.as_deref();
+            (p.variant.as_deref(), p.price, availability, p.url.as_str())
+        })
+        .collect()
+}
+
+#[test]
+fn a_product_groups_variants_are_each_a_product() {
+    let url = "https://store.example/coat";
+    let got = products(url, "product-variants.html");
+    assert_eq!(
+        variants(&got),
+        [
+            (
+                Some("small, Green"),
+                Some(39.99),
+                Some("InStock"),
+                "https://store.example/coat?size=small&color=green"
+            ),
+            // Variants the page picks by script share its URL, and stay apart.
+            (Some("small, light blue"), Some(39.99), Some("InStock"), url),
+            (
+                Some("large, light blue"),
+                Some(49.99),
+                Some("BackOrder"),
+                url
+            ),
+        ]
+    );
+    // What the group says of them all.
+    assert!(
+        got.iter()
+            .all(|p| p.rating == Some(4.5) && p.reviews == Some(12))
+    );
+}
+
+#[test]
+fn a_products_offers_that_say_which_they_are_are_each_a_product() {
+    let url = "https://store.example/adapter";
+    let listed = |offers: &str| {
+        let html = format!(
+            r#"<script type="application/ld+json">{{"@type": "Product", "name": "Adapter",
+                 "url": "{url}", "offers": {offers}}}</script>"#
+        );
+        let (found, _) = sites::described(&Page::from_html(url, html));
+        items::products(found, "store", Default::default()).0
+    };
+    let got = listed(
+        r#"{"@type": "AggregateOffer", "priceCurrency": "BRL", "lowPrice": 10, "offers": [
+             {"name": "UK plug", "price": 10, "availability": "https://schema.org/InStock"},
+             {"name": "EU plug", "price": 12, "url": "/adapter?plug=eu",
+              "availability": "https://schema.org/OutOfStock"}]}"#,
+    );
+    assert_eq!(
+        variants(&got),
+        [
+            (Some("UK plug"), Some(10.0), Some("InStock"), url),
+            (
+                Some("EU plug"),
+                Some(12.0),
+                Some("OutOfStock"),
+                "https://store.example/adapter?plug=eu"
+            ),
+        ]
+    );
+    assert!(got.iter().all(|p| p.currency.as_deref() == Some("BRL")));
+    // Offers that don't say what tells them apart, as two prices of one product, are one product.
+    let got = listed(r#"[{"price": 10}, {"price": 12}]"#);
+    assert_eq!(variants(&got), [(None, Some(10.0), None, url)]);
+}

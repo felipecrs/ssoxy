@@ -2318,11 +2318,16 @@ pub fn described(page: &Page) -> (Vec<Item>, Vec<Item>) {
     // A product page's product often gives no URL: it is the page's.
     let product = |v: &Value| {
         let mut item = read(v, PRODUCT);
+        for (field, key) in [("variant", schema::VARIANT), ("id", schema::ID)] {
+            if let Some(value) = v.get(key).and_then(Value::as_str) {
+                item.insert(field.into(), value.into());
+            }
+        }
         item.entry("url".into())
             .or_insert_with(|| page.url.to_string());
         item
     };
-    let products = schema::objects(&doc, "Product");
+    let products = schema::products(&doc);
     let listed = schema::listed(&doc);
     (
         products.iter().map(product).collect(),
