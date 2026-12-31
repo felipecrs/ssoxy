@@ -1532,7 +1532,7 @@ impl<B: Browse> Web<B> {
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = boxed(|| self.visit_as(&at, load.clone(), backend, &read, own.clone(), host));
-            let got = in_time(at.as_str(), got).await;
+            let got = in_time(at.as_str(), got, self.browser.computer()).await;
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
             let went = (got.as_ref().err())
@@ -3037,7 +3037,8 @@ impl<B: Browse> Web<B> {
         // The call that loads it may have more time than this one, or none set.
         // shortcut: one that joined late gets the loader's `timed_out` with time of its own left;
         // it loads anew when called again.
-        in_time(&key.0, async { got.await.clone().map_err(Into::into) }).await
+        let got = async { got.await.clone().map_err(Into::into) };
+        in_time(&key.0, got, self.browser.computer()).await
     }
 
     async fn rendered(
@@ -4326,8 +4327,13 @@ fn goes_on(once: &str, left: Duration) -> String {
 }
 
 /// `load`, of the page at `url`, given up when the running call has to answer (ADR 0091):
-/// `timed_out` then, so a search of many keeps what did load. A task and a command have no limit.
-async fn in_time<T>(url: &str, load: impl Future<Output = Result<T>>) -> Result<T> {
+/// `timed_out` then, so a search of many keeps what did load, with what `computer` says ssoxy sees
+/// (asked only then: ADR 0107). A task and a command have no limit.
+async fn in_time<T>(
+    url: &str,
+    load: impl Future<Output = Result<T>>,
+    computer: impl Future<Output = Option<ssoxy_extension::Computer>>,
+) -> Result<T> {
     let Ok(call) = CALL.try_with(Arc::clone) else {
         return load.await;
     };
@@ -4348,7 +4354,7 @@ async fn in_time<T>(url: &str, load: impl Future<Output = Result<T>>) -> Result<
          before your MCP host gives up: its tab was slow or stuck, or behind other loads",
         ssoxy_core::allow::READ_WITHIN.as_secs()
     ));
-    Err(f.host(host).into())
+    Err(f.host(host).seeing(computer.await).into())
 }
 
 /// A future built and boxed in a frame of its own. A debug build gives a future built where it is
