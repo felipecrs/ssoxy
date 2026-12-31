@@ -100,8 +100,6 @@ struct Group {
     by: Vec<String>,
     /// Its `name` and `aggregateRating`.
     said: Map<String, Value>,
-    /// It lists more than one variant, so each needs telling apart.
-    several: bool,
 }
 
 impl Group {
@@ -123,8 +121,7 @@ impl Group {
         if let Some(v) = group.get("aggregateRating") {
             said.insert("aggregateRating".into(), rating(v));
         }
-        let several = group.get("hasVariant").is_some_and(|v| list(v).len() > 1);
-        Self { by, said, several }
+        Self { by, said }
     }
 }
 
@@ -151,9 +148,9 @@ fn small(v: &Value) -> bool {
 }
 
 /// `p`, a variant of `group`: with the group's name and rating where it sells something and has
-/// none, and labeled by its values of the properties the group `variesBy`, or else, among
-/// several, by a name of its own or its `sku`. A variant sold on another page is only its `url`
-/// there, so it gets no name and isn't listed.
+/// none, and labeled by its values of the properties the group `variesBy`, or else by its `sku`
+/// (its name is the title already). A variant sold on another page is only its `url` there, so it
+/// gets no name and isn't listed.
 fn variant(mut p: Value, group: &Group) -> Value {
     let Some(o) = p.as_object_mut() else { return p };
     if o.contains_key("offers") {
@@ -164,13 +161,11 @@ fn variant(mut p: Value, group: &Group) -> Value {
     let options: Vec<_> = (group.by.iter())
         .filter_map(|k| name_of(o.get(k).or_else(|| additional(o, k))?))
         .collect();
-    let own = |name: &String| group.said.get("name").and_then(Value::as_str) != Some(name);
     let label = match options.is_empty() {
         false => Some(options.join(", ")),
-        true if group.several => (o.get("name").and_then(name_of).filter(own))
-            .or_else(|| name_of(o.get("sku").or_else(|| o.get("offers")?.get("sku"))?))
+        true => (o.get("sku").and_then(name_of))
+            .or_else(|| o.get("offers")?.get("sku").and_then(name_of))
             .map(|s| cut(&s)),
-        true => None,
     };
     if let Some(label) = label {
         o.insert(VARIANT.into(), label.into());
