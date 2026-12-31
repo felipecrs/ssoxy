@@ -104,6 +104,16 @@ fn lab() -> (u16, Hits) {
                         kind = "application/json";
                         let want = format!("{host} {path}");
                         let asked = log.lock().unwrap().iter().filter(|h| **h == want).count();
+                        // A refusal, and second answers unlike the one the page shows.
+                        match path.split_once('?').map_or("", |(_, q)| q) {
+                            "no" => status = "403 Forbidden",
+                            "hop" if asked > 1 => {
+                                status = "302 Found";
+                                extra = "Location: /json?target\r\n".into();
+                            }
+                            "other" if asked > 1 => kind = "text/html",
+                            _ => {}
+                        }
                         format!(r#"{{"text":"<b> & é","asked":{asked}}}"#)
                     }
                     "/xml" => {
@@ -1049,15 +1059,15 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(leaks, Vec::<String>::new(), "a read reached another host");
 }
 
-/// #465: a JSON viewer extension of the user's redraws the page, and Chrome redraws XML itself: the
-/// read brings the response as it was sent.
+/// #465: a JSON viewer extension of the user's redraws the page, and Chrome redraws XML itself: a
+/// read that asks for it (`body`) brings the response as it was sent.
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn a_redrawn_json_page_is_read_as_sent() {
     let Some(lab) = start().await else { return };
     let read = r##"
-  const read = async (path) => {
-    const r = await readPage(`BASE/${path}`, { scope: ["127.0.0.1"] });
+  const read = async (path, body = true) => {
+    const r = await readPage(`BASE/${path}`, { scope: ["127.0.0.1"], body });
     return { body: r.page.body, tree: html(r).includes("viewer-tree") };
   };
 "##;
@@ -1084,8 +1094,11 @@ async fn a_redrawn_json_page_is_read_as_sent() {
         "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["viewer.js"] }],
     });
     std::fs::write(viewer.path().join("manifest.json"), manifest.to_string()).unwrap();
-    let redraw = "if (document.contentType === 'application/json') \
-        document.body.innerHTML = '<div class=viewer-tree><span>country</span>:<span>\"AU\"</span></div>';";
+    // Draws a tree in the page's place, or, for `?styled`, adds only a style beside its `pre`.
+    let redraw = "if (location.search === '?styled') \
+            document.body.append(Object.assign(document.createElement('style'), { textContent: 'pre { color: red }' })); \
+        else if (document.contentType === 'application/json') \
+            document.body.innerHTML = '<div class=viewer-tree><span>country</span>:<span>\"AU\"</span></div>';";
     std::fs::write(viewer.path().join("viewer.js"), redraw).unwrap();
     let params = json!({ "path": viewer.path() });
     let loaded = lab.mux.call("Extensions.loadUnpacked", params, None, WAIT);
@@ -1105,6 +1118,57 @@ async fn a_redrawn_json_page_is_read_as_sent() {
             "again": { "body": sent(4), "tree": true },
         }),
         "{redrawn:#}"
+    );
+
+    // Nothing is asked again when the read didn't ask for the body, the status refused, or only a
+    // style is new; a second answer that redirects or is of another type is not the page's.
+    let guarded = lab
+        .run(&format!(
+            "{read} return {{ unasked: await read('json?unasked', false), no: await read('json?no'), \
+             styled: await read('json?styled'), hop: await read('json?hop'), other: await read('json?other') }};"
+        ))
+        .await;
+    let none = |tree: bool| json!({ "body": null, "tree": tree });
+    assert_eq!(
+        guarded,
+        json!({
+            "unasked": none(true),
+            "no": none(true),
+            "styled": none(false),
+            "hop": none(true),
+            "other": none(true),
+        }),
+        "{guarded:#}"
+    );
+    let asked = |query: &str| {
+        let want = format!("127.0.0.1 /json?{query}");
+        lab.hits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|h| **h == want)
+            .count()
+    };
+    let queries = ["unasked", "no", "styled", "hop", "other", "target"];
+    assert_eq!(queries.map(asked), [1, 1, 1, 2, 2, 0]);
+
+    // An answer too large with the body goes without it, and only one too large anyway fails.
+    let sized = lab
+        .run(
+            r##"
+  const [saved, sent] = [port, []];
+  port = { postMessage: (m) => sent.push(m) };
+  reply(1, { page: { html: "h", body: "x".repeat(MAX_ANSWER) } }, "read");
+  reply(2, { page: { html: "x".repeat(MAX_ANSWER), body: "b" } }, "read");
+  port = saved;
+  return { sent: sent.map((m) => [m.id, m.type, m.code ?? null, m.page?.body ?? null]) };
+"##,
+        )
+        .await;
+    assert_eq!(
+        sized,
+        json!({ "sent": [[1, "read", null, null], [2, "error", "too_large", null]] }),
+        "{sized:#}"
     );
 }
 

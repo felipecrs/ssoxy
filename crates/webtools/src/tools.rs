@@ -2890,6 +2890,7 @@ impl<B: Browse> Web<B> {
         let backend = self.sites.backend(url);
         let load = Load {
             ready: self.sites.ready(url),
+            body: true,
             ..Load::default()
         };
         let (doc, page) = self
@@ -4636,6 +4637,8 @@ pub(crate) mod tests {
         pub(crate) vetted: Mutex<Vec<bool>>,
         /// What each load waits for (`Load::ready`).
         readies: Mutex<Vec<Option<String>>>,
+        /// Whether each load asked for the body as it was sent (`Load::body`).
+        bodies: Mutex<Vec<bool>>,
         /// What the quiet client gets, with no session, for a site the extension refuses, by
         /// host: for a load that says it may (`Load::anonymous`) and needs no scripts.
         anonymous: HashMap<&'static str, Page>,
@@ -4668,6 +4671,7 @@ pub(crate) mod tests {
             lock(&self.loads).push((host.to_owned(), self.via));
             lock(&self.vetted).push(load.vetted);
             lock(&self.readies).push(load.ready.clone());
+            lock(&self.bodies).push(load.body);
             lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
                 lock(&self.shots).push((**shoot).clone());
@@ -9357,6 +9361,7 @@ pub(crate) mod tests {
             let w = web_user(vec![("api.test", page)]);
             let got = w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
             assert_eq!(got.content, body);
+            assert_eq!(*lock(&w.browser.bodies), [true]);
         }
     }
 
