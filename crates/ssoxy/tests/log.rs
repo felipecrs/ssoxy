@@ -1,7 +1,6 @@
 //! `ssoxy log` and what commands write to the local log (ADR 0044), through the real binary with a
 //! home of its own: nothing here starts a browser, asks anyone or opens a page.
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
@@ -216,61 +215,5 @@ fn ssoxy_log_says_when_the_log_is_off() {
     assert_eq!(
         std::fs::read_to_string(home.log()).unwrap().lines().count(),
         1
-    );
-}
-
-/// The server says of each task whose result the host never read when it ends: `ssoxy mcp` holds
-/// `until_end` while it serves.
-#[test]
-fn a_task_left_unread_when_the_server_ends_is_logged() {
-    let home = Home::new();
-    let config = home.dir.path().join("config.jsonc");
-    std::fs::write(&config, r#"{ "method": "cookies" }"#).unwrap();
-    let mut server = Command::new(BIN)
-        .args(["mcp", "--browser", "chrome"])
-        .env("SSOXY_HOME", home.dir.path())
-        .env("SSOXY_CONFIG", &config)
-        .env_remove("SSOXY_SHIM")
-        .env("SSOXY_NO_OPEN", "1")
-        .env("SSOXY_NOTIFY", "never")
-        .env("SSOXY_ASK", "never")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    // The question goes to the host, through a task that waits for the answer.
-    let call = serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {
-            "name": "request_access",
-            "arguments": { "urls": ["https://new.example/"] },
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
-                "io.modelcontextprotocol/clientCapabilities": {
-                    "elicitation": { "form": {} },
-                    "extensions": { "io.modelcontextprotocol/tasks": {} },
-                },
-            },
-        },
-    });
-    let mut stdin = server.stdin.take().unwrap();
-    writeln!(stdin, "{call}").unwrap();
-    let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let got: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(got["result"]["resultType"], "task", "{got}");
-    drop(stdin);
-    server.wait().unwrap();
-    let dropped = home.entries(&["--event", "dropped", "--client", "test"]);
-    let dropped = dropped["entries"].as_array().unwrap();
-    assert_eq!(dropped.len(), 1, "{dropped:#?}");
-    assert_eq!(dropped[0]["task"], got["result"]["taskId"]);
-    assert_eq!(
-        dropped[0]["why"],
-        "the server ended before the host read its result"
     );
 }

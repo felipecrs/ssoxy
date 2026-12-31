@@ -423,6 +423,23 @@ mod tests {
         );
     }
 
+    /// SEP-2663: under 2025-11-25 the extension a host declares enables no task.
+    #[tokio::test(start_paused = true)]
+    async fn an_older_host_that_declares_tasks_gets_none() {
+        let server = server_over(crate::tools::tests::captcha_web(), unused_log());
+        let mut host = TestHost::serve(server, json!({}));
+        let initialize = json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": { "extensions": { "io.modelcontextprotocol/tasks": {} } },
+            "clientInfo": { "name": "test", "version": "1" },
+        });
+        host.ask("initialize", initialize).await;
+        host.notify("notifications/initialized", json!({})).await;
+        let got = host.ask("tools/call", google()).await;
+        assert_ne!(got["resultType"], "task", "{got}");
+        assert_eq!(got["isError"], false, "{got}");
+    }
+
     /// #478: the question whether a site may load with the user's session is asked on the call
     /// itself (`input_required`), never from a task. Closed is no "no"; a "no" is one, and isn't
     /// asked about again.

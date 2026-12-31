@@ -19,7 +19,7 @@ use rmcp::model::{
     CallToolResult, CancelledNotificationParam, ClientResult, ContentBlock, ElicitRequest,
     ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema, EnumSchema, ErrorData,
     GetSkillRequestParams, GetSkillResult, Icon, JsonObject, ListResourcesResult, ListSkillsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ReadResourceRequestParams,
+    PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams,
     ReadResourceResponse, RequestId, ServerRequest,
 };
 use rmcp::service::{ElicitationMode, PeerRequestOptions, RequestContext};
@@ -1282,9 +1282,14 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         request: rmcp::model::CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        // The extension is not defined before 2026-07-28, where declaring it enables nothing
+        // (SEP-2663).
         if context
-            .client_capabilities()
-            .is_some_and(|c| c.supports_tasks())
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
+            && context
+                .client_capabilities()
+                .is_some_and(|c| c.supports_tasks())
         {
             return self.tasked(request, context).await;
         }
@@ -1839,7 +1844,7 @@ mod tests {
     }
 
     impl TestHost {
-        fn serve<B: Acts + 'static>(server: Server<B>, meta: Value) -> TestHost {
+        pub(super) fn serve<B: Acts + 'static>(server: Server<B>, meta: Value) -> TestHost {
             use rmcp::ServiceExt as _;
             use tokio::io::AsyncBufReadExt as _;
             let (to, server_in) = tokio::io::duplex(1 << 20);

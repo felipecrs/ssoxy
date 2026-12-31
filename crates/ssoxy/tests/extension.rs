@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 use ssoxy_core::testkit as common;
 use ssoxy_extension::{MIN_EXTENSION, PROTOCOL, encode, read_frame};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -1744,5 +1744,71 @@ fn web_never_asks_the_extension_for_a_host_outside_allow_when_it_renders_in_its_
     assert!(
         sent.iter().all(|m| m["type"] != "cookies"),
         "sent: {sent:?}"
+    );
+}
+
+/// The server says of each task whose result the host never read when it ends: `ssoxy mcp` holds
+/// `until_end` while it serves. The task here is a call that waits on another call's load of the
+/// same page, which the extension never answers.
+#[test]
+fn a_task_left_unread_when_the_server_ends_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let ep = endpoint(&dir);
+    let mut ext = FakeExtension::connect(&ep, Some("chrome"));
+    ext.recv(); // ready
+    let config = dir.path().join("config.jsonc");
+    std::fs::write(&config, "{}").unwrap();
+    let mut server = Command::new(BIN)
+        .args(["mcp", "--browser", "chrome"])
+        .env("SSOXY_ENDPOINT", &ep)
+        .env("SSOXY_HOME", dir.path())
+        .env("SSOXY_CONFIG", &config)
+        .env_remove("SSOXY_SHIM")
+        .env("SSOXY_NO_OPEN", "1")
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = server.stdin.take().unwrap();
+    for id in [1, 2] {
+        let call = json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {
+                "name": "fetch",
+                "arguments": { "url": "https://example.test/" },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                    "io.modelcontextprotocol/clientCapabilities": {
+                        "extensions": { "io.modelcontextprotocol/tasks": {} },
+                    },
+                },
+            },
+        });
+        writeln!(stdin, "{call}").unwrap();
+    }
+    // The call that joins the other's load turns into a task ten seconds later.
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let got: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(got["result"]["resultType"], "task", "{got}");
+    drop(stdin);
+    server.wait().unwrap();
+    ext.disconnect();
+    let log = std::fs::read_to_string(dir.path().join("log.jsonl")).unwrap();
+    let lines = log
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let dropped: Vec<Value> = lines.filter(|l| l["event"] == "dropped").collect();
+    assert_eq!(dropped.len(), 1, "{log}");
+    assert_eq!(dropped[0]["task"], got["result"]["taskId"]);
+    assert_eq!(
+        dropped[0]["why"],
+        "the server ended before the host read its result"
     );
 }

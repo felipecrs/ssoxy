@@ -38,7 +38,8 @@ says whether a task's `inputRequests` can be shown. It only says the client SHOU
   [MRTR](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)), for hosts
   that take tasks too. The question comes before there is anything to make a task of, and the
   extension says a server should resolve such questions first. `run_action` already did this.
-- Hosts older than 2026-07-28, which take no tasks, are asked as before.
+- Hosts older than 2026-07-28 are asked as before. They take no tasks: the extension is not defined
+  for them (SEP-2663), so ssoxy makes none even when one declares it.
 
 A host on 2026-07-28 takes no request from a server during a call (rmcp 3.16.0 refuses one,
 `enforce_outbound_request`, and fills no `peer_info`, so ssoxy sees no elicitation mode there). So
