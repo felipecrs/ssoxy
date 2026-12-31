@@ -59,6 +59,10 @@ pub enum Command {
         /// The most characters to print.
         #[arg(long, default_value_t = mcp::MAX_LENGTH)]
         max_length: usize,
+        /// Print the account and delivery blocks too, which ssoxy leaves out on Amazon.com.br,
+        /// AliExpress, Mercado Livre and Google, and on sites whose file marks them `private`.
+        #[arg(long)]
+        show_private: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -441,6 +445,10 @@ pub struct Look {
     /// browser's own scheme.
     #[arg(long, value_enum)]
     theme: Option<Theme>,
+    /// Show the account and delivery blocks, which are blank on Amazon.com.br, AliExpress,
+    /// Mercado Livre and Google, and on sites whose file marks them `private`.
+    #[arg(long)]
+    show_private: bool,
 }
 
 impl Look {
@@ -454,6 +462,7 @@ impl Look {
             width: self.width,
             height: self.height,
             theme: self.theme,
+            show_private: self.show_private,
         }
     }
 }
@@ -776,6 +785,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             extract,
             start_index,
             max_length,
+            show_private,
             out,
         } => {
             Box::pin(async move {
@@ -783,7 +793,8 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                     ExtractArg::Auto => Extract::Auto,
                     ExtractArg::Page => Extract::Page,
                 };
-                let got = Box::pin(web.fetch(&url, extract, start_index, max_length)).await?;
+                let got = web.fetch_showing(&url, extract, start_index, max_length, show_private);
+                let got = Box::pin(got).await?;
                 answer(&out, &got)
             })
             .await

@@ -146,6 +146,10 @@ one), a Grafana dashboard 12, and one panel of it 25.
 
 ## What it leaves out
 
+- On Amazon.com.br, AliExpress, Mercado Livre, Google and sites whose file says
+  [`private`](/web/sites/), the account menu and the delivery address are blank, so your name and
+  city don't reach the agent. `--show-private` (`show_private`) shows them. This reaches open
+  shadow roots, not frames. Other sites show as they are.
 - It doesn't click or type. It scrolls only to bring an element of `--selector` into view, and
   through a page for `--full-page`, both of which the page sees.
 - A selector finds elements of the page itself, not those inside a frame or a shadow root. Neither
