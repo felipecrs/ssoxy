@@ -4823,6 +4823,8 @@ pub(crate) mod tests {
         /// The extension gives each read in the user's browser this answer, an error of its own
         /// `(code, text)`, as when it hangs or a tab stalls.
         says: Option<(&'static str, &'static str)>,
+        /// The host of the extension that `says` that sees the session locked (ADR 0107).
+        locked: bool,
         /// The user's browser fails to load anything.
         broken: bool,
         /// The user's browser fails with this, as when neither the extension nor DevTools can
@@ -5003,7 +5005,11 @@ pub(crate) mod tests {
                 return Err(f.into());
             }
             if let Some((code, error)) = self.says.filter(|_| theirs) {
-                let reply = serde_json::json!({ "type": "error", "code": code, "error": error });
+                let mut reply =
+                    serde_json::json!({ "type": "error", "code": code, "error": error });
+                if self.locked {
+                    reply["computer"] = serde_json::json!({ "locked": true });
+                }
                 ssoxy_extension::answered(reply, "read the page")?;
             }
             let theirs = match self.via {
@@ -10206,6 +10212,18 @@ pub(crate) mod tests {
         let w = new(hung, HashMap::new());
         let e = w.fetch(url, Extract::Auto, 0, 1000).await.err().unwrap();
         assert_eq!(Failure::of(&e).code, Code::TimedOut, "{e:#}");
+        // With what its host saw, and the advice that follows from it (ADR 0107).
+        let locked = Fake {
+            says: Some(hung),
+            locked: true,
+            ..Fake::default()
+        };
+        let e = web_with(Via::User, locked)
+            .fetch(url, Extract::Auto, 0, 1000)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!((f.code, f.retry_after_s), (Code::TimedOut, None), "{f}");
+        assert!(f.message.contains("the session is locked"), "{f}");
         // A tab that stalled is one page's trouble in a browser that answers: not read elsewhere.
         let stalled = (
             "read_failed",
