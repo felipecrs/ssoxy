@@ -1132,7 +1132,11 @@ impl Drop for Running {
 impl<B: Acts + 'static> Server<B> {
     /// What the log says of the call `request` asks for: the host of a `url` and the id of a
     /// `site`, and nothing else of its arguments.
-    fn named(&self, request: &rmcp::model::CallToolRequestParams) -> tasks::Named {
+    fn named(
+        &self,
+        request: &rmcp::model::CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+    ) -> tasks::Named {
         let tool = request.name.to_string();
         let arg = |key: &str| {
             let value = request.arguments.as_ref()?.get(key)?;
@@ -1159,7 +1163,16 @@ impl<B: Acts + 'static> Server<B> {
         let tool = known(self.tool_router.has_route(&tool), tool);
         let site =
             arg("site").map(|site| known(self.web.sites().iter().any(|s| s.id == site), site));
-        tasks::Named { tool, host, site }
+        // The client names itself, and may say anything: cut.
+        let client = context
+            .client_info()
+            .map(|i| ssoxy_core::log::clip(&i.name, 40));
+        tasks::Named {
+            tool,
+            host,
+            site,
+            client,
+        }
     }
 
     /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
@@ -1174,11 +1187,12 @@ impl<B: Acts + 'static> Server<B> {
         let at = jiff::Timestamp::now();
         let began = std::time::Instant::now();
         let _running = Running::start(&self.calls);
-        let tasks::Named { tool, host, site } = self.named(&request);
-        // The client names itself, and may say anything: cut.
-        let client = context
-            .client_info()
-            .map(|i| ssoxy_core::log::clip(&i.name, 40));
+        let tasks::Named {
+            tool,
+            host,
+            site,
+            client,
+        } = self.named(&request, &context);
         let log = self.acting.log.path().to_owned();
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let got = self.tool_router.call(call).await;

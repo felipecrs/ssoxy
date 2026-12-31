@@ -6121,6 +6121,11 @@ pub(crate) mod tests {
         web_with(Via::Own, fake)
     }
 
+    /// From now on every look at a held tab hangs.
+    pub(crate) fn stick(w: &Web<Fake>) {
+        w.browser.stuck.store(true, Ordering::Relaxed);
+    }
+
     /// The tabs ssoxy let go of.
     pub(crate) fn released(w: &Web<Fake>) -> Vec<u64> {
         lock(&w.browser.released).clone()

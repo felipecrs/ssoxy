@@ -240,7 +240,7 @@ fn duration(v: &Value) -> String {
 /// The entries as a table, one line each, for a person: UTC times, and each value escaped for the
 /// terminal and cut short, since a line can hold what a page said.
 pub fn table(entries: &[Value]) -> String {
-    let rows: Vec<[String; 6]> = entries
+    let rows: Vec<[String; 7]> = entries
         .iter()
         .map(|v| {
             let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -255,12 +255,18 @@ pub fn table(entries: &[Value]) -> String {
                 host(v),
                 outcome(v),
                 duration(v),
+                text("task").to_owned(),
             ]
             .map(|cell| super::clip(&printable(&cell.replace('\n', " ")), 48))
         })
         .collect();
-    let head = ["AT (UTC)", "EVENT", "WHAT", "HOST", "OUTCOME", "TOOK"].map(String::from);
-    let widths: Vec<usize> = (0..6)
+    let head = [
+        "AT (UTC)", "EVENT", "WHAT", "HOST", "OUTCOME", "TOOK", "TASK",
+    ]
+    .map(String::from);
+    // A task's id, as a host's errors name it: a column only when a line has one.
+    let columns = 6 + usize::from(rows.iter().any(|r| !r[6].is_empty()));
+    let widths: Vec<usize> = (0..columns)
         .map(|i| {
             std::iter::once(&head)
                 .chain(&rows)
@@ -543,7 +549,16 @@ mod tests {
             }),
         ];
         let t = table(&rows);
-        assert!(!t.contains('\u{1b}'), "{t}");
+        assert!(!t.contains('\u{1b}') && !t.contains("TASK"), "{t}");
+        let task = "0b9c6a0e-1d2f-4c3b-9a8e-7f6d5c4b3a21";
+        let dropped = json!({
+            "event": "dropped", "at": "2026-12-01T01:02:05Z", "tool": "fetch", "task": task,
+        });
+        let with_task = table(&[dropped]);
+        assert!(
+            with_task.lines().next().unwrap().ends_with("TASK") && with_task.ends_with(task),
+            "{with_task}"
+        );
         let lines: Vec<&str> = t.lines().collect();
         assert!(lines[0].starts_with("AT (UTC)"), "{t}");
         assert!(lines[1].starts_with("2026-12-01 01:02:03  action"), "{t}");

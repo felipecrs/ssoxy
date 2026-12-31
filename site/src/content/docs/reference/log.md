@@ -16,7 +16,8 @@ ssoxy log --event tool --client claude-code --limit 0
 ssoxy log --host www.example.com --json
 ```
 
-`ssoxy log` needs no browser and no extension. It prints a table; `--json` prints the
+`ssoxy log` needs no browser and no extension. It prints a table, with a `TASK` column when an entry
+is about an MCP task, to find the one your host's error names; `--json` prints the
 [envelope](/reference/for-agents/) with each entry as it was written, so a script and an agent read
 the same thing as the file does. See [its flags](/reference/cli/).
 
@@ -71,7 +72,7 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `reload` | a running `ssoxy mcp`, with or without a site, that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `tool` | each call of an MCP tool of `ssoxy mcp` with no site | `tool`, `task`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
-| `dropped` | `ssoxy mcp` with no site, when a [task](#dropped) is stopped or given up before your host read its result | `tool`, `task`, `host`, `site`, `why` |
+| `dropped` | `ssoxy mcp` with no site, when a [task](#dropped) is stopped or given up before your host read its result | `tool`, `task`, `client`, `host`, `site`, `why` |
 | `unread` | `ssoxy web` and `ssoxy mcp`, when a page of a site you haven't allowed couldn't be read with [no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) either, so the call ended as `site_not_allowed` | `command`, `host`, `why` (such as `a captcha or bot check`; left out when it was never tried) |
 | `download` | each file [`download`](/web/download/) saved, from the command line or the MCP tool | `url` (without its query), `host`, `size`, `session` |
 | `action` | [an action](/web/actions/) | see below |
@@ -125,7 +126,7 @@ or a cookie.
 
 ### `dropped`
 
-A call that waits (on you, mostly) goes on as an MCP task, and your host asks for its result later. The server keeps that result for the task's time limit after the call ends, which the task announces as `ttlMs` (25 minutes with the three default search engines). A `dropped` line says why a result may be lost, in `why`:
+A call that waits (on you, mostly) goes on as an MCP task, and your host asks for its result later. The server keeps that result for the task's time limit after the call ends, which the task announces as `ttlMs` (25 minutes with the three default search engines). A `dropped` line says why a result may be lost, in `why`. A task gets one at most:
 
 | `why` | What happened |
 |-------|---------------|
