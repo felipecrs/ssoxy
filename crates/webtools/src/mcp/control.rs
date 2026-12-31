@@ -55,6 +55,11 @@ pub trait Machine: Send + Sync + 'static {
     /// The user's answer in ssoxy's own dialog, which closes after `wait`; `None` when none can
     /// show. Blocking.
     fn dialog(&self, heading: &str, text: &str, wait: Duration) -> Option<Answer>;
+    /// [`ssoxy_core::notify::tell`] that the user is needed: a line on stderr, and a desktop
+    /// notification when they have those on.
+    fn notify(&self, text: &str) {
+        ssoxy_core::notify::tell("needs you", text);
+    }
 }
 
 /// The real extension and dialogs.
@@ -625,6 +630,13 @@ impl<B: Acts + 'static> Server<B> {
         let here = control.attended || ASK.try_with(|_| ()).is_ok();
         let tell = if here { Tell::Front } else { Tell::Popup };
         may_read(control, &first, tell).await?;
+        if here {
+            // What brought the browser forward: nothing else may be on screen to say (ADR 0103).
+            control.machine.notify(&format!(
+                "Click Allow for {} in the ssoxy extension, in your browser.",
+                names(&pending)
+            ));
+        }
         if !here {
             return Err(cant(
                 "isn't allowed there, and nobody is here to click",
@@ -878,6 +890,7 @@ pub(super) mod tests {
         looks: Mutex<Vec<Tell>>,
         /// What its dialog answers; `None`: no dialog can show.
         dialog: Option<Answer>,
+        said: Mutex<Vec<String>>,
     }
 
     impl Machine for Browser {
@@ -905,6 +918,10 @@ pub(super) mod tests {
         fn dialog(&self, _: &str, _: &str, wait: Duration) -> Option<Answer> {
             assert!(wait <= ssoxy_core::allow::CALL_WITHIN, "{wait:?}");
             self.dialog
+        }
+
+        fn notify(&self, text: &str) {
+            self.said.lock().unwrap().push(text.to_owned());
         }
     }
 
@@ -1082,6 +1099,9 @@ pub(super) mod tests {
         // quiet ones.
         let looks = [Tell::Badge, Tell::Front, Tell::Badge];
         assert_eq!(*browser.looks.lock().unwrap(), looks);
+        // The browser never comes forward with nothing to say why (ADR 0103).
+        let said = browser.said.lock().unwrap().clone();
+        assert!(said.len() == 1 && said[0].contains("a.test"), "{said:?}");
     }
 
     /// A page load goes by the extension's permission, so `status` says what it is for a host that

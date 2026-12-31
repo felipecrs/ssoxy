@@ -613,6 +613,8 @@ pub struct Dropped<'a> {
     pub host: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<&'a str>,
     /// What happened to it, in ssoxy's own words.
     pub why: &'a str,
 }

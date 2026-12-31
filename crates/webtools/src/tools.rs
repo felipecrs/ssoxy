@@ -608,17 +608,31 @@ enum Walled {
     CouldNot(String),
 }
 
+/// The domains of the cookies copied into ssoxy's browser and still there.
+type Copied = Arc<Mutex<HashSet<String>>>;
+
+/// Deletes the session copied into ssoxy's browser for `host`, so that no later picture counts it.
+async fn forget_copy<B: Browse>(
+    browser: &B,
+    copied: &Mutex<HashSet<String>>,
+    host: &str,
+) -> Result<()> {
+    browser.forget(host).await?;
+    lock(copied).retain(|domain| !sent_to(domain, host));
+    Ok(())
+}
+
 /// Deletes the session copied into ssoxy's browser for a host let in once, when the tool call that
 /// let it in is cancelled before it does so itself.
-struct ForgetOnDrop<B: Browse>(Option<(Arc<B>, String)>);
+struct ForgetOnDrop<B: Browse>(Option<(Arc<B>, Copied, String)>);
 
 impl<B: Browse> Drop for ForgetOnDrop<B> {
     fn drop(&mut self) {
-        if let Some((browser, host)) = self.0.take()
+        if let Some((browser, copied, host)) = self.0.take()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
             rt.spawn(async move {
-                if let Err(e) = browser.forget(&host).await {
+                if let Err(e) = forget_copy(&*browser, &copied, &host).await {
                     ssoxy_core::eprintln!(
                         "ssoxy: could not delete the session copied for {host}: {e:#}"
                     );
@@ -772,7 +786,7 @@ pub struct Web<B> {
     /// Set on those tools: they stand in for the user's browser, where `fetch` reads pages.
     for_user: bool,
     /// The domains of the cookies this run copied into ssoxy's browser.
-    copied: Mutex<HashSet<String>>,
+    copied: Copied,
 }
 
 /// How a tool's pages were loaded, on every answer: so an agent can say which browser read them.
@@ -1560,15 +1574,15 @@ impl<B: Browse> Web<B> {
                     if let Some(g) = granted.as_ref().filter(|g| g.once)
                         && self.browser.via() == Via::Own
                     {
-                        once.0 = Some((self.browser.clone(), g.host.clone()));
+                        once.0 = Some((self.browser.clone(), self.copied.clone(), g.host.clone()));
                     }
                 }
                 got => break got,
             }
         };
         // The call fails rather than leave the session there.
-        if let Some((_, host)) = &once.0 {
-            let forgot = self.browser.forget(host).await;
+        if let Some((_, _, host)) = &once.0 {
+            let forgot = forget_copy(&*self.browser, &self.copied, host).await;
             forgot.with_context(|| {
                 format!("ssoxy could not delete the session it copied for {host}")
             })?;
@@ -1901,7 +1915,8 @@ impl<B: Browse> Web<B> {
                     }
                     trace_loaded(host, by);
                     // `fetch` reads this in the user's browser, signed in where they are; the
-                    // picture has their session only as a copy made at a sign-in page (#467).
+                    // picture has their session only as a copy made at a sign-in page, a 401 or a
+                    // 403 (#467).
                     let went = page.host();
                     // A host outside the scope loads in a private context, whatever was copied.
                     let has = !isolated
@@ -1920,7 +1935,7 @@ impl<B: Browse> Web<B> {
                             )
                         } else {
                             "ssoxy copies it only when a page of a host in `allow` asks the user \
-                             to sign in"
+                             to sign in or answers 401 or 403"
                                 .to_owned()
                         };
                         note(format!(
@@ -2112,8 +2127,12 @@ impl<B: Browse> Web<B> {
         let time = answer_by().map_or(ANSWER_WITHIN, |at| {
             (at.saturating_duration_since(tokio::time::Instant::now())).min(ANSWER_WITHIN)
         });
-        // What is left when the question is asked, for its text.
-        let within = how_long(time.saturating_sub(QUESTION_AFTER));
+        // For the question's text: what is left when it is asked. A call with no limit of its own, a
+        // task's, says the whole wait, "5 minutes" and not "280 seconds".
+        let within = how_long(match answer_by() {
+            Some(_) => time.saturating_sub(QUESTION_AFTER),
+            None => time,
+        });
         let mut card = None;
         let front = !cached && self.tell_due(host);
         if front {
@@ -2291,7 +2310,15 @@ impl<B: Browse> Web<B> {
         }
         // Under the extension the page loaded in the user's browser with whatever session it has
         // there: nothing for ssoxy to switch to, and `allow` changes nothing.
-        if walled != Walled::No || !isolated || !switches(&e) || self.browser.via() == Via::User {
+        // A bot check in ssoxy's browser under `extension` is `render`'s: it copies no session, so
+        // `allow` would change nothing.
+        let render_check = matches!(e, Refusal::Challenge { .. }) && self.method == "extension";
+        if walled != Walled::No
+            || !isolated
+            || !switches(&e)
+            || self.browser.via() == Via::User
+            || render_check
+        {
             return f.into();
         }
         if permitted {
@@ -5270,6 +5297,23 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_question_of_a_call_with_no_limit_says_the_whole_wait() {
+        let flag = Arc::<std::sync::atomic::AtomicBool>::default();
+        let w = web_until_allowed(flag.clone());
+        let user = Arc::new(Clicks {
+            says: Some(true),
+            flag,
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        ASK.scope(user.clone() as Arc<dyn Ask>, fetch)
+            .await
+            .unwrap();
+        let asked = lock(&user.asked).clone();
+        assert!(asked[0].contains("it waits up to 5 minutes"), "{asked:?}");
+    }
+
     /// The user's browser, through the extension.
     pub(crate) fn web_user(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let fake = Fake {
@@ -5525,6 +5569,29 @@ pub(crate) mod tests {
         let w = new(both, built_in(), signin.clone());
         assert_eq!(warned(&w).await, "");
         assert_eq!(warned(&w).await, "");
+        // A host let in for one call: its cookies go with the call, and a later picture that they
+        // would have reached says it was taken without them.
+        let www = "https://www.grafana.test/d/ops";
+        let fake = Fake {
+            pages: [
+                ("grafana.test", signin.clone()),
+                ("www.grafana.test", at(www)),
+            ]
+            .into(),
+            seeded: [("grafana.test", at(url))].into(),
+            ..Fake::default()
+        };
+        let allow = ["www.grafana.test".to_owned()];
+        let own = web_allowing(Via::Own, fake, built_in(), &allow).with_cookies(Arc::new(Session));
+        let w = web_user(Vec::new()).with_pictures(own);
+        let once: Arc<dyn Ask> = Arc::new(Allower {
+            answer: Some(Allow::Once),
+            asked: Mutex::default(),
+        });
+        assert_eq!(ASK.scope(once, warned(&w)).await, "");
+        let later = w.screenshot(www, Shoot::default()).await.unwrap();
+        let said = later.warnings.join(" ");
+        assert!(said.contains("without the user's session"), "{said}");
         // The domain's cookies reach the `www.` the site then sends the browser on to.
         let fake = Fake {
             pages: [("grafana.test", signin)].into(),
@@ -6151,6 +6218,11 @@ pub(crate) mod tests {
             ..Fake::default()
         };
         web_with(Via::Own, fake)
+    }
+
+    /// From now on every look at a held tab hangs.
+    pub(crate) fn stick(w: &Web<Fake>) {
+        w.browser.stuck.store(true, Ordering::Relaxed);
     }
 
     /// The tabs ssoxy let go of.
@@ -11087,6 +11159,16 @@ pub(crate) mod tests {
         assert_eq!(
             user(Via::User, "extension").await,
             "open shop.test in your own browser and answer its captcha or bot check."
+        );
+        // Nor is `allow` the fix for a host outside it: a bot check copies no session.
+        let w = web_with(Via::Own, Fake::default()).with_method("extension");
+        let failed = w
+            .refused(check(), "shop.test", true, false, Walled::No, None, false)
+            .await;
+        let said = Failure::of(&failed).user.unwrap();
+        assert!(
+            said.contains("drop `render`") && !said.contains("allow add"),
+            "{said}"
         );
     }
 

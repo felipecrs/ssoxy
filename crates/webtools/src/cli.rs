@@ -47,7 +47,7 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Print a page as Markdown.
+    /// Print a page as Markdown, or a JSON or text response as its body.
     Fetch {
         url: String,
         /// auto: the main content when the page has one; page: the whole page.
@@ -103,7 +103,8 @@ pub enum Command {
     },
     /// Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>`
     /// element of it as an SVG, taken in a browser that ssoxy starts without a window, with your
-    /// session only where a page of a host in `allow` asks you to sign in.
+    /// session only where a page of a host in `allow` asks you to sign in (or answers 401 or 403,
+    /// except under `capture`).
     Screenshot {
         url: String,
         /// Where to save it: a file that ends in `.png`, `.jpg`, or `.svg` for the `<svg>`

@@ -115,6 +115,7 @@ pub(super) struct Named {
     pub(super) tool: String,
     pub(super) host: Option<String>,
     pub(super) site: Option<String>,
+    pub(super) client: Option<String>,
 }
 
 /// The tasks whose result the host has not read: what their `dropped` line says of them if it
@@ -122,7 +123,8 @@ pub(super) struct Named {
 #[derive(Clone)]
 pub(super) struct Unread {
     log: PathBuf,
-    tasks: Arc<Mutex<HashMap<String, Named>>>,
+    /// `None` once a line has said what became of the task, which gets one at most.
+    tasks: Arc<Mutex<HashMap<String, Option<Named>>>>,
 }
 
 impl Unread {
@@ -133,7 +135,7 @@ impl Unread {
         }
     }
 
-    fn tasks(&self) -> MutexGuard<'_, HashMap<String, Named>> {
+    fn tasks(&self) -> MutexGuard<'_, HashMap<String, Option<Named>>> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -149,15 +151,16 @@ impl Unread {
     /// The host won't read task `id`'s result, for `why`, unless it already has.
     pub(super) fn drop_task(&self, id: &str, why: &str) {
         let dropped = self.tasks().remove(id);
-        if let Some(named) = dropped {
+        if let Some(named) = dropped.flatten() {
             self.log(id, &named, why);
         }
     }
 
     /// Says `why` of task `id`, which the host can still read.
     fn say(&self, id: &str, why: &str) {
-        if let Some(named) = self.tasks().get(id) {
-            self.log(id, named, why);
+        let named = self.tasks().get_mut(id).and_then(Option::take);
+        if let Some(named) = named {
+            self.log(id, &named, why);
         }
     }
 
@@ -168,6 +171,7 @@ impl Unread {
             task: id,
             host: named.host.as_deref(),
             site: named.site.as_deref(),
+            client: named.client.as_deref(),
             why,
         };
         if let Err(e) = line.write(&self.log) {
@@ -184,7 +188,10 @@ pub(crate) struct UntilEnd(Unread);
 impl Drop for UntilEnd {
     fn drop(&mut self) {
         let left = std::mem::take(&mut *self.0.tasks());
-        for (id, named) in left {
+        for (id, named) in left
+            .into_iter()
+            .filter_map(|(id, named)| Some((id, named?)))
+        {
             (self.0).log(
                 &id,
                 &named,
@@ -255,7 +262,7 @@ impl<B: Acts + 'static> Server<B> {
         // after.
         let cancelled = context.ct.clone();
         let server = self.clone();
-        let named = self.named(&request);
+        let named = self.named(&request, &context);
         let mut call =
             Box::pin(TASK.scope(
                 handoff,
@@ -271,7 +278,8 @@ impl<B: Acts + 'static> Server<B> {
                     .with_ttl_ms(ttl.as_millis() as u64)
                     .with_poll_interval_ms(POLL.as_millis() as u64)
                     .with_status_message(what);
-                let deadline = Instant::now() + ttl;
+                // A second early: rmcp stops it at `ttl` too, and would leave no line.
+                let deadline = Instant::now() + ttl - Duration::from_secs(1);
                 // Gone once the task's work ends, however it ends.
                 let (ending, ended) = oneshot::channel::<()>();
                 let unread = self.unread.clone();
@@ -283,7 +291,7 @@ impl<B: Acts + 'static> Server<B> {
                     })
                 });
                 let id = task.task_id.clone();
-                self.unread.tasks().insert(id.clone(), named);
+                self.unread.tasks().insert(id.clone(), Some(named));
                 let unread = self.unread.clone();
                 tokio::spawn(async move {
                     let _ = ended.await;
@@ -587,8 +595,48 @@ mod tests {
         let dropped = &lines[1];
         assert_eq!(dropped["tool"], "fetch");
         assert_eq!(dropped["host"], "www.google.com");
+        assert_eq!(dropped["client"], "test");
         assert_eq!(dropped["why"], "the host did not read its result in time");
         assert!(!std::fs::read_to_string(&log).unwrap().contains("secret"));
+        assert!(probe.busy().is_none());
+    }
+
+    /// A task still working at its time limit is stopped a second before rmcp would stop it, and
+    /// leaves one `dropped` line, whether or not the host ever reads it.
+    #[tokio::test(start_paused = true)]
+    async fn a_task_stopped_at_its_time_limit_leaves_one_line() {
+        let log = log_at("limit");
+        let server = Server::new(
+            crate::tools::tests::captcha_web(),
+            crate::tools::actions::Acting::new(log.clone()),
+        );
+        let probe = server.clone();
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+        let task = host.ask("tools/call", google()).await;
+        let began = Instant::now();
+        let id = task["taskId"].as_str().unwrap().to_owned();
+        let asking = until(&mut host, &id, &["input_required"]).await;
+        let requests = asking["inputRequests"].as_object().unwrap();
+        let key = requests.keys().next().unwrap();
+        // From here the call can't end by itself.
+        crate::tools::tests::stick(&probe.web);
+        let accept = json!({ key: { "action": "accept", "content": {} } });
+        host.ask(
+            "tasks/update",
+            json!({ "taskId": id, "inputResponses": accept }),
+        )
+        .await;
+        let status = || probe.tasks.get_task(&id).unwrap().status();
+        tokio::time::sleep_until(began + probe.ttl() - Duration::from_secs(2)).await;
+        assert_eq!(status(), TaskStatus::Working);
+        tokio::time::sleep_until(began + probe.ttl() - Duration::from_millis(500)).await;
+        assert_eq!(status(), TaskStatus::Failed);
+        assert_eq!(probe.busy(), Some("a task the host has not read"));
+        // The limit on reading it passes too.
+        tokio::time::sleep(probe.ttl() * 2).await;
+        let lines = about(&log, &id);
+        let whys: Vec<_> = lines.iter().map(|l| &l["why"]).collect();
+        assert_eq!(whys, ["it ran past its time limit and was stopped"]);
         assert!(probe.busy().is_none());
     }
 
@@ -616,32 +664,6 @@ mod tests {
             assert_eq!(lines.len(), 1, "{lines:#?}");
             assert_eq!(lines[0]["why"], why);
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_task_past_its_time_limit_is_stopped_and_logged() {
-        let log = log_at("overrun");
-        let unread = Unread::new(log.clone());
-        let tasks = rmcp::task_manager::TaskManager::new();
-        let limit = Duration::from_secs(60);
-        let deadline = Instant::now() + limit;
-        let left = unread.clone();
-        let task = tasks.spawn(TaskOptions::new(), move |task| {
-            Box::pin(operate(std::future::pending(), task, deadline, left))
-        });
-        let named = Named {
-            tool: "fetch".into(),
-            host: Some("a.test".into()),
-            site: None,
-        };
-        unread.tasks().insert(task.task_id.clone(), named);
-        tokio::time::sleep(limit * 2).await;
-        let status = tasks.get_task(&task.task_id).unwrap().status();
-        assert_eq!(status, TaskStatus::Failed);
-        let why = &about(&log, &task.task_id)[0]["why"];
-        assert_eq!(why, "it ran past its time limit and was stopped");
-        // The host can still read that it failed: a replacement waits for that (ADR 0084).
-        assert!(!unread.is_empty());
     }
 
     #[tokio::test]

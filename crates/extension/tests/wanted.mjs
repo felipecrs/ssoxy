@@ -318,6 +318,8 @@ const action = (opens = () => true) => {
   // What the worker posts to the host.
   const sent = [];
   const port = stub({ postMessage: (m) => sent.push(m) });
+  // What `settle`'s looks at a page find, one each.
+  const probes = [];
   // The patterns the user allowed, and the windows brought forward.
   let granted = [];
   const focused = [];
@@ -331,7 +333,7 @@ const action = (opens = () => true) => {
     // What the click's scripts answer in the page: the link is there, and it opens LINK.
     scripting: stub({
       executeScript: async ({ func }) => [
-        { result: func.name === "locate" ? { x: 1, y: 1, totals: [], text: "go" } : func.name === "read" ? { urls: [LINK], empty: false } : undefined },
+        { result: func.name === "locate" ? { x: 1, y: 1, totals: [], text: "go" } : func.name === "read" ? { urls: [LINK], empty: false } : func.name === "probe" ? probes.shift() : undefined },
       ],
     }),
   });
@@ -418,5 +420,10 @@ const action = (opens = () => true) => {
   };
   assert.deepEqual(await asked({}), []);
   assert.deepEqual(await asked({ front: true }), [[3, true]]);
+
+  // A response that isn't HTML is read once it is parsed: a slow JSON one comes in parts.
+  probes.push({ html: false, parsed: false, len: 5 }, { html: false, parsed: true, len: 9 });
+  assert.equal(await ctx.settle(7, null, [], { look: async () => {} }, Date.now() + 5000), false);
+  assert.deepEqual(probes, [], "it looked until the document was parsed");
 }
 console.log("ok");

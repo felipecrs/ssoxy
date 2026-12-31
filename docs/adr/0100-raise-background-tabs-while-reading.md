@@ -40,7 +40,9 @@ at the idle class with EcoQoS, which is what the change looks for.
 While a page request (`read`, `act`) waits for the extension, the native messaging host raises to
 `NORMAL_PRIORITY_CLASS` the child processes of the browser that are at the idle class with EcoQoS
 and run the browser's own executable, looking again every 200 ms. When no request waits, or the host
-ends, those still at the normal class with EcoQoS go back to idle.
+ends, those still at the normal class with EcoQoS go back to idle. The host looks again after that
+change: Chromium takes EcoQoS off before it sets the class of a tab it shows, so one shown between
+the first look and the change is put back at the normal class.
 
 Chromium's child processes on Windows run the browser's executable
 ([`GetChildPath`](https://github.com/chromium/chromium/blob/159.0.8154.113/content/browser/child_process_host_impl.cc)),

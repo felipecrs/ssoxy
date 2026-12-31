@@ -252,8 +252,14 @@ impl Event {
             kind,
         };
         event.hay = format!(
-            "{} {} {} {} {} {}",
-            event.kind, event.what, event.host, event.client, event.outcome, event.error
+            "{} {} {} {} {} {} {}",
+            event.kind,
+            event.what,
+            event.host,
+            event.client,
+            event.outcome,
+            event.error,
+            s("task")
         )
         .to_lowercase();
         event

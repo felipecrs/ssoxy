@@ -1,6 +1,6 @@
 ---
 title: Take a screenshot
-description: "ssoxy web screenshot saves a picture of a page or of one element of it, or an <svg> chart or icon as SVG, taken in a browser ssoxy starts without a window, with your session only where a page asks you to sign in."
+description: "ssoxy web screenshot saves a picture of a page or of one element of it, or an <svg> chart or icon as SVG, taken in a browser ssoxy starts without a window, with your session only where a page asks you to sign in or answers 401 or 403."
 sidebar:
   order: 10
 ---
@@ -104,11 +104,12 @@ Chromium-based browser installed (Chrome, Edge, Brave, Brave Origin, Chromium or
 
 - With `cookies` or `capture`, or `extension` with [`render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another),
   nothing changes: the page loads in the browser `fetch` would use, the same checks apply, and your
-  session is copied in where `fetch` would copy it (a host in `allow`, at a sign-in page).
+  session is copied in where `fetch` would copy it (a host in `allow`, at a sign-in page or, except
+  with `capture`, after an HTTP 401 or 403).
 - With `extension` and no `render`, only this tool starts a browser of its own: the one
   `--browser` or the config names when it is Chromium-based, else the first installed. As above, your
-  session is copied in only at a sign-in page: it comes through the extension, for a site you allowed
-  in its popup and have in `allow`. Every other tool still loads its pages in your browser.
+  session is copied in only at a sign-in page or after a 401 or 403: it comes through the extension,
+  for a site you allowed in its popup and have in `allow`. Every other tool still loads its pages in your browser.
 
 So under `extension` with no `render`, a picture can differ from what `fetch` reads: `fetch` loads the
 page in your browser, signed in, and a page that shows a signed-out visitor another price asks nobody

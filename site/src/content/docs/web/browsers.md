@@ -466,6 +466,8 @@ Where that question doesn't come (the host asks none, the page is a bot check or
 **Allow** button that adds the host to `allow`, and the waiting call loads the page again. It shows
 when somebody can be asked and notifications are on. ssoxy copies your cookies when a page asks you
 to sign in or answers 401 or 403, so a bot check or consent page may show again after **Allow**.
+Under `extension` with `render`, a bot check brings no card and no hint to allow the host, which
+would copy nothing there: ssoxy says to drop `render`.
 
 ## Signed-in sites
 
@@ -473,8 +475,8 @@ Some sites show their content only to a signed-in visitor: Mercado Livre sends e
 without its session to a sign-in page. With `extension` your browser already has your session.
 ssoxy's own browser starts with none: when a site in `allow` shows
 it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
-config's method, copies them into its browser and loads the page once more. With `cookies`, an
-HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so
+config's method, copies them into its browser and loads the page once more. With `cookies` and
+`extension`, an HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so
 it never keeps a stale copy.
 
 With `capture`, each read is a capture: ssoxy asks for your screen (in a dialog, or through your

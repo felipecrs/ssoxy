@@ -149,10 +149,23 @@ impl Raised {
     /// its default features it takes EcoQoS off a tab it shows, and that one stays as it is.
     fn lower(&mut self) {
         for (_, process) in self.processes.drain() {
-            if background_class(&process) == Some(NORMAL_PRIORITY_CLASS) {
-                set_class(&process, IDLE_PRIORITY_CLASS);
-            }
+            give_back(&process, || ());
         }
+    }
+}
+
+/// Puts `process` back at the idle class, if it is still as [`Raised::raise`] left it. `between`
+/// runs between that look and the change: where a test shows the tab.
+fn give_back(process: &OwnedHandle, between: impl FnOnce()) {
+    if background_class(process) != Some(NORMAL_PRIORITY_CLASS) {
+        return;
+    }
+    between();
+    set_class(process, IDLE_PRIORITY_CLASS);
+    // Chromium may have shown the tab since the look. It takes EcoQoS off before it sets the class,
+    // so this second look sees that, or else Chromium's class comes after ours.
+    if background_class(process).is_none() {
+        set_class(process, NORMAL_PRIORITY_CLASS);
     }
 }
 
@@ -267,7 +280,7 @@ fn image(process: &OwnedHandle) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::process::{Child, Command, Stdio};
-    use windows_sys::Win32::System::Threading::SetProcessInformation;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessInformation};
 
     /// A child of this process, as a browser's renderer is of the browser.
     struct Renderer(Child, OwnedHandle);
@@ -335,8 +348,49 @@ mod tests {
         }
     }
 
+    /// Whether Windows says which processes have EcoQoS, as [`background_class`] needs: from
+    /// Windows 11 22H2 on. Before it the host raises nothing, and these tests have nothing to see.
+    fn windows_tells_eco() -> bool {
+        let mut state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: 0,
+            StateMask: 0,
+        };
+        // SAFETY: the buffer is the structure the class asks for, and its size is given.
+        let told = unsafe {
+            GetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                (&raw mut state).cast(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        } != 0;
+        if !told {
+            eprintln!("skipping: Windows 11 22H2 and later tell which processes have EcoQoS");
+        }
+        told
+    }
+
+    #[test]
+    fn a_tab_shown_while_it_is_given_back_stays_at_the_normal_class() {
+        if !windows_tells_eco() {
+            return;
+        }
+        let tab = Renderer::idle(true);
+        assert!(set_class(&tab.1, NORMAL_PRIORITY_CLASS));
+        // As Chromium shows it: EcoQoS off, then the class.
+        give_back(&tab.1, || {
+            tab.eco(false);
+            assert!(set_class(&tab.1, NORMAL_PRIORITY_CLASS));
+        });
+        assert_eq!(tab.class(), NORMAL_PRIORITY_CLASS);
+    }
+
     #[tokio::test]
     async fn background_renderers_are_raised_while_a_page_is_read_and_then_given_back() {
+        if !windows_tells_eco() {
+            return;
+        }
         let (hidden, shown) = (Renderer::idle(true), Renderer::idle(true));
         // Idle for a reason of its own, not Chromium's background.
         let other = Renderer::idle(false);
