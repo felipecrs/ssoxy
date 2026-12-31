@@ -70,7 +70,8 @@ is never removed or given another meaning. `ssoxy log` shows an event it doesn't
 | `tui` | each change made in [the dashboard](/guides/dashboard/): `tui allow add`, `tui allow remove`, `tui set <key>` for a key at the top of the config file (`tui set web.method`) and `tui site set <key>` for a site's (`tui site set browser`): the key, never the value | `command`, `host` (a site's), `hosts` (the allow list's), `outcome`, `exit`, `duration_ms` |
 | `setup`, `uninstall`, `shim` | the command (`shim add`, `sync`, `remove`) | `command`, `outcome`, `error`, `exit`, `duration_ms` |
 | `reload` | a running `ssoxy mcp`, with or without a site, that [swapped itself](/concepts/how-it-works/#replacing-ssoxy-or-its-config-while-a-server-runs) for a new one, or could not (`failed`, with `error` `other`): `command` is `reload config`, `reload ssoxy` or `reload config and ssoxy`, and `duration_ms` is how long the new one took to be ready | `command`, `outcome`, `error`, `exit`, `duration_ms` |
-| `tool` | each call of an MCP tool of `ssoxy mcp` with no site | `tool`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
+| `tool` | each call of an MCP tool of `ssoxy mcp` with no site | `tool`, `task`, `client`, `host`, `site`, `outcome`, `error`, `tiers`, `duration_ms` |
+| `dropped` | `ssoxy mcp` with no site, when a [task](#dropped) is stopped or given up before your host read its result | `tool`, `task`, `host`, `site`, `why` |
 | `unread` | `ssoxy web` and `ssoxy mcp`, when a page of a site you haven't allowed couldn't be read with [no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) either, so the call ended as `site_not_allowed` | `command`, `host`, `why` (such as `a captcha or bot check`; left out when it was never tried) |
 | `download` | each file [`download`](/web/download/) saved, from the command line or the MCP tool | `url` (without its query), `host`, `size`, `session` |
 | `action` | [an action](/web/actions/) | see below |
@@ -108,9 +109,10 @@ or a cookie.
 | Field | What it holds |
 |-------|---------------|
 | `command` | The command's words: `web search`, `allow add`. |
-| `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `web probe`, `web screenshot`, `web catalog new`, `tool` with a `url`), always a host and never an address. |
+| `host` | The site's host the command used your session for (`run`, `mcp`, `request`, `cookies`), the page's (`web fetch`, `web probe`, `web screenshot`, `web catalog new`, `tool` and `dropped` with a `url`), always a host and never an address. |
 | `hosts` | The hosts `allow` added or removed, as `allow` has them: `www.example.com`, `*.example.com`. |
 | `client` | Your MCP host's name, when it gave one. |
+| `task` | The MCP task's id, on the `tool` line of a call that went on as a task and on its `dropped` line: the id your host's errors name (`unknown task: <id>`). |
 | `tool`, `site` | The MCP tool, and the catalog id of the site the call named (`run_action` and `list_actions`). A tool or site that doesn't exist is logged as `unknown`, whatever the agent sent. |
 | `tiers` | On a `tool` line: what loaded the call's pages, as the answer's `via.tiers` says: `quiet` (an HTTP request: under `cookies` and `capture`, or under `extension` for a site not allowed there, with no session), `browser` (under `extension`, your browser, or for such a site ssoxy's own, with no session), or both. Left out when no page loaded (they came from the cache). A `web` line of the command line doesn't have it: its `--json` answer does. |
 | `outcome` | `running` or `waiting` (see above); `done`; `needs_user` (a site wants you first: a check, a sign-in, or a host you haven't [allowed](/reference/configuration/)); `declined`; `failed`; `exited` (an exit code other than 0 that isn't ssoxy's error: a command's own, or a partial answer's 1). |
@@ -120,6 +122,19 @@ or a cookie.
 | `pid` | The process id, on a `running` or `waiting` line only. |
 | `waiting` | What a `waiting` line waits for you to do: `allow` or `sign_in`. |
 | `since` | When the wait of a `waiting` line began. A line without it (an older ssoxy's) is aged from `at`. |
+
+### `dropped`
+
+A call that waits (on you, mostly) goes on as an MCP task, and your host asks for its result later. The server keeps that result for the task's time limit after the call ends, which the task announces as `ttlMs` (25 minutes with the three default search engines). A `dropped` line says why a result may be lost, in `why`:
+
+| `why` | What happened |
+|-------|---------------|
+| `the host did not read its result in time` | The call ended, and the time limit passed again without your host reading the result. The call's `tool` line, with the same `task`, says how it ended. |
+| `it ran past its time limit and was stopped` | The call was still running at the time limit. It has no `tool` line. Your host can still read that the task failed. |
+| `the host cancelled it` | Your host sent `tasks/cancel`, as one does when it can't show you the task's question. A call that had not ended has no `tool` line. |
+| `the server ended before the host read its result` | Your host stopped the server, or closed its session, while the task ran or its result waited. |
+
+A server that is killed writes none of these.
 
 ### `action`
 
