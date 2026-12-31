@@ -122,7 +122,9 @@ entry by its address: a Google Shopping address (`/search` with `udm=28`) is Sho
 and a Google search address is Google's, which has no mark.
 
 A captcha, a sign-in page or a consent page is `needs_user`, as for `fetch`: ssoxy never answers one,
-and takes no picture of it. As for `fetch`, a page with a long body of text (over 1,500 characters) is
+and takes no picture of it. A captcha met with `extension` and no `render` is in the browser ssoxy
+started, which has no tab to answer it in, so there is no picture: `fetch` reads the page in your
+browser, where you can answer one. As for `fetch`, a page with a long body of text (over 1,500 characters) is
 not taken for one that only asks, so a long consent notice over an article is pictured as it shows. A page that answers an error (a 404, a 500) is pictured, with a warning:
 what it shows is what a person would see.
 

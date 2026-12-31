@@ -757,6 +757,8 @@ pub struct Web<B> {
     /// Under the user's browser, the tools over ssoxy's own, for the one tool that can't use theirs:
     /// `screenshot` (ADR 0069).
     pictures: Option<Arc<Web<B>>>,
+    /// Set on those tools: they stand in for the user's browser, where `fetch` reads pages.
+    for_user: bool,
 }
 
 /// How a tool's pages were loaded, on every answer: so an agent can say which browser read them.
@@ -1095,6 +1097,7 @@ impl<B: Browse> Web<B> {
             points_value: BTreeMap::new(),
             limits: Default::default(),
             pictures: None,
+            for_user: false,
         }
     }
 
@@ -1104,6 +1107,7 @@ impl<B: Browse> Web<B> {
     pub fn with_pictures(mut self, mut own: Web<B>) -> Self {
         // A no to `request_access` here is a no on a picture's card too.
         own.not_allowed = self.not_allowed.clone();
+        own.for_user = true;
         self.pictures = Some(Arc::new(own));
         self
     }
@@ -2122,9 +2126,21 @@ impl<B: Browse> Web<B> {
             f.agent = Some("Ask the user (see `user`), then call again.".into());
             f.retry_after_s = None;
         }
-        // ssoxy's own browser has no tab of the user's to answer a bot check in. Under `extension`
-        // it is there because of `render`.
-        if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
+        // ssoxy's own browser has no tab of the user's to answer a bot check in. A picture's can't
+        // be dropped for theirs: only `fetch` reads this page where they can answer one.
+        if matches!(e, Refusal::Challenge { .. }) && self.for_user {
+            f.message += " It was shown to ssoxy's own browser, which takes the pictures and has \
+                 no tab for the user to answer it in: there is no picture.";
+            f.agent = Some(format!(
+                "Read the page with `fetch` instead, which loads it in the user's browser, where \
+                 they can answer a check. Don't call `screenshot` on {} again for now.",
+                e.site()
+            ));
+            f.user = None;
+            // The site flagged ssoxy's browser, not theirs: nothing to wait for before `fetch`.
+            f.retry_after_s = None;
+        } else if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
+            // Under `extension` it is there because of `render`.
             let fix = match self.method {
                 "extension" => "drop `render` (`--render`, `web.render`)",
                 _ => "switch to the extension method",
@@ -5273,6 +5289,21 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(Failure::of(&e).code, Code::NeedsUser);
+    }
+
+    /// Under the user's browser the picture's browser is another one, with no tab to answer a
+    /// captcha in and no `render` to drop: the advice is `fetch`.
+    #[tokio::test]
+    async fn a_captcha_on_a_picture_says_to_fetch_the_page() {
+        let url = "https://www.google.com/search?q=x";
+        let own = web(vec![("www.google.com", sorry())]);
+        let w = web_user(vec![("www.google.com", sorry())]).with_pictures(own);
+        let e = w.screenshot(url, Shoot::default()).await.unwrap_err();
+        let f = Failure::of(&e);
+        assert_eq!((f.code, f.reason), (Code::NeedsUser, Some(Reason::Captcha)));
+        assert!(f.agent.as_deref().unwrap().contains("`fetch`"), "{f}");
+        assert_eq!((f.user.as_deref(), f.retry_after_s), (None, None), "{f}");
+        assert!(!f.to_string().contains("render"), "{f}");
     }
 
     #[tokio::test]
