@@ -35,7 +35,8 @@ of processes brings the check is not known. Google documents no threshold.
   `warnings` line (one they don't pass is the call's `needs_user` error). It is one a person has to
   answer: a check that passes by itself (a proof of work) does not count, and neither does one met
   with nobody to ask. An action's item that has clicked is not left to pass one by itself (amended
-  2026-12-31): going on could click again, so the user is told at once, and it counts.
+  2026-12-31), since going on could click again: it goes on only after the user's answer in the MCP
+  host, and where the host can't ask it stays `needs_user`. Either way the check counts.
 - **The host then rests for 30 minutes** (a judgment too), noted as `<host>.check` in the same
   folder. A `search` that names no engine leaves that engine out, says so in `skipped` as
   `rate_limited` with `retry_after_s`, and uses the next default one, also when the check came

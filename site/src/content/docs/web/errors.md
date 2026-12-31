@@ -112,7 +112,9 @@ One rule, for every tool and every command: when a site shows a check (a captcha
 consent or subscription page) in your own browser, ssoxy keeps its tab, brings it to the front, says
 which site it is and what to do, waits, and goes on from the same step once you have answered. It
 never looks for another way by itself: no other engine, store or address, and no other browser.
-The agent chooses another source only after you have had your say.
+The agent chooses another source only after you have had your say. One exception: an
+[action](/web/actions/) that has already clicked waits only for a host that can ask you, so that
+nothing clicks twice unasked.
 
 It waits when somebody can be asked: your MCP host can ask you questions during the call (form
 elicitation, on a protocol older than 2026-07-28), or what ssoxy says reaches you: you run the

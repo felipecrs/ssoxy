@@ -248,7 +248,10 @@ the recipe names), ssoxy waits for them in that tab, as `ssoxy web` does for any
 needs them: it brings the tab to the front, asks through the host's form (or, from the shell, where a terminal, a dialog or a
 notification reaches the user), and looks at the tab until the guard no longer stops there. Then, if the
 tab is back on the action's origins and no guard stops there, it runs that item and the ones
-after it once more; the user confirmed them already. If the user took the tab anywhere else,
+after it once more; the user confirmed them already. (Amended 2026-12-31: a page that cleared by
+itself would click a second time, so an item that has clicked goes on only after the user's answer
+in the MCP host, and is not waited for where no host asks. At a sign-in in ssoxy's own browser it
+never runs again by itself.) If the user took the tab anywhere else,
 ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page or form, even
 with a captcha or sign-in beside it, or a page off the action's origins is never waited for. While it waits it looks at the tab's address and the
 catalog's markers, and reads the whole page, as the action reads it, once those are clear, or

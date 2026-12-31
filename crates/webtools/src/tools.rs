@@ -5288,9 +5288,9 @@ pub(crate) mod tests {
     }
 
     /// An MCP host's user who answers the question with `yes`, and what they were asked.
-    struct User {
-        yes: bool,
-        asked: Mutex<Vec<String>>,
+    pub(super) struct User {
+        pub(super) yes: bool,
+        pub(super) asked: Mutex<Vec<String>>,
     }
 
     impl Ask for User {
