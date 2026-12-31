@@ -1806,12 +1806,17 @@ fn stored(c: &Value) -> Cookie {
 /// host, so it is no one's; a host-only one is set by URL (`localhost`, `wiki`, `127.0.0.1`,
 /// `[::1]`, as Chrome stores them) and can't widen.
 pub(crate) fn belongs(c: &Cookie, host: &str) -> bool {
-    let domain = c.domain.trim_start_matches('.');
-    let applies = match c.domain.starts_with('.') {
+    sent_to(&c.domain, host)
+}
+
+/// Whether a browser sends a cookie of `cookie_domain` to `host`.
+pub(crate) fn sent_to(cookie_domain: &str, host: &str) -> bool {
+    let domain = cookie_domain.trim_start_matches('.');
+    let applies = match cookie_domain.starts_with('.') {
         true => host == domain || host.ends_with(&format!(".{domain}")),
         false => host == domain,
     };
-    applies && !(c.domain.starts_with('.') && !domain.contains('.'))
+    applies && !(cookie_domain.starts_with('.') && !domain.contains('.'))
 }
 
 /// Whether the quiet tier can load a page as `load` says: not one the site says needs a rendered

@@ -286,8 +286,8 @@ second browser uses the same session, and Google rejects a copied one (above). A
 signing the user out. So the sign-in page stays the only thing that copies it, and a picture taken
 with no copy says so in `warnings`, with why: the site's `session_paths`, a redirect link, another
 host than the one asked for, or no sign-in page of a host in `allow`. A copy made for an
-earlier call stays in ssoxy's browser for the run, and pictures of that host carry no warning, though
-the copy may be out of date.
+earlier call stays in ssoxy's browser for the run, and a picture of a page its cookies reach carries
+no warning, though the copy may be out of date.
 
 So `screenshot` of a signed-out-looking store page still looks signed out: the answer now says it may
 differ from `fetch`, and `fetch` is where to read the user's price.

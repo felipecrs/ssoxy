@@ -1,6 +1,6 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via};
+use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via, belongs, sent_to};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
@@ -765,7 +765,7 @@ pub struct Web<B> {
     pictures: Option<Arc<Web<B>>>,
     /// Set on those tools: they stand in for the user's browser, where `fetch` reads pages.
     for_user: bool,
-    /// The hosts whose session this run copied into ssoxy's browser: its pages there have it.
+    /// The domains of the cookies this run copied into ssoxy's browser.
     copied: Mutex<HashSet<String>>,
 }
 
@@ -1721,6 +1721,8 @@ impl<B: Browse> Web<B> {
             // Looked at, where it had to be, before this load's tab: not before each one after it.
             let next = load.clone();
             load.vetted = true;
+            // What ssoxy's browser holds before this load: another call's copy may land during it.
+            let held = lock(&self.copied).clone();
             let mut page = match self.browser.open(url, next).await {
                 Ok(page) => {
                     // The user allowed it meanwhile: the loads waiting beside this one go on too.
@@ -1853,7 +1855,7 @@ impl<B: Browse> Web<B> {
             // Read with no session, a page that isn't there is every tool's answer: a reader of
             // results would make none of it, and say nothing (#470).
             if page.anonymous && matches!(page.status, 404 | 410) {
-                let at = page.host();
+                // A redirect of that read may have moved on: the extension refused this host.
                 let f = Failure {
                     status: Some(page.status),
                     ..Failure::new(
@@ -1864,10 +1866,10 @@ impl<B: Browse> Web<B> {
                             page.status
                         ),
                     )
-                    .host(at)
+                    .host(host)
                     .agent(format!(
                         "Check the URL, or `search` for the page. Some sites answer so to anyone \
-                         signed out: if you expect the page to exist, ask the user to allow {at} \
+                         signed out: if you expect the page to exist, ask the user to allow {host} \
                          (`request_access`, or the extension's icon), then call again."
                     ))
                 };
@@ -1884,8 +1886,10 @@ impl<B: Browse> Web<B> {
                     // `fetch` reads this in the user's browser, signed in where they are; the
                     // picture has their session only as a copy made at a sign-in page (#467).
                     let went = page.host();
+                    // A host outside the scope loads in a private context, whatever was copied.
                     let has = !isolated
-                        && (lock(&self.copied).contains(went) || (seeded && went == host));
+                        && load.scope.allows(went)
+                        && held.iter().any(|d| sent_to(d, went));
                     if self.for_user && !has {
                         let why = if !session_path {
                             "its site's definition gives the session only to other pages of it"
@@ -1948,10 +1952,6 @@ impl<B: Browse> Web<B> {
                 match self.seed(url).await {
                     Ok(true) => {
                         seeded = true;
-                        // A host let in once has its copy deleted when the call ends.
-                        if once.is_none() {
-                            lock(&self.copied).insert(host.to_owned());
-                        }
                         continue;
                     }
                     Ok(false) => {}
@@ -2217,7 +2217,10 @@ impl<B: Browse> Web<B> {
             f.user = None;
             // The site flagged ssoxy's browser, not theirs: nothing to wait for before `fetch`.
             f.retry_after_s = None;
-        } else if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
+            // Nor is `allow` the fix, as the rest would say for a host outside it.
+            return f.into();
+        }
+        if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
             // Under `extension` it is there because of `render`.
             let fix = match self.method {
                 "extension" => "drop `render` (`--render`, `web.render`)",
@@ -2836,7 +2839,12 @@ impl<B: Browse> Web<B> {
         if found.cookies.is_empty() {
             return Ok(false);
         }
+        let domains: Vec<String> = (found.cookies.iter())
+            .filter(|c| c.partition_key.is_none() && belongs(c, &host))
+            .map(|c| c.domain.clone())
+            .collect();
         self.browser.seed(&host, found.cookies).await?;
+        lock(&self.copied).extend(domains);
         Ok(true)
     }
 
@@ -5377,14 +5385,22 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_captcha_on_a_picture_says_to_fetch_the_page() {
         let url = "https://www.google.com/search?q=x";
-        let own = web(vec![("www.google.com", sorry())]);
-        let w = web_user(vec![("www.google.com", sorry())]).with_pictures(own);
-        let e = w.screenshot(url, Shoot::default()).await.unwrap_err();
-        let f = Failure::of(&e);
-        assert_eq!((f.code, f.reason), (Code::NeedsUser, Some(Reason::Captcha)));
-        assert!(f.agent.as_deref().unwrap().contains("`fetch`"), "{f}");
-        assert_eq!((f.user.as_deref(), f.retry_after_s), (None, None), "{f}");
-        assert!(!f.to_string().contains("render"), "{f}");
+        // In `allow` or out of it: adding the host fixes no captcha.
+        for allow in allowing_all_or_none() {
+            let fake = Fake {
+                pages: [("www.google.com", sorry())].into(),
+                ..Fake::default()
+            };
+            let own = web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow);
+            let w = web_user(Vec::new()).with_pictures(own);
+            let e = w.screenshot(url, Shoot::default()).await.err().unwrap();
+            let f = Failure::of(&e);
+            assert_eq!((f.code, f.reason), (Code::NeedsUser, Some(Reason::Captcha)));
+            assert!(f.agent.as_deref().unwrap().contains("`fetch`"), "{f}");
+            assert_eq!((f.user.as_deref(), f.retry_after_s), (None, None), "{f}");
+            assert!(!f.to_string().contains("render"), "{f}");
+            assert!(!f.to_string().contains("`allow`"), "{f}");
+        }
     }
 
     /// Under the user's browser, a picture with no copy of their session says so, and why: `fetch`
@@ -5444,9 +5460,50 @@ pub(crate) mod tests {
             );
         }
         // A sign-in page gets the copy, which the next picture of the host still has.
-        let w = new(both, built_in(), signin);
+        let w = new(both, built_in(), signin.clone());
         assert_eq!(warned(&w).await, "");
         assert_eq!(warned(&w).await, "");
+        // The domain's cookies reach the `www.` the site then sends the browser on to.
+        let fake = Fake {
+            pages: [("grafana.test", signin)].into(),
+            seeded: [("grafana.test", at("https://www.grafana.test/d/ops"))].into(),
+            ..Fake::default()
+        };
+        let allow = ["grafana.test".to_owned(), "www.grafana.test".to_owned()];
+        let own = web_allowing(Via::Own, fake, built_in(), &allow).with_cookies(Arc::new(Session));
+        let w = web_user(Vec::new()).with_pictures(own);
+        assert_eq!(warned(&w).await, "");
+        assert_eq!(warned(&w).await, "");
+    }
+
+    /// Another picture's copy lands while this one loads: this one was taken without it (#467).
+    #[tokio::test(start_paused = true)]
+    async fn a_picture_loaded_before_another_copied_the_session_says_so() {
+        let url = "https://grafana.test/d/ops";
+        let later = "https://grafana.test/d/later";
+        let signin = Page::from_html(
+            "https://grafana.test/login",
+            "<form><input type=password></form>",
+        );
+        let fake = Fake {
+            pages: [(url, signin), (later, pictured(later, 600, 300))].into(),
+            seeded: [("grafana.test", pictured(url, 600, 300))].into(),
+            slow: Some(Duration::from_secs(1)),
+            ..Fake::default()
+        };
+        let allow = ["grafana.test".to_owned()];
+        let own = web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow)
+            .with_cookies(Arc::new(Session));
+        let w = web_user(Vec::new()).with_pictures(own);
+        // Starts before the first one's copy, at one second, and ends after it.
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            w.screenshot(later, Shoot::default()).await
+        };
+        let (first, second) = tokio::join!(w.screenshot(url, Shoot::default()), second);
+        assert!(first.unwrap().warnings.is_empty());
+        let said = second.unwrap().warnings.join(" ");
+        assert!(said.contains("without the user's session"), "{said}");
     }
 
     #[tokio::test]
@@ -6465,9 +6522,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_404_read_with_no_session_is_the_answer_and_asks_nobody() {
         let url = "https://gated.example/";
+        // The read with no session was sent on to `www.`: the extension refused the host asked.
         let gone = Page {
             status: 404,
-            ..Page::from_html(url, "<main><p>Not found.</p></main>")
+            ..Page::from_html(
+                "https://www.gated.example/",
+                "<main><p>Not found.</p></main>",
+            )
         };
         let fake = Fake {
             anonymous: [("gated.example", gone)].into(),
@@ -6481,8 +6542,10 @@ pub(crate) mod tests {
         let f = Failure::of(&e);
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(404)), "{f}");
         assert!(f.message.contains("without the user's session"), "{f}");
+        assert_eq!(f.host.as_deref(), Some("gated.example"), "{f}");
         let agent = f.agent.as_deref().unwrap();
         assert!(agent.contains("`request_access`"), "{agent}");
+        assert!(agent.contains("allow gated.example "), "{agent}");
         assert!(lock(&w.extension_asks).is_empty());
         assert_eq!(lock(&w.browser.loads).len(), 1);
     }
@@ -6492,7 +6555,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_search_that_meets_a_404_with_no_session_fails_the_store() {
         let file = r#"{"entries": [{"id": "gated", "name": "Gated", "kind": "shop",
-            "url": "https://gated.example/s?q={query}", "each": "li", "fields": {"title": "a"}}]}"#;
+            "url": "https://gated.example/s?q={query}", "ready": "li", "each": "li", "fields": {"title": "a"}}]}"#;
         let gone = Page {
             status: 404,
             ..Page::from_html("https://gated.example/s?q=ssd", "<p>Not found.</p>")
@@ -6509,6 +6572,22 @@ pub(crate) mod tests {
         assert_eq!(f.code, Code::HttpStatus, "{f}");
         assert!(f.message.contains("without the user's session"), "{f}");
         assert!(lock(&w.extension_asks).is_empty());
+        // With their session, a blank one is unfinished like any blank page: no empty result.
+        let blank = Page {
+            status: 404,
+            ..Page::from_html(
+                "https://gated.example/s?q=ssd",
+                "<html><body></body></html>",
+            )
+        };
+        let fake = Fake {
+            pages: [("gated.example", blank)].into(),
+            ..Fake::default()
+        };
+        let w = web_allowing(Via::User, fake, Sites::parse(file).unwrap(), &[]);
+        let got = w.shop("ssd", &stores, Sort::Relevance, 5).await.unwrap();
+        let f = got.stores[0].error.as_ref().expect("it fails");
+        assert_eq!(f.code, Code::Unfinished, "{f}");
     }
 
     /// ADR 0094: a site the catalog reads with the session loads with no session too while the
