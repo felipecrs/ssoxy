@@ -16,12 +16,13 @@ use crate::tools::{
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationSchema, EnumSchema, ErrorData, GetSkillRequestParams, GetSkillResult, Icon,
-    JsonObject, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ReadResourceRequestParams, ReadResourceResponse,
+    CallToolResult, CancelledNotificationParam, ClientResult, ContentBlock, ElicitRequest,
+    ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema, EnumSchema, ErrorData,
+    GetSkillRequestParams, GetSkillResult, Icon, JsonObject, ListResourcesResult, ListSkillsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ReadResourceRequestParams,
+    ReadResourceResponse, RequestId, ServerRequest,
 };
-use rmcp::service::{ElicitationMode, RequestContext};
+use rmcp::service::{ElicitationMode, PeerRequestOptions, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -357,16 +358,47 @@ impl Host {
                 if within.is_zero() {
                     return std::future::pending().await;
                 }
-                match (self.0)
-                    .create_elicitation_with_timeout(params, Some(within))
-                    .await
-                {
+                match self.question(params, within).await {
                     Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
                         std::future::pending().await
                     }
                     got => got.ok(),
                 }
             }
+        }
+    }
+
+    /// `create_elicitation_with_timeout`, which tells the host only when its own timeout ends the
+    /// question: this one is taken back too when the call drops it, as one does the moment the
+    /// site it asks about is allowed, so no dialog stays up for the user to answer.
+    async fn question(
+        &self,
+        params: ElicitRequestParams,
+        within: Duration,
+    ) -> Result<ElicitResult, rmcp::ServiceError> {
+        let request = ServerRequest::ElicitRequest(ElicitRequest::new(params));
+        let options = PeerRequestOptions::with_timeout(within);
+        let handle = self.0.send_request_with_option(request, options).await?;
+        let mut open = Open(Some((self.0.clone(), handle.id.clone())));
+        let got = handle.await_response().await;
+        open.0 = None;
+        match got? {
+            ClientResult::ElicitResult(result) => Ok(result),
+            _ => Err(rmcp::ServiceError::UnexpectedResponse),
+        }
+    }
+}
+
+/// A question the host still shows: dropping it takes it back.
+struct Open(Option<(Peer<RoleServer>, RequestId)>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let runtime = tokio::runtime::Handle::try_current();
+        if let (Some((peer, id)), Ok(runtime)) = (self.0.take(), runtime) {
+            let why = "ssoxy no longer needs an answer".to_owned();
+            let cancelled = CancelledNotificationParam::new(Some(id), Some(why));
+            runtime.spawn(async move { peer.notify_cancelled(cancelled).await });
         }
     }
 }
@@ -1485,19 +1517,25 @@ mod tests {
                 .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
         }
 
+        async fn on_cancelled(
+            &self,
+            _: CancelledNotificationParam,
+            _: rmcp::service::NotificationContext<rmcp::RoleClient>,
+        ) {
+            self.withdrawn
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
         async fn create_elicitation(
             &self,
             request: ElicitRequestParams,
-            context: rmcp::service::RequestContext<rmcp::RoleClient>,
+            _: rmcp::service::RequestContext<rmcp::RoleClient>,
         ) -> Result<ElicitResult, ErrorData> {
             let ElicitRequestParams::FormElicitationParams { message, .. } = request else {
                 panic!("a form");
             };
             self.asked.lock().unwrap().push(message);
             let Some(action) = self.action.clone() else {
-                context.ct.cancelled().await;
-                self.withdrawn
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 return std::future::pending().await;
             };
             if action == ElicitationAction::Accept {
@@ -1544,6 +1582,8 @@ mod tests {
         let call = rmcp::model::CallToolRequestParams::new(tool)
             .with_arguments(serde_json::from_value(args).unwrap());
         let got = client.call_tool(call).await.unwrap();
+        // What the server sends as the call ends, a question taken back, reaches the host.
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         s.abort();
         got
     }
@@ -1715,6 +1755,23 @@ mod tests {
         );
         assert_eq!(host.asked.lock().unwrap().len(), 1);
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert!(host.withdrawn.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// The user allows the site in the browser with the question still open: the call takes the
+    /// question back, so no dialog stays up for them to answer (#469).
+    #[tokio::test(start_paused = true)]
+    async fn the_question_is_taken_back_once_the_site_is_allowed() {
+        let host = asking(true, None);
+        let allowed = host.allowed.clone();
+        tokio::spawn(async move {
+            // After the question, which waits a while (ADR 0103).
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            allowed.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let got = fetch_unallowed(host.clone()).await;
+        assert_ne!(got.is_error, Some(true), "{got:?}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
         assert!(host.withdrawn.load(std::sync::atomic::Ordering::Relaxed));
     }
 

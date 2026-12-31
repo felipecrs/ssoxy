@@ -1,7 +1,8 @@
 # ADR 0049: Wait for the user to allow a site in the extension, and list what ssoxy asked for
 
 Status: accepted (2026-12-10). The popup it left out opens by itself since
-[ADR 0061](0061-open-the-popup-for-the-allow.md). `request` and `run` wait too since 2026-12-14
+[ADR 0061](0061-open-the-popup-for-the-allow.md). Amended by [ADR 0103](0103-two-clicks-to-allow.md)
+(2026-12-31): the MCP host is asked 20 seconds into the wait. `request` and `run` wait too since 2026-12-14
 (see "Amendment: `request` and `run` wait"). Comes from [#248](https://github.com/felipecrs/ssoxy/issues/248)
 and item 2 of [#247](https://github.com/felipecrs/ssoxy/issues/247). Builds on
 [ADR 0043](0043-ask-through-the-host.md) (ask, wait, go on), [ADR 0040](0040-one-allow-list.md)
