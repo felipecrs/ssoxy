@@ -320,6 +320,10 @@ const TAB_STALLED: [&str; 2] = ["the tab didn't answer in time", "the tab is fro
 /// end. A page read, which changes nothing, is `timed_out` when the tab stalled or nothing came
 /// back in time.
 fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
+    // ssoxy's own browser left a command unanswered: nothing of the computer to add (ADR 0107).
+    if cause.downcast_ref::<ssoxy_cdp::Stop>() == Some(&ssoxy_cdp::Stop::TimedOut) {
+        return Some(Failure::timed_out(cause.to_string()));
+    }
     let lost = cause.downcast_ref::<ssoxy_extension::ExtensionFailed>()?;
     let silent = lost.code == ssoxy_extension::code::NO_ANSWER;
     if silent && lost.what == "act" {
@@ -518,6 +522,14 @@ impl From<&Refusal> for Failure {
 mod tests {
     use super::*;
     use anyhow::Context;
+
+    #[test]
+    fn a_command_ssoxys_own_browser_never_answers_is_timed_out() {
+        let e = anyhow::Error::from(ssoxy_cdp::Stop::TimedOut).context("loading the page");
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::TimedOut, "{f}");
+        assert!(f.message.contains("did not answer in time"), "{f}");
+    }
 
     #[test]
     fn plain_text_reads_as_sentences() {
