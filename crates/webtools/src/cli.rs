@@ -745,6 +745,8 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
                         server
                     }
                 };
+                // Also on Ctrl-C or SIGTERM, which drop this future.
+                let _tasks = server.until_end();
                 let running = match server.serve(rmcp::transport::stdio()).await {
                     // stdin closed before a request that begins a session, as for the server a
                     // relay swapped in and its host then never spoke to (ADR 0084): an end.

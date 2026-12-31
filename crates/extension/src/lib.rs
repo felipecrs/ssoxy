@@ -373,14 +373,27 @@ fn closed_ask(e: &io::Error, start: &str) -> String {
     }
 }
 
+/// What a refusal of [`may_read`] does to tell the user. The extension always lists the site and
+/// counts it on its icon's badge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tell {
+    /// Nothing more.
+    Badge,
+    /// The popup also opens, when the browser's window is the active one (ADR 0061).
+    Popup,
+    /// The browser also comes to the front first, for a wait the user is told of (ADR 0103).
+    Front,
+}
+
 /// Whether the extension in the browser [`use_browser`] named may read `target`: how many cookies
-/// it would send (none is kept), or `None` when the user hasn't allowed the site. With `prompt`, a
-/// refusal may open the popup. Blocking.
-pub fn may_read(target: &Url, prompt: bool) -> Result<Option<usize>> {
+/// it would send (none is kept), or `None` when the user hasn't allowed the site. Blocking.
+pub fn may_read(target: &Url, tell: Tell) -> Result<Option<usize>> {
     let mut request = serde_json::json!({ "type": "cookies", "url": target.as_str() });
-    // Without it, `exchange` decides whether a refusal opens the popup (ADR 0061).
-    if !prompt {
-        request["prompt"] = false.into();
+    match tell {
+        // Without it, `exchange` decides whether a refusal opens the popup (ADR 0061).
+        Tell::Badge => request["prompt"] = false.into(),
+        Tell::Popup => {}
+        Tell::Front => request["front"] = true.into(),
     }
     let (said, browser) = exchange(&request)?;
     match said {
@@ -391,6 +404,22 @@ pub fn may_read(target: &Url, prompt: bool) -> Result<Option<usize>> {
         }
         Said::Error { code: c, .. } if c == code::SITE_NOT_ALLOWED => Ok(None),
         Said::Error { code: c, text } => Err(refusal(&c, text, "read the cookies", browser)),
+    }
+}
+
+/// Whether that extension may read `target`, found out without loading it, opening the popup or
+/// listing a refusal there: a `read` of a tab it keeps no record of, which it answers `tab_gone`
+/// only once past its permission check. (An extension before 0.18.0 ignores `listed` and lists the
+/// refusal.) Blocking.
+pub fn permitted(target: &Url) -> Result<bool> {
+    let look = serde_json::json!({ "tab": 0, "listed": false, "prompt": false });
+    match exchange(&read_request(target, &look))? {
+        (Said::Error { code: c, .. }, _) if c == code::TAB_GONE => Ok(true),
+        (Said::Error { code: c, .. }, _) if c == code::SITE_NOT_ALLOWED => Ok(false),
+        (Said::Error { code: c, text }, browser) => {
+            Err(refusal(&c, text, "read the page", browser))
+        }
+        (Said::Answer(_), _) => anyhow::bail!("the ssoxy extension read a tab it doesn't keep"),
     }
 }
 
@@ -519,12 +548,15 @@ pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::V
     }
 }
 
-/// The request for [`read_page`]. A `prompt` in `read` is the request's own: the caller says
-/// whether a refusal may open the popup (ADR 0066), which the extension reads at the top.
+/// The request for [`read_page`]. A `prompt` and a `front` in `read` are the request's own: the
+/// caller says whether a refusal may open the popup (ADR 0066) and bring the browser forward (ADR
+/// 0103), which the extension reads at the top.
 fn read_request(target: &Url, read: &serde_json::Value) -> serde_json::Value {
     let mut request = serde_json::json!({ "type": "read", "url": target.as_str(), "read": read });
-    if let Some(prompt) = read.get("prompt") {
-        request["prompt"] = prompt.clone();
+    for own in ["prompt", "front"] {
+        if let Some(said) = read.get(own) {
+            request[own] = said.clone();
+        }
     }
     request
 }
@@ -1513,7 +1545,10 @@ mod tests {
         assert_eq!(said["prompt"], false);
         assert_eq!(said["type"], "read");
         let silent = read_request(&url, &serde_json::json!({ "keep": false }));
-        assert!(silent.get("prompt").is_none());
+        assert!(silent.get("prompt").is_none() && silent.get("front").is_none());
+        // So does the look that brings the browser forward (ADR 0103).
+        let front = read_request(&url, &serde_json::json!({ "front": true }));
+        assert_eq!(front["front"], true);
     }
 
     #[test]

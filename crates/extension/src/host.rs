@@ -392,10 +392,13 @@ async fn ask(
             return error(code::BAD_REQUEST, said);
         }
     };
-    // The one field that isn't a request's own: ssoxy says the extension may open its popup for a
-    // site it refuses (ADR 0061). Only `true` goes on.
-    if request["prompt"] == true {
-        message["prompt"] = json!(true);
+    // The fields that aren't a request's own: ssoxy says the extension may open its popup for a
+    // site it refuses (ADR 0061), and bring the browser forward for it (ADR 0103). Only `true` goes
+    // on.
+    for said in ["prompt", "front"] {
+        if request[said] == true {
+            message[said] = json!(true);
+        }
     }
     let _page = (kind != "cookies").then(|| PageRequest::new(&serving.pages));
     let (answer, answered) = oneshot::channel();
@@ -767,10 +770,10 @@ mod ask_tests {
                     json!({ "type": "cookies", "id": 9, "url": "https://a.test/" }),
                     json!({ "type": "cookies", "cookies": [] }),
                 ),
-                // The one extra field that goes on, and only as `true`.
+                // The extra fields that go on, and only as `true`.
                 (
                     10,
-                    json!({ "type": "cookies", "id": 10, "url": "https://a.test/", "prompt": true }),
+                    json!({ "type": "cookies", "id": 10, "url": "https://a.test/", "prompt": true, "front": true }),
                     json!({ "type": "cookies", "cookies": [] }),
                 ),
                 (
@@ -807,12 +810,13 @@ mod ask_tests {
             ask(body, 9, &pending, &out, &s).await,
             json!({ "type": "cookies", "cookies": [] })
         );
-        let body = br#"{"type": "cookies", "url": "https://a.test/", "prompt": true}"#;
+        let body =
+            br#"{"type": "cookies", "url": "https://a.test/", "prompt": true, "front": true}"#;
         assert_eq!(
             ask(body, 10, &pending, &out, &s).await,
             json!({ "type": "cookies", "cookies": [] })
         );
-        let body = br#"{"type": "cookies", "url": "https://a.test/", "prompt": "yes", "other": 1}"#;
+        let body = br#"{"type": "cookies", "url": "https://a.test/", "prompt": "yes", "front": 1, "other": 1}"#;
         assert_eq!(
             ask(body, 11, &pending, &out, &s).await,
             json!({ "type": "cookies", "cookies": [] })

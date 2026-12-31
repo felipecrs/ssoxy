@@ -378,7 +378,7 @@ fn allowed(url: &Url, connected: &[HostBrowser]) -> Allowed {
     let mut refused = Vec::new();
     for &browser in connected {
         crate::use_browser(Some(browser));
-        match crate::may_read(url, true) {
+        match crate::may_read(url, crate::Tell::Popup) {
             Ok(Some(cookies)) => return Allowed::Yes(browser, cookies),
             Ok(None) => refused.push(browser),
             Err(e) => return Allowed::Unknown(format!("{e:#}")),

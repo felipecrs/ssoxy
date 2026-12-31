@@ -148,9 +148,10 @@ async function request(msg) {
   if (status !== "ready") return fail("protocol_mismatch", status);
   const done = await answerOf(msg);
   // A site the user hasn't allowed is on the icon's badge, and the popup that lists it opens by
-  // itself when ssoxy says it may (`prompt`, which an older ssoxy never sends)
-  // (docs/adr/0061-open-the-popup-for-the-allow.md). Not awaited: it must not slow the answer.
-  if (done.code === "site_not_allowed") tell(msg.prompt === true);
+  // itself when ssoxy says it may (`prompt`, which an older ssoxy never sends), with the browser
+  // brought to the front when ssoxy tells the user of the wait (`front`)
+  // (docs/adr/0061-open-the-popup-for-the-allow.md, 0103). Not awaited: it must not slow the answer.
+  if (done.code === "site_not_allowed") tell(msg.prompt === true, msg.front === true);
   return done;
 }
 
@@ -161,8 +162,16 @@ function answerOf(msg) {
   return fail("unsupported", `this extension doesn't know requests of type ${msg.type}`);
 }
 
-// The badge and, with `prompt`, the popup, for what ssoxy waits on. A failure changes nothing.
-const tell = (prompt) => wanted.nudge(chrome.storage.session, chrome.action, prompt).catch(() => {});
+// The badge and, with `prompt`, the popup, for what ssoxy waits on, in front with `front`. A
+// failure changes nothing.
+const tell = (prompt, front) =>
+  wanted.nudge(chrome.storage.session, chrome.action, prompt, undefined, front ? forward : undefined).catch(() => {});
+
+// Brings the browser's last used window to the front.
+const forward = async () => {
+  const { id } = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+  await chrome.windows.update(id, { focused: true });
+};
 
 // The most UTF-16 units of an answer the host is sent. It reads 64 MiB at most (MAX_FRAME in
 // crates/extension/src/lib.rs, what Chrome documents towards a host) and a unit is 3 bytes of UTF-8
