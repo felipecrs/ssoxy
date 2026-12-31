@@ -1,0 +1,31 @@
+<!DOCTYPE html><html lang="en"><head><title>Wool winter coat</title>
+<!-- A product's variants as Google's documentation writes them (ProductGroup, hasVariant,
+     variesBy): https://developers.google.com/search/docs/appearance/structured-data/product-variants
+     The values are made up. -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org/",
+  "@type": "ProductGroup",
+  "name": "Wool winter coat",
+  "productGroupID": "44E01",
+  "brand": { "@type": "Brand", "name": "Good brand" },
+  "aggregateRating": { "@type": "AggregateRating", "ratingValue": 4.5, "ratingCount": 12 },
+  "variesBy": ["https://schema.org/size", "https://schema.org/color"],
+  "hasVariant": [
+    { "@type": "Product", "url": "https://store.example/coat-in-wool-blend" },
+    {
+      "@type": "Product", "sku": "44E01-M11000", "name": "Small green coat", "color": "Green", "size": "small",
+      "offers": { "@type": "Offer", "url": "https://store.example/coat?size=small&color=green", "priceCurrency": "USD", "price": 39.99, "availability": "https://schema.org/InStock" }
+    },
+    {
+      "@type": "Product", "sku": "44E01-K11000", "name": "Small light blue coat", "color": "light blue", "size": "small",
+      "offers": { "@type": "Offer", "priceCurrency": "USD", "price": 39.99, "availability": "https://schema.org/InStock" }
+    },
+    {
+      "@type": "Product", "sku": "44E01-X11000", "name": "Large light blue coat", "color": "light blue", "size": "large",
+      "offers": { "@type": "Offer", "priceCurrency": "USD", "price": 49.99, "availability": "https://schema.org/BackOrder" }
+    }
+  ]
+}
+</script>
+</head><body><h1>Wool winter coat</h1></body></html>

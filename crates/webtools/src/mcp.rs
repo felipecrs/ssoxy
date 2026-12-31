@@ -805,7 +805,8 @@ impl<B: Acts + 'static> Server<B> {
                        in parts: call again with \
                        `start_index` set to the last answer's `next_start_index`. On a store's \
                        product page, `products` gives \
-                       its price and availability, when the page describes them. A page that \
+                       its price and availability, when the page describes them, each variant \
+                       apart where it lists them. A page that \
                        shows no text fails as `empty_page`.",
         annotations(
             title = "Fetch a page",

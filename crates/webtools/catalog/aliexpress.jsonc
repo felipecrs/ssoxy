@@ -18,6 +18,13 @@
       "url": "https://www.aliexpress.com/w/wholesale-{query:slug}.html",
       // Its listings and product pages are on other hosts of the domain.
       "session": ["*.aliexpress.com"],
+      // Its links carry tracking, `pdp_npi` among it with the same number on every one. On an item's
+      // link, a `pdp_ext_f` names the variant (`sku_id`), or else the search it came from.
+      "links": [
+        { "matches": "^https://[^?#]*/item/\\d+\\.html\\?[^#]*sku_id", "strip_params": ["algo_pvid", "algo_exp_id", "pdp_npi", "curPageLogUid", "utparam-url", "search_p4p_id", "aem_p4p_detail", "pvid"] },
+        { "matches": "^https://[^?#]*/item/\\d+\\.html", "strip_params": ["algo_pvid", "algo_exp_id", "pdp_npi", "curPageLogUid", "utparam-url", "search_p4p_id", "aem_p4p_detail", "pvid", "pdp_ext_f"] },
+        { "strip_params": ["algo_pvid", "algo_exp_id", "pdp_npi", "curPageLogUid", "utparam-url", "search_p4p_id", "aem_p4p_detail", "pvid"] }
+      ],
       "ready": "a.search-card-item",
       // Cards past the first screen load as the page scrolls.
       "scroll": 3,

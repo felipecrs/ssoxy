@@ -2901,7 +2901,10 @@ impl<B: Browse> Web<B> {
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length);
             let (products, products_total) = match start_index {
                 0 => {
-                    let (shown, total) = first(&r.products, PRODUCTS);
+                    let variants = r.products.0.iter().any(|p| p.variant.is_some());
+                    // To pick a variant takes them all.
+                    let most = if variants { items::ITEMS_MAX } else { PRODUCTS };
+                    let (shown, total) = first(&r.products, most);
                     (shown, (!r.products.0.is_empty()).then_some(total))
                 }
                 _ => (Vec::new(), None),
@@ -3013,7 +3016,13 @@ impl<B: Browse> Web<B> {
                         markdown: body.clone(),
                         hollow: false,
                     },
-                    None => markdown::convert(&p.html, &p.url, extract, drop),
+                    // A store's page without the tracking on its links.
+                    None => {
+                        let clean = self.sites.owner(&p.url).map(|s| s.cleaner());
+                        markdown::convert_cleaned(&p.html, &p.url, extract, drop, &|u| {
+                            clean.as_ref().and_then(|clean| clean(u))
+                        })
+                    }
                 };
                 let found = doc.markdown.chars().count() > 1500;
                 (Some(doc), Ok(found))
@@ -4091,6 +4100,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         }
         facts.extend(p.no_price.map(|n| format!("no price: {n}")));
         facts.extend(p.availability.as_deref().map(net));
+        if let Some(v) = &p.variant {
+            facts.push(format!("variant {}", net(v)));
+        }
         if let Some(s) = &p.seller {
             facts.push(format!("seller {}", net(s)));
         }

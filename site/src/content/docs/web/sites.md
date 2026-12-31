@@ -98,6 +98,7 @@ A catalog file looks like this:
 | `index` | For a `cashback` site whose store pages have no rule a URL can follow (CompareMania names Hoteis.com `hoteiscom` and Booking.com `Booking`): `{ "url", "ready", "each" }`, the page that lists its stores, as `cashback` reads it when a store's own page has no offers. It needs only one page: a site that lists the rest on more pages (CompareMania lists its most popular stores) gets an error that says its list may leave the store out. `each` is a CSS selector for each store's link: its text is the store's name, its `href` the store's page. The store is looked up there by its letters and digits, as given and then without a domain at the end, and the error for a store that isn't there names the closest ones and the pages tried. |
 | `history` | For a `cashback` site with a page of what each program paid at a store, day by day, which `cashback` reads with `history: true`: `{ "link", "query", "cashback", "points", "date", "value" }`. `link` is a rule that reads, on the store's page, the link to that page (only one to the same host is followed); `query` is added to it to ask for a period, `{from}` and `{to}` being its first and last day, written as a stay's dates are; `cashback` and `points` are regular expressions that end right before the object, in one of the page's scripts, that holds each program's days at its name (`{"Méliuz": [...]}`), for offers in percent and in points per real; `date` (`yyyy-mm-dd`) and `value` are JSON Pointers into a day. [CompareMania's definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/comparemania.jsonc) has one. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
+| `links` | How `fetch` cuts the tracking off the links on the site's pages: a rule or a list of them, and the first whose `matches` fits a link's address (one without `matches` fits any) rewrites it, by `matches`, `prefix`, `suffix`, `unwrap`, `strip_path_from`, `strip_query` and `strip_params`. Only links on the `session` hosts are touched, and a link no rule fits stays as it is. Keep every parameter that changes what opens: the built-in ones drop only known trackers, so a seller, a condition or a variant stays. |
 | `actions` | What ssoxy can do for you on the site ([Act for you](/web/actions/)). An entry can have only `actions`, without `kind`, `url` and `each`. The format is in [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
@@ -117,6 +118,9 @@ gives an `unavailable` field with any text, such as the card's "currently unavai
 buying options"); else `not_read`: ssoxy found no price, and `fetch` on its `url` shows the page. `id` is the store's own id for a listing, which the results leave out: products with the same
 `id` (or else URL) are one, and an ad for a listing the results also show on their own gives way to
 that listing, unsponsored, where the listing is: an ad's place on the page is paid for.
+
+A schema.org product's `reviews` is its `ratingCount`, else its `reviewCount`: every rating, not
+only the written ones.
 
 A store that shows two prices now, one paid at once by PIX and one by card or in installments,
 gets both: `price` reads the lower (the PIX price) and `card_price` the other. When a definition
@@ -150,7 +154,8 @@ or a list of these, where the first that finds a value wins.
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
-| `strip_params` | For URLs: drop these query parameters, such as `["srsltid"]`, and keep the rest. |
+| `strip_path_from` | For URLs: drop the path from where this text first is in it, such as `/ref=`, and keep the query. |
+| `strip_params` | For URLs: drop these query parameters, such as `["srsltid"]`, and keep the rest. In `links` they leave the fragment too. |
 | `divide` | For JSON items: the value is a number in small units; divide it by this number and round to two decimals. Shopee writes `7836000` for R$ 78,36, so its `price` has `"divide": 100000`. |
 | `prefix`, `suffix` | Text put before and after the value once `matches` has cut it, such as a site's address before an id and `.html` after it. |
 

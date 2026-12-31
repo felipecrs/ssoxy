@@ -62,6 +62,10 @@ pub struct Hit {
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Product {
     pub title: String,
+    /// Which of the product's variants this is, by its options (`Green, small`) or its offer's
+    /// name, where the page lists each apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     /// The lowest price a buyer can pay now, in `currency`: with a cash discount (PIX) when the
     /// store shows one. Absent when the store shows none, never 0.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -472,7 +476,13 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
 /// store writes money, and how many there are in all. Products with the same `id`, or else URL,
 /// are one: an ad for a product the results also list on their own gives way to that listing,
 /// where the listing is.
-pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
+pub fn products(mut items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
+    // A page may describe the variant it shows again, as a product of its own: the variant (with
+    // an `id`) is kept, where both URL and title say it is the same and it has a price.
+    let said = |i: &Item| Some((i.get("url")?.clone(), i.get("title")?.clone()));
+    let priced = |i: &&Item| i.contains_key("id") && i.contains_key("price");
+    let variants: HashSet<_> = (items.iter().filter(priced)).filter_map(said).collect();
+    items.retain(|i| i.contains_key("id") || !said(i).is_some_and(|s| variants.contains(&s)));
     once(items, |i| product(i, store, how), |p| p.sponsored)
 }
 
@@ -569,6 +579,7 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         cashback: None,
         effective_price: None,
         title,
+        variant: i.remove("variant"),
         price: price.as_ref().map(|p| p.0),
         no_price,
         card_price,

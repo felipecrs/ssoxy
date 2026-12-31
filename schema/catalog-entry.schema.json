@@ -1061,11 +1061,18 @@
         },
         "strip_params": {
           "default": [],
-          "description": "URLs: drop these query parameters, which only track the click.",
+          "description": "URLs: drop these query parameters, which only track the click (in `links`, from the fragment too).",
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "strip_path_from": {
+          "description": "URLs: drop the path from where this text first is in it, keeping the query: `/ref=` cuts a path segment that only tracks the click, and all after it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "strip_query": {
           "default": false,
@@ -1262,6 +1269,14 @@
           ],
           "default": null,
           "description": "Which tool searches it; none for a site that only has actions."
+        },
+        "links": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Rules"
+            }
+          ],
+          "description": "How to cut the tracking off the links on its pages, for `fetch`: the first rule whose `matches` fits a link's address (a rule without one fits any) rewrites it, by `matches`, `prefix`, `suffix`, `unwrap`, `strip_path_from`, `strip_query` and `strip_params`. Only links on the `session` hosts; a link no rule fits stays as it is."
         },
         "name": {
           "description": "The name people know it by.",

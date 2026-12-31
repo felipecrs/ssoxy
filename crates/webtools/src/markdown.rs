@@ -60,6 +60,17 @@ const PROSE: [&str; 6] = ["p", "ul", "ol", "blockquote", "table", "pre"];
 
 /// `html` as Markdown, without what `drop`'s selectors match.
 pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc {
+    convert_cleaned(html, url, extract, drop, &|_| None)
+}
+
+/// [`convert`], with each link rewritten by `clean`, which answers `None` to leave it as it is.
+pub fn convert_cleaned(
+    html: &str,
+    url: &Url,
+    extract: Extract,
+    drop: &[String],
+    clean: &dyn Fn(&Url) -> Option<String>,
+) -> Doc {
     // As the browser that rendered it: a `noscript`'s text stays in it, to go with it.
     let doc = crate::page::scripted(html);
     // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
@@ -83,7 +94,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract, drop: &[String]) -> Doc 
     unhide_labelled_images(&doc);
     let hollow = hollow(&doc);
     lift_captions(&doc);
-    absolutize(&doc, &base);
+    absolutize(&doc, &base, clean);
     // Noted while the pictures are still there.
     let pictured = pictured(&doc);
     name_links(&doc);
@@ -440,7 +451,7 @@ fn article(doc: &Document, url: &Url) -> Option<(String, usize)> {
 /// Links in the Markdown must work out of context, so each `href` becomes absolute; links that
 /// only run script go, and so do links within the page (skip links, footnote marks), whose URL
 /// would cost more than their text.
-fn absolutize(doc: &Document, base: &Url) {
+fn absolutize(doc: &Document, base: &Url, clean: &dyn Fn(&Url) -> Option<String>) {
     for a in doc.select("a[href]").nodes() {
         let href = a.attr("href").unwrap_or_default();
         if href.starts_with('#') {
@@ -449,7 +460,7 @@ fn absolutize(doc: &Document, base: &Url) {
         }
         match base.join(&href) {
             Ok(u) if matches!(u.scheme(), "http" | "https" | "mailto" | "tel") => {
-                a.set_attr("href", u.as_str())
+                a.set_attr("href", clean(&u).as_deref().unwrap_or(u.as_str()))
             }
             _ => a.remove_attr("href"),
         }
