@@ -125,8 +125,9 @@ this order:
    only when its page is at a captcha or sign-in path. It stays open while you go through pages
    the extension can't see, such as another site's sign-in, and the extension closes it after six
    minutes in any case.
-2. Your MCP host, the terminal or a dialog asks you to answer the page in that tab. Decline, and
-   the tool call ends there with `needs_user`.
+2. A notice asks you to answer the page in that tab, and so does your MCP host when it can be
+   asked (not one that takes tasks, see below). Decline there, and the tool call ends with
+   `needs_user`.
 3. ssoxy checks the same tab every two seconds, without reloading it.
 4. Once the page is past the check, ssoxy reads it there, going back to the page it asked for if
    your answer led elsewhere, and the tool answers as usual.
@@ -147,10 +148,17 @@ the tool call closes the tab.
 A host that takes MCP tasks (the `io.modelcontextprotocol/tasks` extension, such as Claude Code)
 doesn't hold the tool call open meanwhile. When a call starts to wait for you, or for something
 slow such as another call's load of the same page, it answers a task at once and goes on in it:
-the task's status says what it waits for, the question about the page reaches the host through
-the task, and the host polls for the answer. Cancelling the task closes the tab too. A call that
-doesn't wait answers at once, and so does every call from a host without tasks, MCPProxy
-included.
+the task's status says what it waits for and the host polls for the result. Cancelling the task
+closes the tab too. A call that doesn't wait answers at once, and so does every call from a host
+without tasks, MCPProxy included.
+
+ssoxy asks no question through a host that takes tasks: in most Claude Code sessions, a task's
+question that can't be shown [cancels the whole
+call](https://code.claude.com/docs/en/mcp#answer-a-question-from-an-mcp-task)
+([ADR 0108](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0108-a-task-asks-nothing.md)).
+It tells you with the tab, the notice and its cards, goes on once you have answered, and otherwise
+ends in `needs_user` or `site_not_allowed`. A host on the 2026-07-28 protocol takes no question in
+the middle of a call either, so it is asked only by `request_access` and `run_action`.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
@@ -164,8 +172,8 @@ site, keeps the call open, and looks again every two seconds. The moment you all
 same call goes on and loads the page: nobody has to say "try again".
 
 1. ssoxy tells you: a notice card and a line on stderr. If you haven't allowed the site 20 seconds
-   later and your MCP host can ask questions, it asks too ("Accept" says you did it and ssoxy hasn't
-   noticed; "Decline" stops the wait). The question goes away with the wait.
+   later and your MCP host can be asked (not one that takes tasks), it asks too ("Accept" says you
+   did it and ssoxy hasn't noticed; "Decline" stops the wait). The question goes away with the wait.
 2. You click the ssoxy icon in your browser. With an extension newer than 0.11.0, the popup lists
    the site at the top under **Requested by ssoxy**, newest first, with **Allow** (and **Allow all
    N** for two to five sites); with an older one, open the site first and click "Allow" there, as

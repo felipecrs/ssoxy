@@ -132,7 +132,7 @@ A call that waits (on you, mostly) goes on as an MCP task, and your host asks fo
 |-------|---------------|
 | `the host did not read its result in time` | The call ended, and the time limit passed again without your host reading the result. The call's `tool` line, with the same `task`, says how it ended. |
 | `it ran past its time limit and was stopped` | The call was still running at the time limit. It has no `tool` line. Your host can still read that the task failed. |
-| `the host cancelled it` | Your host sent `tasks/cancel`, as one does when it can't show you the task's question. A call that had not ended has no `tool` line. |
+| `the host cancelled it` | Your host sent `tasks/cancel`, as when you stop the task in it. A call that had not ended has no `tool` line. |
 | `the server ended before the host read its result` | Your host stopped the server, or closed its session, while the task ran or its result waited. |
 
 A server that is killed writes none of these.

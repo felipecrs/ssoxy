@@ -1,6 +1,6 @@
 //! `status`, `request_access` and `read_log` (ADR 0093): what ssoxy may do, and the one way an
 //! agent gets more: it names an address, and the user answers.
-use super::{Server, glyph, run, tasks};
+use super::{Server, glyph, run};
 use crate::act::Acts;
 use crate::failure::{Code, Failure};
 use crate::sites::Backend;
@@ -362,8 +362,8 @@ impl<B: Acts + 'static> Server<B> {
                 serde_json::from_value::<ElicitResult>(v).ok()
             })
             .map(|r| super::allowed(&r).map(|a| a == crate::tools::Allow::Always));
-        // On 2026-07-28 a server asks by answering the call. In a task, the question goes
-        // through the task, as any tool's does.
+        // On 2026-07-28 a server asks by answering the call, before the call can turn into a
+        // task, which asks nothing (ADR 0108).
         let stateless = cx
             .protocol_version()
             .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
@@ -372,7 +372,6 @@ impl<B: Acts + 'static> Server<B> {
             && !missing.iter().any(|host| self.web.declined(host))
             && stateless
             && super::actions::can_ask(cx.client_capabilities().as_ref())
-            && tasks::TASK.try_with(|_| ()).is_err()
             && let Some(control) = &self.control
             && let Some(form) = super::allow_form(false)
         {

@@ -60,14 +60,14 @@ the user has to act: a sign-in, a site to allow, or a request their
 ## When the user has to act
 
 A site that shows a captcha, a sign-in, a consent or a subscription page is the error code
-`needs_user`, and `reason` says which of the four. ssoxy waits for the person when it can ask them
-(your MCP host asks them in a form, and the same call goes on once they answer), and otherwise stops,
-naming the site. A tool call of `ssoxy mcp` that is no MCP task (`run_action` aside) waits until
+`needs_user`, and `reason` says which of the four. ssoxy waits for the person when it can tell them
+(its notice, or a form of your MCP host where that can be asked), goes on with the same call once
+they have answered, and otherwise stops, naming the site. A tool call of `ssoxy mcp` that is no MCP task (`run_action` aside) waits until
 45 seconds after it started, then answers `needs_user` or `site_not_allowed`: ask the person, then call again. A site the person hasn't allowed in the extension is read
 [with no session](/web/browsers/#sites-you-havent-allowed-in-the-extension) when that answers, and
 the answer's `warnings` say so: tell the person, if the page should show what they see signed in.
-Otherwise the host asks,
-and the call goes on after their yes; without a host that can ask, `site_not_allowed` comes at once,
+Otherwise ssoxy tells the person,
+and the call goes on once they click Allow; with nobody to tell, `site_not_allowed` comes at once,
 with the click in `user`. An agent connected to `ssoxy mcp` asks with the tool `request_access`,
 every site in one call, which the person answers; `status` says beforehand what would fail, and
 afterwards what was refused. `ssoxy request` and `ssoxy run` wait for it too, up to five minutes, when
