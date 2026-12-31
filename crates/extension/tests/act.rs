@@ -112,6 +112,7 @@ fn lab() -> (u16, Hits) {
                                 extra = "Location: /json?target\r\n".into();
                             }
                             "other" if asked > 1 => kind = "text/html",
+                            "fail" if asked > 1 => status = "500 Internal Server Error",
                             _ => {}
                         }
                         format!(r#"{{"text":"<b> & é","asked":{asked}}}"#)
@@ -1121,11 +1122,12 @@ async fn a_redrawn_json_page_is_read_as_sent() {
     );
 
     // Nothing is asked again when the read didn't ask for the body, the status refused, or only a
-    // style is new; a second answer that redirects or is of another type is not the page's.
+    // style is new; a second answer that redirects or has another type or status is not the page's.
     let guarded = lab
         .run(&format!(
             "{read} return {{ unasked: await read('json?unasked', false), no: await read('json?no'), \
-             styled: await read('json?styled'), hop: await read('json?hop'), other: await read('json?other') }};"
+             styled: await read('json?styled'), hop: await read('json?hop'), other: await read('json?other'), \
+             fail: await read('json?fail') }};"
         ))
         .await;
     let none = |tree: bool| json!({ "body": null, "tree": tree });
@@ -1137,6 +1139,7 @@ async fn a_redrawn_json_page_is_read_as_sent() {
             "styled": none(false),
             "hop": none(true),
             "other": none(true),
+            "fail": none(true),
         }),
         "{guarded:#}"
     );
@@ -1149,8 +1152,8 @@ async fn a_redrawn_json_page_is_read_as_sent() {
             .filter(|h| **h == want)
             .count()
     };
-    let queries = ["unasked", "no", "styled", "hop", "other", "target"];
-    assert_eq!(queries.map(asked), [1, 1, 1, 2, 2, 0]);
+    let queries = ["unasked", "no", "styled", "hop", "other", "fail", "target"];
+    assert_eq!(queries.map(asked), [1, 1, 1, 2, 2, 2, 0]);
 
     // An answer too large with the body goes without it, and only one too large anyway fails.
     let sized = lab

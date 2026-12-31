@@ -865,7 +865,8 @@ pub struct Fetched {
     /// Where the page ended up, after redirects.
     pub url: String,
     pub title: String,
-    /// This part of the page as Markdown.
+    /// This part of the page as Markdown. JSON and plain text come as their body instead, and an
+    /// address that acts on each request may be requested twice.
     pub content: String,
     /// The character where this part starts.
     pub start_index: usize,
@@ -1625,8 +1626,9 @@ impl<B: Browse> Web<B> {
             self.limits.check("GET", url)?;
         }
         let mut load = load;
-        // What a page fetches for ssoxy, its own request again or a linked file, can't be held to
-        // `paths`: it isn't asked to. A site's `page_request` then reads the page's HTML instead.
+        // What a page fetches for ssoxy, its own request again, a linked file or a redrawn
+        // response, can't be held to `paths`: it isn't asked to. A site's `page_request` then reads
+        // the page's HTML instead.
         if carries && self.limits.path_scoped(host) {
             if load.probe_request.is_some() {
                 let why = "a probe's `request` could read outside its `paths`".to_owned();
@@ -1634,6 +1636,7 @@ impl<B: Browse> Web<B> {
             }
             load.page_request = None;
             load.linked = None;
+            load.body = false;
         }
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
@@ -9363,6 +9366,18 @@ pub(crate) mod tests {
             assert_eq!(got.content, body);
             assert_eq!(*lock(&w.browser.bodies), [true]);
         }
+        // A host with `paths` is asked for nothing more.
+        let mut config = ssoxy_core::settings::Config::default();
+        let paths = vec!["/reviews".to_owned()];
+        let limit = ssoxy_core::limits::Limit {
+            paths,
+            ..Default::default()
+        };
+        config.limits.insert("api.test".into(), limit);
+        let w = web_user(vec![("api.test", Page::from_html(url, "<pre>words</pre>"))])
+            .with_limits(ssoxy_core::limits::Limits::of(&config));
+        w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+        assert_eq!(*lock(&w.browser.bodies), [false]);
     }
 
     #[tokio::test]

@@ -254,7 +254,8 @@ pub struct Load {
     pub probe_request: Option<Box<str>>,
     /// `fetch` answers a response that is no web page (JSON, XML, text) with its body, so the
     /// extension may ask the site for a redrawn one once more, with the user's cookies, for
-    /// [`Page::body`] (ADR 0104). Only `fetch` sets it: the second request can do something twice.
+    /// [`Page::body`] (ADR 0104). Set only for a page read for its text, by `fetch` or by
+    /// `search_website` on a site with no definition: the second request can do something twice.
     pub body: bool,
     /// In the user's browser, leave the tab open when the page needs them (as `marks` tell): the
     /// page comes back with [`Page::held`] set, for [`Browse::front`] and [`Browse::peek`].

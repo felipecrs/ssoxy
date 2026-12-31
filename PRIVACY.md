@@ -17,14 +17,14 @@ name, directly or through the proxy server your system is configured with.
 - Pages of the sites you allow, when `ssoxy web` on your computer asks for one. The extension
   opens the page in a background tab, waits for it to load, reads its HTML (and, when asked, the
   file the page links as its search description), passes them to that program and closes the
-  tab. When the program reads a page for its text (`ssoxy web fetch`) and one that is no web page
-  (JSON, XML, plain text) was redrawn, by a viewer extension of yours or by the browser itself, the
-  extension also asks the site for that address once more, with your cookies, and passes what it
-  sends to the program. So such an address is requested twice. It doesn't ask again after an error,
-  and follows no redirect there. When the page is at a captcha or sign-in address instead, the
-  program can ask it to keep that tab, bring it to the front for you to answer, read it again, and
-  close it after; the
-  extension closes a kept tab after six minutes in any case. While it reads, a browser rule on
+  tab. When the program reads a page for its text (`ssoxy web fetch`, or `ssoxy web website` on a
+  site with no definition) and one that is no web page (JSON, XML, plain text) was redrawn, by a
+  viewer extension of yours or by the browser itself, the extension also asks the site for that
+  address once more, with your cookies, and passes what it sends to the program. So such an address
+  is requested twice. It doesn't ask again after an error, and follows no redirect there. When the
+  page is at a captcha or sign-in address instead, the program can ask it to keep that tab, bring it
+  to the front for you to answer, read it again, and close it after; the extension closes a kept tab
+  after six minutes in any case. While it reads, a browser rule on
   that tab blocks its top-level loads (a redirect, a script or a meta refresh) to any host the
   program didn't ask for, and the extension closes the tab unread. Three things still go out with
   your cookies: a load to a host the program asked for but you haven't allowed in the extension

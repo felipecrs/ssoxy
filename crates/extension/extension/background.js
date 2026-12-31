@@ -1051,13 +1051,14 @@ async function snapshot(linked, ms, asSent) {
   const html = composed();
   const status = globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0;
   const type = document.contentType;
-  // A response that is no web page (JSON, XML, text), as it was sent, when `asSent` (`fetch`) and
-  // something redrew it: a JSON viewer extension of the user's, or Chrome's XML tree. The browser's
-  // own view is one `pre`, which ssoxy reads (`plain_view` in crates/webtools/src/browser.rs, on
-  // this same `html`). Asked for once more (ADR 0104), past the cache: what a tab moved with
-  // `tabs.update` loaded isn't there for the page's `fetch`, which would find an older copy or none.
-  // Not after an error, and only an answer like the one the page shows counts: the same status and
-  // type, and no redirect, which would take the cookies to an address no rule guards.
+  // A response that is no web page (JSON, XML, text), as it was sent, when `asSent` (a page read
+  // for its text) and something redrew it: a JSON viewer extension of the user's, or Chrome's XML
+  // tree. The browser's own view is one `pre`, which ssoxy reads (`plain_view` in
+  // crates/webtools/src/browser.rs, on this same `html`). Asked for once more (ADR 0104), past the
+  // cache: what a tab moved with `tabs.update` loaded isn't there for the page's `fetch`, which
+  // would find an older copy or none. Not after an error, and only an answer like the one the page
+  // shows counts: the same status and type, and no redirect, which would take the cookies to an
+  // address no rule guards.
   let body = null;
   const ok = !status || (status >= 200 && status < 300);
   if (asSent && ok && !type.includes("html") && type !== "text/event-stream" && /^text\/|json$|xml$/.test(type)) {
