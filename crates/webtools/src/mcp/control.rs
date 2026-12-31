@@ -794,9 +794,13 @@ fn report(
                     .to_owned(),
             );
         }
+        // The extension is what is behind, and a store copy can't move before its review passes.
         for old in up.iter().filter_map(|e| e.update_to) {
             problems.push(format!(
-                "An extension is older than {old}: the user should update it."
+                "The browser extension, not ssoxy {}, is older than {old}. A store copy updates by \
+                 itself after the store's review; an unpacked one needs `ssoxy setup --unpacked` \
+                 and a reload.",
+                env!("CARGO_PKG_VERSION")
             ));
         }
     }
