@@ -15,12 +15,15 @@
 //                       whatever the host, since the popup lists every request, and again after the user
 //                       allowed a site. The popup reads it too, to hold its buttons for a moment
 //                       (docs/adr/0061-open-the-popup-for-the-allow.md).
+//   front:              when the browser was last brought forward: once in POPUP_GAP. Neither a
+//                       refused popup nor an allowed site removes it (docs/adr/0103).
 //   diag:               the last few things `nudge` decided, as [{text, n, at}]: why the popup did or
 //                       didn't open, and what the browser said. No site names or addresses. The popup
 //                       shows it under "Diagnostics", for a report when it doesn't open by itself.
 globalThis.ssoxyWanted = (() => {
   const WANT = "want:";
   const POPUP = "popup:";
+  const FRONT = "front:";
   const DIAG = "diag:";
   // How many diagnostics are kept.
   const DIAGS = 8;
@@ -83,8 +86,12 @@ globalThis.ssoxyWanted = (() => {
       return false;
     }
     await store.set({ [POPUP]: now });
-    // The browser opens the popup only in its active window (docs/adr/0103).
-    await forward?.().catch(() => {});
+    // The browser opens the popup only in its active window (docs/adr/0103). The focus is taken once
+    // in POPUP_GAP, whatever becomes of the popup.
+    if (forward && !(now - (await store.get(FRONT))[FRONT] < POPUP_GAP)) {
+      await store.set({ [FRONT]: now });
+      await forward().catch(() => {});
+    }
     try {
       await action.openPopup();
       await note(store, "popup opened", now);

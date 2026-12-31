@@ -443,9 +443,13 @@ other methods:
   allowed until the user clicks: the list is how an agent asks, never how it gets in. The same
   process can also make the extension show a badge and, when dialogs are on (`--ask` is not
   `never`, no `CI` unless `--ask always`, no `SSOXY_NO_OPEN`, and no `--no-open` for `run`), open its popup on that list, at
-  most once every five minutes until the user allows a site, and only while the browser's window is the one the user is in
-  ([ADR 0061](docs/adr/0061-open-the-popup-for-the-allow.md)): the popup shows only host names the
-  process chose, and the user's click and the browser's own prompt still grant the site.
+  most once every five minutes until the user allows a site
+  ([ADR 0061](docs/adr/0061-open-the-popup-for-the-allow.md)). The browser opens it only in its
+  active window, and the process can ask the extension to bring that window to the front first, at
+  most once every five minutes whatever the user allows or the browser refuses
+  ([ADR 0103](docs/adr/0103-two-clicks-to-allow.md)). So the browser can take the focus while the
+  user types in another app. The popup takes no click or key for its first 700 ms, shows only host
+  names the process chose, and the user's click and the browser's own prompt still grant the site.
 - The host gives the cookies of the sites allowed in the extension's popup to any process of the
   same user that connects. On Windows that goes around App-Bound Encryption
   ([above](#windows-app-bound-encryption)) for those sites. On Linux and macOS such a process can

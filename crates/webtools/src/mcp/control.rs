@@ -172,8 +172,9 @@ pub struct SiteStatus {
     pub host: String,
     /// In `allow`, which the API tools, `ssoxy run`, `request` and `mcp <url>` need.
     pub allowed: bool,
-    /// Under `extension`, whether the extension may read the site, which is what a page load goes
-    /// by, whether or not the host is in `allow`.
+    /// Under `extension`, whether the extension may read the site. A page load in the user's
+    /// browser goes by it, whether or not the host is in `allow`; with `render`, ssoxy's own browser
+    /// loads pages, with the session for a host in `allow` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension_allowed: Option<bool>,
     /// How many cookies the extension has for it. 0: probably not signed in.
@@ -503,7 +504,8 @@ impl<B: Acts + 'static> Server<B> {
             (self.web.sites().owner(url)).is_some_and(|s| s.browser == Backend::User)
         });
         let log = self.acting.log.path().to_owned();
-        in_time(move || report(&control, &log, url, user_only)).await
+        let own = self.web.own_browser();
+        in_time(move || report(&control, &log, url, user_only, own)).await
     }
 
     /// `answered` is what came back for a question asked before this call: `None` when there was
@@ -765,6 +767,7 @@ fn report(
     log: &Path,
     url: Option<(Url, String)>,
     user_only: bool,
+    own_browser: bool,
 ) -> Result<Status> {
     let config = Config::load(&control.config)?;
     let (allow, limits) = (Allow::of(&config)?, Limits::of(&config));
@@ -787,7 +790,7 @@ fn report(
     }
     let site = url.map(|(url, host)| {
         let allowed = allow.check(&url).is_ok();
-        // A page load goes by the browser's own permission, whether or not the host is in `allow`,
+        // A page load in the user's browser goes by the browser's own permission, in `allow` or not,
         // so the extension is asked about any address, and lists no refusal for it (ADR 0093).
         let mut asked = Ok((None, None));
         if extension && extensions.as_ref().is_some_and(|e| !e.is_empty()) {
@@ -802,7 +805,7 @@ fn report(
         let (extension_allowed, cookies) = *asked.as_ref().unwrap_or(&(None, None));
         if !allowed {
             let pages = match extension_allowed {
-                Some(true) => {
+                Some(true) if !own_browser => {
                     "The extension may read it, so `fetch` loads it with the user's session \
                      already: ask with `request_access` only if you need one of those."
                 }
@@ -920,12 +923,26 @@ pub(super) mod tests {
 
     /// A server whose config allows `a.test`, for a 2026-07-28 host with `capabilities`.
     fn setup(method: Method, browser: Arc<Browser>, capabilities: Value) -> Setup {
+        setup_on(
+            crate::tools::tests::web(Vec::new()),
+            method,
+            browser,
+            capabilities,
+        )
+    }
+
+    fn setup_on(
+        web: crate::tools::Web<crate::tools::tests::Fake>,
+        method: Method,
+        browser: Arc<Browser>,
+        capabilities: Value,
+    ) -> Setup {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.jsonc");
         std::fs::write(&config, r#"{ "allow": ["a.test"] }"#).unwrap();
         let saved = Arc::new(Mutex::new(Vec::new()));
         let save = saved.clone();
-        let web = crate::tools::tests::web(Vec::new()).saving_allow(Arc::new(move |host: &str| {
+        let web = web.saving_allow(Arc::new(move |host: &str| {
             save.lock().unwrap().push(host.to_owned());
             Ok(())
         }));
@@ -1075,7 +1092,8 @@ pub(super) mod tests {
             clicked: true.into(),
             ..Browser::default()
         });
-        let mut s = setup(Method::Extension, browser.clone(), form());
+        let web = crate::tools::tests::web_with(crate::browser::Via::User, Default::default());
+        let mut s = setup_on(web, Method::Extension, browser.clone(), form());
         let call = json!({ "name": "status", "arguments": { "url": "https://new.test/" } });
         let got = s.host.ask("tools/call", call.clone()).await;
         let got = &got["structuredContent"];
@@ -1090,6 +1108,13 @@ pub(super) mod tests {
             "{problems}"
         );
         assert!(!problems.contains("signed-in page"), "{problems}");
+
+        // With `render`, as in `setup`, ssoxy's own browser loads the page, with no session.
+        let mut own = setup(Method::Extension, browser.clone(), form());
+        let got = own.host.ask("tools/call", call.clone()).await;
+        let problems = got["structuredContent"]["problems"].to_string();
+        assert!(!problems.contains("session already"), "{problems}");
+        assert!(problems.contains("signed-in page"), "{problems}");
 
         // Not permitted: it says so, and nothing lists the host in the popup.
         browser.clicked.store(false, Ordering::SeqCst);

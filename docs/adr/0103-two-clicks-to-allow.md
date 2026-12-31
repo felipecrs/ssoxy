@@ -17,8 +17,8 @@ reads ([ADR 0047](0047-no-public-suffix-in-allow.md)). The other two are ssoxy's
    window ([ADR 0061](0061-open-the-popup-for-the-allow.md), "`chrome.action.openPopup()`"). On the
    look that tells the user of a wait, the request carries `"front": true`, and the extension focuses
    its last window before it opens the popup. It needs no permission. The extension does it only when
-   it opens the popup by itself: not with `--ask never`, not within five minutes of the last one, and
-   not on a `status` or `setup` look. ssoxy asks only when somebody is there to click.
+   it opens the popup by itself: not with `--ask never`, not within five minutes of the last popup or the
+   last focus, and not on a `status` or `setup` look. ssoxy asks only when somebody is there to click.
 2. **The host is asked after 20 seconds**, not at once. Somebody at the screen has clicked by then,
    and there is no question to close. Somebody who isn't gets the question as before, and can still
    say no. The card and the notification come at once, as before.
@@ -28,9 +28,17 @@ reads ([ADR 0047](0047-no-public-suffix-in-allow.md)). The other two are ssoxy's
    on that notification, tried against a scratch server.
 
 ADR 0061 turned down `chrome.windows.update({focused: true})` because it takes the focus on an
-agent's say. It is limited here to the moment ssoxy already puts a card and a notification in front
-of the user, and a captcha brings their browser forward the same way. The most a hostile agent gets
-is the browser in front, with the popup open, once every five minutes.
+agent's say. ssoxy asks for it only when it puts a card or a notification in front of the user, and a
+captcha brings their browser forward the same way. The extension keeps its own time of the last one,
+which neither a refused popup nor an allowed site removes, so the most a hostile process gets is the
+browser in front once every five minutes.
+
+**It can arrive while the user is typing.** The keys then go to the browser's active page until the
+popup opens, and to the popup after. That is accepted because keys can't allow a site by accident:
+the popup takes none for its first 700 ms, and the browser's own question follows, with Deny as its
+default button (seen in Brave, [ADR 0061](0061-open-the-popup-for-the-allow.md)). Text meant for
+another app can still land in the page that was in front, as with any window that raises itself. A
+longer hold in the popup would not stop that.
 
 ## Not done
 

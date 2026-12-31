@@ -1258,6 +1258,11 @@ impl<B: Browse> Web<B> {
         &self.sites
     }
 
+    /// Whether pages load in ssoxy's own browser, as with `render`.
+    pub(crate) fn own_browser(&self) -> bool {
+        self.browser.via() == Via::Own
+    }
+
     /// Searches with `engine`, or with the first default engine that can load now. An engine that
     /// fails fails the call: ssoxy never goes on to another on its own (ADR 0038).
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
@@ -2028,7 +2033,8 @@ impl<B: Browse> Web<B> {
         let time = answer_by().map_or(ANSWER_WITHIN, |at| {
             (at.saturating_duration_since(tokio::time::Instant::now())).min(ANSWER_WITHIN)
         });
-        let within = how_long(time);
+        // What is left when the question is asked, for its text.
+        let within = how_long(time.saturating_sub(QUESTION_AFTER));
         let mut card = None;
         let front = !cached && self.tell_due(host);
         if front {
@@ -8342,6 +8348,22 @@ pub(crate) mod tests {
         allow_after(&flag, Duration::from_secs(3));
         let got = CALL.scope(a_call(), fetch()).await;
         assert!(got.is_ok(), "{:?}", got.err());
+    }
+
+    /// The question comes 20 seconds into the call's time, and says what is left of it then.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_question_says_how_long_is_left_when_it_comes() {
+        let w = web_until_allowed(Arc::default());
+        let user = Arc::new(Clicks {
+            says: None,
+            flag: Arc::default(),
+            asked: Mutex::default(),
+        });
+        let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+        let call = CALL.scope(a_call(), fetch);
+        assert!(ASK.scope(user.clone() as Arc<dyn Ask>, call).await.is_err());
+        let asked = lock(&user.asked).clone();
+        assert!(asked[0].contains("up to 25 seconds"), "{}", asked[0]);
     }
 
     /// The check stays for the whole of the first call's time, then the user has answered it.

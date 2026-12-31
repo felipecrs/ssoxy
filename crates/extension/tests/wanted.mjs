@@ -128,6 +128,22 @@ const action = (opens = () => true) => {
   assert.equal(seen.at(-1), "popup");
 }
 
+// Neither a popup the browser refuses nor an allowed site gives the focus back before the gap is over.
+{
+  const s = area();
+  const a = action(() => false);
+  let taken = 0;
+  const forward = async () => void taken++;
+  await W.ask(s, "a.example", "a.example", T);
+  await W.nudge(s, a, true, T, forward);
+  await W.nudge(s, a, true, T + 2000, forward);
+  await W.answered(s);
+  await W.nudge(s, a, true, T + 4000, forward);
+  assert.deepEqual([taken, a.tried], [1, 3], "the popup is still tried");
+  await W.nudge(s, a, true, T + W.POPUP_GAP, forward);
+  assert.equal(taken, 2);
+}
+
 // The badge counts the requests and goes with the last one, for every refusal; a title says it too.
 {
   const s = area();
