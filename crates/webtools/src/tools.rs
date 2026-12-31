@@ -6320,7 +6320,17 @@ pub(crate) mod tests {
 
     /// Google with a captcha in the user's browser, until they answer it.
     pub(crate) fn captcha_web() -> Web<Fake> {
-        web_with(Via::User, captcha_then_results())
+        web_with(Via::User, captcha_then_results()).attended(true)
+    }
+
+    /// [`captcha_web`], whose user never answers the captcha.
+    pub(crate) fn captcha_unanswered_web() -> Web<Fake> {
+        let fake = Fake {
+            pages: [("www.google.com", sorry())].into(),
+            answers: [("www.google.com", vec![sorry()])].into(),
+            ..Fake::default()
+        };
+        web_with(Via::User, fake).attended(true)
     }
 
     /// A browser whose loads never end, each holding [`gate`] while it runs.

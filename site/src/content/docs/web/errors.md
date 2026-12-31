@@ -114,19 +114,18 @@ which site it is and what to do, waits, and goes on from the same step once you 
 never looks for another way by itself: no other engine, store or address, and no other browser.
 The agent chooses another source only after you have had your say.
 
-It waits when somebody can be asked: your MCP host can ask you questions (form elicitation), or
-what ssoxy says reaches you: you run the command in a terminal, or ssoxy's dialogs (`--ask`) or
-the overlay card (`--notify`) is on. It tells you once per site, with a line on stderr and a
-notice card, and
-tells the host every ten seconds that it is still waiting when the host asked for progress. In
-this order:
+It waits when somebody can be asked: your MCP host can ask you questions during the call (form
+elicitation, on a protocol older than 2026-07-28), or what ssoxy says reaches you: you run the
+command in a terminal, or ssoxy's dialogs (`--ask`) or the overlay card (`--notify`) is on. It
+tells you once per site, with a line on stderr and a notice card, and tells the host every ten
+seconds that it is still waiting when the host asked for progress. In this order:
 
 1. ssoxy keeps the tab open and brings it to the front. Through the extension, a tab is kept
    only when its page is at a captcha or sign-in path. It stays open while you go through pages
    the extension can't see, such as another site's sign-in, and the extension closes it after six
    minutes in any case.
-2. Your MCP host, the terminal or a dialog asks you to answer the page in that tab. Decline, and
-   the tool call ends there with `needs_user`.
+2. A notice asks you to answer the page in that tab, and so does your MCP host when it can ask
+   during the call. Decline there, and the tool call ends with `needs_user`.
 3. ssoxy checks the same tab every two seconds, without reloading it.
 4. Once the page is past the check, ssoxy reads it there, going back to the page it asked for if
    your answer led elsewhere, and the tool answers as usual.
@@ -137,20 +136,27 @@ and leaves the tab open, so that the answer reaches your agent before its host g
 ([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-a-call-answers-before-its-host-gives-up.md)). Answer the check and have the agent call again: the next call takes the
 same tab up.
 
-When nobody can be asked (a host that can't ask, no terminal, `--ask never` and `--notify never`),
-or after the five minutes, or when you say no, the call stops with `needs_user`, naming the site
-and the `reason`, and the tab closes. The error's `agent` tells the agent to ask you, then call
-again, and which other sources it may choose, and `retry_after_s` to leave that site alone for a
-while. Cancelling
-the tool call closes the tab.
+When nobody can be asked (no host that asks during the call, no terminal, `--ask never` and
+`--notify never`), or after the five minutes, or when you say no, the call stops with `needs_user`,
+naming the site and the `reason`, and the tab closes. The error's `agent` tells the agent to ask
+you, then call again, and which other sources it may choose, and `retry_after_s` to leave that site
+alone for a while. Cancelling the tool call closes the tab.
 
-A host that takes MCP tasks (the `io.modelcontextprotocol/tasks` extension, such as Claude Code)
-doesn't hold the tool call open meanwhile. When a call starts to wait for you, or for something
+A host that takes MCP tasks (the `io.modelcontextprotocol/tasks` extension of the 2026-07-28
+protocol, such as Claude Code) doesn't hold the tool call open meanwhile. When a call starts to wait for you, or for something
 slow such as another call's load of the same page, it answers a task at once and goes on in it:
-the task's status says what it waits for, the question about the page reaches the host through
-the task, and the host polls for the answer. Cancelling the task closes the tab too. A call that
-doesn't wait answers at once, and so does every call from a host without tasks, MCPProxy
-included.
+the task's status says what it waits for and the host polls for the result. Cancelling the task
+closes the tab too. A call that doesn't wait answers at once, and so does every call from a host
+without tasks, MCPProxy included.
+
+A 2026-07-28 host, with tasks or without, is asked nothing while a call waits for you. A task could
+carry a question, but in most Claude Code sessions one that can't be shown [cancels the whole
+call](https://code.claude.com/docs/en/mcp#answer-a-question-from-an-mcp-task)
+([ADR 0108](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0108-a-task-asks-nothing.md)),
+and without tasks the only way to ask is to end the call with the question. So only
+`request_access` and `run_action` ask such a host, before they do anything. While any other call
+waits, ssoxy tells you with the tab, the notice and its cards, goes on once you have answered, and
+otherwise ends in `needs_user` or `site_not_allowed`.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
@@ -158,14 +164,14 @@ for one person's use. Respect each site's terms; this is not a crawler.
 ### A site the extension isn't allowed on
 
 The same rule holds for the extension's own permission, which only you can give (from a click on
-its popup in your browser). When somebody can be told (your MCP host can ask questions, or you are at
-a terminal or ssoxy may show the card, and you haven't passed `--ask never`) and a page needs the permission, ssoxy tells you which
-site, keeps the call open, and looks again every two seconds. The moment you allow the site, the
+its popup in your browser). When somebody can be told (your MCP host can ask you during the call; or you are
+at a terminal or ssoxy may show the card, and you haven't passed `--ask never`) and a page needs the
+permission, ssoxy tells you which site, keeps the call open, and looks again every two seconds. The moment you allow the site, the
 same call goes on and loads the page: nobody has to say "try again".
 
 1. ssoxy tells you: a notice card and a line on stderr. If you haven't allowed the site 20 seconds
-   later and your MCP host can ask questions, it asks too ("Accept" says you did it and ssoxy hasn't
-   noticed; "Decline" stops the wait). The question goes away with the wait.
+   later and your MCP host can ask you during the call, it asks too ("Accept" says you
+   did it and ssoxy hasn't noticed; "Decline" stops the wait). The question goes away with the wait.
 2. You click the ssoxy icon in your browser. With an extension newer than 0.11.0, the popup lists
    the site at the top under **Requested by ssoxy**, newest first, with **Allow** (and **Allow all
    N** for two to five sites); with an older one, open the site first and click "Allow" there, as
@@ -181,7 +187,7 @@ with `site_not_allowed` and ssoxy doesn't wait on that site again in this run. A
 then answers `site_not_allowed`, so that your agent can tell you before its host gives the call up
 ([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-a-call-answers-before-its-host-gives-up.md)). The next call waits for you again. When nobody can be
 told, the call fails at once with `site_not_allowed`, with the click in `user`; nothing is loaded
-again by ssoxy. That is the case with no host that asks and either `--ask never` (whatever the
+again by ssoxy. That is the case with no host that asks during the call and either `--ask never` (whatever the
 terminal), or no terminal and `--notify never` (`CI` turns the card off too). A command run
 with `--ask never --notify never`, as scripts and tests should, never waits.
 

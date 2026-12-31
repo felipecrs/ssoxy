@@ -7,6 +7,9 @@ end a run whose open answer was lost). Builds on [ADR 0036](0036-extension-proto
 (protocol 2, error codes), [ADR 0038](0038-one-output-contract.md) (a check is the user's) and
 [ADR 0040](0040-one-allow-list.md) (`allow`). Part of the v0.11.0 batch.
 
+Narrowed (2026-12-31) by [ADR 0108](0108-a-task-asks-nothing.md): a call that may turn into a task
+asks the host nothing.
+
 Amended (2026-12-11): an MCP server also starts when the extension can't be used for a reason the
 user puts right (the browser isn't running, ssoxy isn't set up in it, several browsers, a policy, a
 version, no answer), where it exited before, and each reason has words of its own. See "The

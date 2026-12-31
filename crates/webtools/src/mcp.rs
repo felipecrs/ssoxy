@@ -19,7 +19,7 @@ use rmcp::model::{
     CallToolResult, CancelledNotificationParam, ClientResult, ContentBlock, ElicitRequest,
     ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema, EnumSchema, ErrorData,
     GetSkillRequestParams, GetSkillResult, Icon, JsonObject, ListResourcesResult, ListSkillsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ReadResourceRequestParams,
+    PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams,
     ReadResourceResponse, RequestId, ServerRequest,
 };
 use rmcp::service::{ElicitationMode, PeerRequestOptions, RequestContext};
@@ -27,7 +27,6 @@ use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -336,9 +335,9 @@ pub const ADULTS: u8 = 2;
 const ASK_WITHIN: Duration = Duration::from_secs(300);
 
 /// Asks the user through the MCP host, with a form that has nothing to fill: accepting says they
-/// will answer the page. It doesn't say they have: the tool watches the page for that. In a
-/// call that may turn into a task, the question goes through the task.
-struct Host(Peer<RoleServer>, Option<Arc<tasks::Handoff>>);
+/// will answer the page. It doesn't say they have: the tool watches the page for that. Never
+/// for a call that may turn into a task (ADR 0108).
+struct Host(Peer<RoleServer>);
 
 impl Host {
     /// Asks `text` with the form `schema`: the answer, if one comes within [`ASK_WITHIN`].
@@ -348,31 +347,22 @@ impl Host {
             message: text.to_owned(),
             requested_schema: schema,
         };
-        match &self.1 {
-            // rmcp withdraws the request from the task's `inputRequests` when this timeout drops it.
-            Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(text, params))
-                .await
-                .ok()
-                .flatten(),
-            // The call answers before the host gives it up (ADR 0091), so the question is taken
-            // back just before, by rmcp's own timeout, which tells the host. That is no "no":
-            // the call's own wait ends it.
-            None => {
-                let within = answer_by().map_or(ASK_WITHIN, |at| {
-                    (at.saturating_duration_since(tokio::time::Instant::now()))
-                        .saturating_sub(Duration::from_millis(500))
-                        .min(ASK_WITHIN)
-                });
-                if within.is_zero() {
-                    return std::future::pending().await;
-                }
-                match self.question(params, within).await {
-                    Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
-                        std::future::pending().await
-                    }
-                    got => got.ok(),
-                }
+        // The call answers before the host gives it up (ADR 0091), so the question is taken
+        // back just before, by rmcp's own timeout, which tells the host. That is no "no": the
+        // call's own wait ends it.
+        let within = answer_by().map_or(ASK_WITHIN, |at| {
+            (at.saturating_duration_since(tokio::time::Instant::now()))
+                .saturating_sub(Duration::from_millis(500))
+                .min(ASK_WITHIN)
+        });
+        if within.is_zero() {
+            return std::future::pending().await;
+        }
+        match self.question(params, within).await {
+            Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
+                std::future::pending().await
             }
+            got => got.ok(),
         }
     }
 
@@ -470,7 +460,8 @@ fn allowed(r: &ElicitResult) -> Option<Allow> {
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
 /// the host cancels the request. In a call that may turn into a task, its first wait turns it
-/// into one, its waits are the task's status, and its owner stops it ([`tasks`]).
+/// into one, its waits are the task's status, it asks the host nothing, and its owner stops it
+/// ([`tasks`]).
 // Not an `async fn`: a debug build keeps every layer of a future on the stack, and one more, in front
 // of the largest, overflowed a test thread's.
 fn run<T: serde::Serialize>(
@@ -536,19 +527,13 @@ async fn run_with<T: serde::Serialize>(
         };
         reported(call, send).await
     };
-    // In a task, questions go through it: a 2026-07-28 host names its modes in each request. An
-    // `elicitation` that names no mode means form.
-    let modes = match &task {
-        Some(_) => (cx.client_capabilities().and_then(|c| c.elicitation))
-            .filter(|e| e.form.is_some() || e.url.is_none())
-            .map(|_| HashSet::from([ElicitationMode::Form]))
-            .unwrap_or_default(),
-        None => cx.peer.supported_elicitation_modes(),
-    };
+    // Not in a call that may turn into a task: a host that can't show a task's question cancels
+    // the whole call (ADR 0108). A 2026-07-28 host names no modes here: it takes no request.
+    let modes = cx.peer.supported_elicitation_modes();
     let call = async {
-        match modes.contains(&ElicitationMode::Form) {
+        match task.is_none() && modes.contains(&ElicitationMode::Form) {
             true => {
-                let host = Arc::new(Host(cx.peer.clone(), task.clone())) as Arc<dyn Ask>;
+                let host = Arc::new(Host(cx.peer.clone())) as Arc<dyn Ask>;
                 ASK.scope(host, call).await
             }
             false => call.await,
@@ -1297,9 +1282,14 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         request: rmcp::model::CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        // The extension is not defined before 2026-07-28, where declaring it enables nothing
+        // (SEP-2663).
         if context
-            .client_capabilities()
-            .is_some_and(|c| c.supports_tasks())
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
+            && context
+                .client_capabilities()
+                .is_some_and(|c| c.supports_tasks())
         {
             return self.tasked(request, context).await;
         }
@@ -1854,7 +1844,7 @@ mod tests {
     }
 
     impl TestHost {
-        fn serve<B: Acts + 'static>(server: Server<B>, meta: Value) -> TestHost {
+        pub(super) fn serve<B: Acts + 'static>(server: Server<B>, meta: Value) -> TestHost {
             use rmcp::ServiceExt as _;
             use tokio::io::AsyncBufReadExt as _;
             let (to, server_in) = tokio::io::duplex(1 << 20);

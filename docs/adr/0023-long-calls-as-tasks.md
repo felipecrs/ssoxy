@@ -42,7 +42,8 @@ Who supports it, on 2026-12-05:
   into a task.
 - So a call that doesn't wait, which is most of them (one to four seconds), answers as before,
   with no polling and no background task in the host.
-- In a task, the questions (the page to answer, whether a host may load with the user's
+- *Replaced by [ADR 0108](0108-a-task-asks-nothing.md) (2026-12-31): a task asks nothing.*
+  In a task, the questions (the page to answer, whether a host may load with the user's
   session) go out through `input_required`, still within five minutes each. Each one is still an
   `elicitation/create`, which the host hands to the same handler that shows the user a plain
   call's question: only the user answers it, as before. They are form questions only.

@@ -3,23 +3,21 @@
 //! goes on in it, and the host polls `tasks/get`. Calls that don't wait answer as before, and so
 //! does every call of a host without tasks.
 //!
-//! A call that waits for the user holds a live tab, which it watches until they get past the
-//! page. So it can't end with `input_required` (MRTR, SEP-2322) and start again when the host
-//! comes back with the answer: in a task it keeps the tab and asks through the task.
+//! A task never asks the host: Claude Code cancels the whole task when it can't show its
+//! question (ADR 0108). ssoxy still brings the tab forward, tells the user and shows its card,
+//! and the call goes on once they have answered, or ends in `needs_user` or `site_not_allowed`.
 use super::Server;
 use crate::act::Acts;
 use crate::sites::Kind;
 use crate::tools::ANSWER_WITHIN;
 use rmcp::RoleServer;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, CreateTaskResult, ElicitRequest,
-    ElicitRequestParams, ElicitResult, ErrorData, InputRequest,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CreateTaskResult, ErrorData,
 };
 use rmcp::service::RequestContext;
 use rmcp::task_manager::{TaskContext, TaskExit, TaskOptions};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
@@ -39,8 +37,6 @@ pub(super) struct Handoff {
     long: Mutex<Option<oneshot::Sender<String>>>,
     /// The task, once there is one.
     task: watch::Receiver<Option<TaskContext>>,
-    /// Keys for the task's questions, unique over its life.
-    asked: AtomicU32,
 }
 
 /// Where a call's [`Handoff`] leads: its first wait, and where to put the task it turns into.
@@ -56,7 +52,6 @@ impl Handoff {
         let handoff = Handoff {
             long: Mutex::new(Some(long)),
             task,
-            asked: AtomicU32::new(0),
         };
         (Arc::new(handoff), Ends { waits, started })
     }
@@ -64,9 +59,15 @@ impl Handoff {
     /// The call waits for `what`: the first time, it turns into a task; after that, the task's
     /// status says what it waits for.
     pub(super) fn wait(&self, what: &str) {
-        if !self.start(what)
-            && let Some(task) = self.task.borrow().as_ref()
-        {
+        let first = self
+            .long
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if first.is_some_and(|long| long.send(what.to_owned()).is_ok()) {
+            return;
+        }
+        if let Some(task) = self.task.borrow().as_ref() {
             task.set_status_message(what);
         }
     }
@@ -79,33 +80,6 @@ impl Handoff {
     /// The task's id, once there is one.
     pub(super) fn task_id(&self) -> Option<String> {
         (self.task.borrow().as_ref()).map(|task| task.task_id().to_owned())
-    }
-
-    /// Turns the call into a task waiting for `what`, unless it is one: whether it did.
-    fn start(&self, what: &str) -> bool {
-        let first = self
-            .long
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        first.is_some_and(|long| long.send(what.to_owned()).is_ok())
-    }
-
-    /// Asks the user `params`, the question `what`, through the task (`input_required`), turning
-    /// the call into one with `what` as its status if it isn't yet. `None` when no answer comes,
-    /// as when the task is cancelled.
-    pub(super) async fn elicit(
-        &self,
-        what: &str,
-        params: ElicitRequestParams,
-    ) -> Option<ElicitResult> {
-        self.start(what);
-        let mut task = self.task.clone();
-        let task = task.wait_for(Option::is_some).await.ok()?.clone()?;
-        let key = format!("ask-{}", self.asked.fetch_add(1, Ordering::Relaxed));
-        let asked = InputRequest::Elicitation(ElicitRequest::new(params));
-        let answer = task.request_input(key, asked).await.ok()?;
-        serde_json::from_value(answer).ok()
     }
 }
 
@@ -210,8 +184,7 @@ async fn operate(
     deadline: Instant,
     unread: Unread,
 ) -> Result<CallToolResult, TaskExit> {
-    // A cancel first: it drops the task's question too, which the call would take for the user's
-    // no.
+    // A cancel wins over an answer that is ready at the same time.
     tokio::select! {
         biased;
         () = task.cancelled() => Err(TaskExit::Cancelled),
@@ -240,10 +213,10 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     /// How long a task may run and its answer stays: past the longest call. Each page the user
-    /// answers in their browser takes up to [`ANSWER_WITHIN`], the question included, and a
-    /// search with no engine may meet one at each default engine in turn. One more for the
-    /// question whether a host may load with the user's session, and one for the loads. rmcp
-    /// can't extend a task, and fails one still running past this at the next task request.
+    /// answers in their browser takes up to [`ANSWER_WITHIN`], and a search with no engine may
+    /// meet one at each default engine in turn. One more for the wait for their **Allow**, and
+    /// one for the loads. rmcp can't extend a task, and fails one still running past this at the
+    /// next task request.
     fn ttl(&self) -> Duration {
         let engines = self.web.sites().of(Kind::Search).filter(|s| s.default);
         ANSWER_WITHIN * (engines.count().max(1) as u32 + 2)
@@ -355,37 +328,41 @@ mod tests {
         panic!("no {statuses:?} in {seen:#}");
     }
 
+    /// A server whose user's browser is `web`, logging to `log`.
+    fn server_over(
+        web: crate::tools::Web<crate::tools::tests::Fake>,
+        log: PathBuf,
+    ) -> Server<crate::tools::tests::Fake> {
+        Server::new(web, crate::tools::actions::Acting::new(log))
+    }
+
+    fn unused_log() -> PathBuf {
+        std::env::temp_dir().join("ssoxy-unused-actions.jsonl")
+    }
+
+    /// #478: a task asks the host nothing, so a host that can't show the question has nothing to
+    /// cancel: the call waits for the user in their tab, and ends with an answer either way.
     #[tokio::test(start_paused = true)]
-    async fn a_call_that_waits_for_the_user_goes_on_in_a_task() {
-        for answer in [true, false] {
-            let server = Server::new(
-                crate::tools::tests::captcha_web(),
-                crate::tools::actions::Acting::new(
-                    std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
-                ),
-            );
+    async fn a_call_that_waits_for_the_user_goes_on_in_a_task_and_asks_nothing() {
+        for ending in ["answered", "never", "cancelled"] {
+            let web = match ending {
+                "never" => crate::tools::tests::captcha_unanswered_web(),
+                _ => crate::tools::tests::captcha_web(),
+            };
+            let server = server_over(web, unused_log());
             let web = server.web.clone();
             let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
             let task = host.ask("tools/call", google()).await;
             assert_eq!(task["resultType"], "task", "{task}");
             assert_eq!(task["status"], "working");
-            // The wait or the question about it, whichever came first.
             let status = task["statusMessage"].as_str().unwrap();
             assert!(status.contains("captcha or bot check") && status.contains("google.com"));
-            // Google, Bing and DuckDuckGo by default: three pages to answer, the question
-            // whether a host may load with the user's session, and the loads.
+            // Google, Bing and DuckDuckGo by default: three pages to answer, the wait for an
+            // Allow, and the loads.
             assert_eq!(task["ttlMs"], 5 * 5 * 60 * 1000);
             assert_eq!(task["pollIntervalMs"], 2000);
             let id = task["taskId"].as_str().unwrap().to_owned();
-            // The question about the page reaches the host through the task.
-            let asking = until(&mut host, &id, &["input_required"]).await;
-            let requests = asking["inputRequests"].as_object().unwrap();
-            assert_eq!(requests.len(), 1, "{asking}");
-            let (key, question) = requests.iter().next().unwrap();
-            assert_eq!(question["method"], "elicitation/create");
-            let text = question["params"]["message"].as_str().unwrap();
-            assert!(text.contains("google.com shows a captcha"), "{text}");
-            if !answer {
+            if ending == "cancelled" {
                 host.ask("tasks/cancel", json!({ "taskId": id })).await;
                 until(&mut host, &id, &["cancelled"]).await;
                 // Its tab let go of: the call stopped.
@@ -398,16 +375,29 @@ mod tests {
                 assert_eq!(crate::tools::tests::released(&web), [1]);
                 continue;
             }
-            // Past the time a call gives a page load: a task's isn't cut.
-            tokio::time::sleep(ssoxy_core::allow::READ_WITHIN * 2).await;
-            let accept = json!({ key: { "action": "accept", "content": {} } });
-            let update = json!({ "taskId": id, "inputResponses": accept });
-            host.ask("tasks/update", update).await;
-            let done = until(&mut host, &id, &["completed", "failed"]).await;
+            // Past the time a call gives a page load and a question: a task's isn't cut. Never
+            // `input_required` on the way.
+            let began = Instant::now();
+            let done = loop {
+                let seen = host.ask("tasks/get", json!({ "taskId": id })).await;
+                assert_ne!(seen["status"], "input_required", "{seen}");
+                if seen["status"] != "working" {
+                    break seen;
+                }
+                assert!(began.elapsed() < ANSWER_WITHIN * 2, "{seen}");
+                tokio::time::sleep(POLL).await;
+            };
+            assert_eq!(done["status"], "completed", "{done}");
             let result = &done["result"];
-            assert_eq!(result["isError"], false, "{done}");
-            let results = result["structuredContent"]["results"].as_array().unwrap();
-            assert_eq!(results.len(), 10);
+            if ending == "never" {
+                let code = &result["structuredContent"]["error"]["code"];
+                assert_eq!(code, "needs_user", "{done}");
+                assert!(began.elapsed() >= ANSWER_WITHIN - POLL * 2);
+            } else {
+                assert_eq!(result["isError"], false, "{done}");
+                let results = result["structuredContent"]["results"].as_array().unwrap();
+                assert_eq!(results.len(), 10);
+            }
             assert_eq!(crate::tools::tests::released(&web), [1]);
         }
     }
@@ -433,43 +423,45 @@ mod tests {
         );
     }
 
-    /// A question left open or closed is no "no"; a "no" is one, and isn't asked about again.
+    /// SEP-2663: under 2025-11-25 the extension a host declares enables no task.
     #[tokio::test(start_paused = true)]
-    async fn request_access_in_a_task_takes_only_an_answer_as_one() {
-        let server = Server::new(
-            crate::tools::tests::web(Vec::new()),
-            crate::tools::actions::Acting::new(
-                std::env::temp_dir().join("ssoxy-unused-actions.jsonl"),
-            ),
-        )
-        .with_control(crate::mcp::control::tests::unused());
+    async fn an_older_host_that_declares_tasks_gets_none() {
+        let server = server_over(crate::tools::tests::captcha_web(), unused_log());
+        let mut host = TestHost::serve(server, json!({}));
+        let initialize = json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": { "extensions": { "io.modelcontextprotocol/tasks": {} } },
+            "clientInfo": { "name": "test", "version": "1" },
+        });
+        host.ask("initialize", initialize).await;
+        host.notify("notifications/initialized", json!({})).await;
+        let got = host.ask("tools/call", google()).await;
+        assert_ne!(got["resultType"], "task", "{got}");
+        assert_eq!(got["isError"], false, "{got}");
+    }
+
+    /// #478: the question whether a site may load with the user's session is asked on the call
+    /// itself (`input_required`), never from a task. Closed is no "no"; a "no" is one, and isn't
+    /// asked about again.
+    #[tokio::test(start_paused = true)]
+    async fn request_access_asks_on_the_call_itself_never_in_a_task() {
+        let server = server_over(crate::tools::tests::web(Vec::new()), unused_log())
+            .with_control(crate::mcp::control::tests::unused());
         let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
         let urls = json!({ "urls": ["https://new.test/"] });
         let call = json!({ "name": "request_access", "arguments": urls });
-        for (answer, code) in [
-            (None, "site_not_allowed"),
-            (Some(json!({ "action": "cancel" })), "site_not_allowed"),
-            (Some(json!({ "action": "decline" })), "declined"),
-        ] {
-            let task = host.ask("tools/call", call.clone()).await;
-            let id = task["taskId"].as_str().unwrap().to_owned();
-            let asking = until(&mut host, &id, &["input_required"]).await;
-            match answer {
-                Some(answer) => {
-                    let requests = asking["inputRequests"].as_object().unwrap();
-                    let key = requests.keys().next().unwrap();
-                    let update = json!({ "taskId": id, "inputResponses": { key: answer } });
-                    host.ask("tasks/update", update).await;
-                }
-                // Past the five minutes the question stays open.
-                None => tokio::time::sleep(Duration::from_secs(301)).await,
-            }
-            let done = until(&mut host, &id, &["completed", "failed"]).await;
-            let error = &done["result"]["structuredContent"]["error"];
-            assert_eq!(error["code"], code, "{done}");
+        for (action, code) in [("cancel", "site_not_allowed"), ("decline", "declined")] {
+            let asked = host.ask("tools/call", call.clone()).await;
+            assert_eq!(asked["resultType"], "input_required", "{asked}");
+            let mut again = call.clone();
+            again["requestState"] = asked["requestState"].clone();
+            again["inputResponses"] = json!({ "allow": { "action": action } });
+            let got = host.ask("tools/call", again).await;
+            let error = &got["structuredContent"]["error"];
+            assert_eq!(error["code"], code, "{got}");
         }
         let again = host.ask("tools/call", call).await;
-        assert_ne!(again["resultType"], "task", "{again}");
+        assert_eq!(again["resultType"], "complete", "{again}");
         let error = &again["structuredContent"]["error"];
         assert_eq!(error["code"], "declined", "{again}");
     }
@@ -523,20 +515,7 @@ mod tests {
         let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
         let task = host.ask("tools/call", google()).await;
         let id = task["taskId"].as_str().unwrap().to_owned();
-        let asking = until(&mut host, &id, &["input_required"]).await;
         assert_eq!(probe.busy(), Some("a call running"), "the task is working");
-        let key = asking["inputRequests"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .next()
-            .unwrap();
-        let accept = json!({ key: { "action": "accept", "content": {} } });
-        host.ask(
-            "tasks/update",
-            json!({ "taskId": id, "inputResponses": accept }),
-        )
-        .await;
         // The call ends by itself. rmcp counts the task as done from then on, and keeps its
         // answer for the host's `tasks/get`.
         let finished = || probe.tasks.get_task(&id).unwrap().status().is_terminal();
@@ -566,7 +545,6 @@ mod tests {
         let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
         let task = host.ask("tools/call", google()).await;
         let id = task["taskId"].as_str().unwrap().to_owned();
-        until(&mut host, &id, &["input_required"]).await;
         assert_eq!(probe.unread.tasks().len(), 1);
         host.ask("tasks/cancel", json!({ "taskId": id })).await;
         assert!(probe.unread.is_empty());
@@ -615,17 +593,8 @@ mod tests {
         let task = host.ask("tools/call", google()).await;
         let began = Instant::now();
         let id = task["taskId"].as_str().unwrap().to_owned();
-        let asking = until(&mut host, &id, &["input_required"]).await;
-        let requests = asking["inputRequests"].as_object().unwrap();
-        let key = requests.keys().next().unwrap();
         // From here the call can't end by itself.
         crate::tools::tests::stick(&probe.web);
-        let accept = json!({ key: { "action": "accept", "content": {} } });
-        host.ask(
-            "tasks/update",
-            json!({ "taskId": id, "inputResponses": accept }),
-        )
-        .await;
         let status = || probe.tasks.get_task(&id).unwrap().status();
         tokio::time::sleep_until(began + probe.ttl() - Duration::from_secs(2)).await;
         assert_eq!(status(), TaskStatus::Working);
@@ -652,7 +621,6 @@ mod tests {
             let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
             let task = host.ask("tools/call", google()).await;
             let id = task["taskId"].as_str().unwrap().to_owned();
-            until(&mut host, &id, &["input_required"]).await;
             let why = if cancel {
                 host.ask("tasks/cancel", json!({ "taskId": id })).await;
                 "the host cancelled it"
