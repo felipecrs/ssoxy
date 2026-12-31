@@ -1,6 +1,6 @@
 ---
 title: Take a screenshot
-description: "ssoxy web screenshot saves a picture of a page or of one element of it, or an <svg> chart or icon as SVG, taken in a browser ssoxy starts without a window, with your session where fetch would use it."
+description: "ssoxy web screenshot saves a picture of a page or of one element of it, or an <svg> chart or icon as SVG, taken in a browser ssoxy starts without a window, with your session for a host in allow."
 sidebar:
   order: 10
 ---
@@ -106,9 +106,13 @@ Chromium-based browser installed (Chrome, Edge, Brave, Brave Origin, Chromium or
   nothing changes: the page loads in the browser `fetch` would use, the same checks apply, and your
   session is copied in where `fetch` would copy it (a host in `allow`, at a sign-in page).
 - With `extension` and no `render`, only this tool starts a browser of its own: the one
-  `--browser` or the config names when it is Chromium-based, else the first installed. Your session
-  comes through the extension, for a site you allowed in its popup and have in `allow`; any other
-  page loads with no session. Every other tool still loads its pages in your browser.
+  `--browser` or the config names when it is Chromium-based, else the first installed. `fetch` reads
+  these pages in your browser, signed in, so this browser gets your session before the page loads,
+  through the extension, for a site you allowed in its popup and have in `allow`. Any other page
+  loads with no session, and `warnings` says so and why: a site may show a signed-out visitor
+  another price or page than it shows you. A copy of your cookies is not your browser, so a site
+  that keys on more than cookies may still differ. Every other tool loads its pages in your
+  browser.
 
 An address of this machine or your network, such as a development server on `localhost` or your
 router's page, is pictured only when its host is in [`allow`](/reference/configuration/#allowed-sites):

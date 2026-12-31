@@ -269,3 +269,27 @@ so an app that scrolls a box of its own gave the window, and what loads only whe
 `crates/webtools/tests/screenshot.rs` covers each case in Chrome 159 on Windows 11: pictures with
 `full_page` of its local pages took 3.0 to 5.5 seconds, where the window's took 2.6 to 3.7. Not
 verified: a real app, and a pane inside a frame or a shadow root, which is not looked for.
+
+## Addendum (2026-12-31): the session goes in before the page loads
+
+[#467](https://github.com/felipecrs/ssoxy/issues/467): `fetch` of a store page showed the account's
+name, and a picture of another page of it two minutes later said "sign in"; a second store showed one
+import tax in `fetch` and another in `screenshot` at the same price. Under `extension` with no
+`render`, `fetch` reads in the user's browser, which is signed in, while the picture's browser copied
+the session only at a sign-in wall. A page that serves a signed-out visitor a different price meets
+no wall.
+
+So the picture's browser now copies the session **before** the first load, for exactly the hosts it
+could before: in `allow`, on a `session_paths` page, not a redirect link, and allowed in the
+extension. Nothing gets a session that `fetch` doesn't have, and `cookies`, `capture` and `render`,
+where both tools load in the same browser, are unchanged. When it can't copy one (the host isn't in
+`allow`, the extension refuses it, there are no cookies, the read fails), the page loads in a private
+context, so no cookie an earlier call copied is used, and `warnings` says the picture was taken
+without the session and why.
+
+The cost: every picture of an allowed host copies its cookies, not only one that meets a wall, and a
+site that signs out a session it sees in a second browser (Google rejects one) does so more often. A
+copy of the cookies isn't the user's browser, so a page that keys on more than cookies may still
+differ.
+
+Not verified against the two stores: no live picture was taken with a session.

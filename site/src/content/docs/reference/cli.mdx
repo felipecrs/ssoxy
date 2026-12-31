@@ -392,7 +392,7 @@ Commands:
   fetch       Print a page as Markdown
   download    Save a file to disk by ssoxy's own request, with no tab or download in your browser
   probe       Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
-  screenshot  Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>` element of it as an SVG, taken in a browser that ssoxy starts without a window, with your session where `fetch` would use it
+  screenshot  Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>` element of it as an SVG, taken in a browser that ssoxy starts without a window, with your session for a host in `allow`
   products    Search stores for a product
   stays       Search hotels and other places to stay for a trip's dates
   flights     Search flights between two airports on a date, one way or with a return
@@ -682,7 +682,7 @@ Options:
 ### `ssoxy web screenshot`
 
 ```text
-Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>` element of it as an SVG, taken in a browser that ssoxy starts without a window, with your session where `fetch` would use it
+Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>` element of it as an SVG, taken in a browser that ssoxy starts without a window, with your session for a host in `allow`
 
 Usage: ssoxy web screenshot [OPTIONS] --output <OUTPUT> <URL>
 

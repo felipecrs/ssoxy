@@ -93,7 +93,9 @@ tokens, where `fetch` costs a few hundred: read a page with `fetch`, and take a 
 text can't say (how something looks, a chart). With a `.svg` output (`format: svg`), an `<svg>`
 element named by `--selector` comes back [as SVG](/web/screenshot/#a-chart-or-an-icon-as-svg), in the
 answer's `svg` for the MCP tool. It takes none of a captcha, a sign-in or a consent
-page, which are `needs_user` as for `fetch`: [Take a screenshot](/web/screenshot/).
+page, which are `needs_user` as for `fetch`. A picture has the user's session only for a host in
+`allow`, and `warnings` says when it was taken without it, so don't report a price or a page from it
+as theirs then: [Take a screenshot](/web/screenshot/).
 
 ## A file
 

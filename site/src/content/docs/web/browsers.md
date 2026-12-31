@@ -468,7 +468,9 @@ ssoxy's own browser starts with none: when a site in `allow` shows
 it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
 config's method, copies them into its browser and loads the page once more. With `cookies`, an
 HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so
-it never keeps a stale copy.
+it never keeps a stale copy. [`screenshot`](/web/screenshot/#where-the-page-loads) under `extension`
+is the one tool that copies them before the page loads, wall or not: `fetch` reads the page in your
+browser, signed in, and the picture should show the same.
 
 With `capture`, each read is a capture: ssoxy asks for your screen (in a dialog, or through your
 MCP host), then opens a window of your browser with DevTools for a few seconds, as

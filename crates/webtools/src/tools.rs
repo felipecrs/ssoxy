@@ -598,6 +598,16 @@ enum Walled {
     CouldNot(String),
 }
 
+impl Walled {
+    /// Why their session didn't come: the source read none, or could not be read.
+    fn unread(why: &anyhow::Error) -> Walled {
+        match why.is::<NoCookies>() {
+            true => Walled::NoCookies(said(why)),
+            false => Walled::CouldNot(said(why)),
+        }
+    }
+}
+
 /// Deletes the session copied into ssoxy's browser for a host let in once, when the tool call that
 /// let it in is cancelled before it does so itself.
 struct ForgetOnDrop<B: Browse>(Option<(Arc<B>, String)>);
@@ -1698,6 +1708,20 @@ impl<B: Browse> Web<B> {
         // ssoxy's browser takes the user's session only where a page asks for it.
         let seeds = via == Via::Own && !isolated;
         let mut seeded = false;
+        // Where `fetch` reads the page in the user's browser, with their session, the picture's
+        // browser gets that session before the first load: a wall may never ask for it. What kept
+        // it from coming, to be said.
+        let mut lacking = None;
+        if self.for_user && seeds {
+            match self.seed(url).await {
+                Ok(true) => seeded = true,
+                Ok(false) => lacking = Some(Walled::Seeded(false)),
+                Err(why) => lacking = Some(Walled::unread(&why)),
+            }
+            // Without it, a context of its own: cookies an earlier call copied may be ones they
+            // have since taken back.
+            load.isolated |= !seeded;
+        }
         // The user said they allowed the host in the extension.
         let mut asked = false;
         // Why the page couldn't be read with no session, for a site the user hasn't allowed.
@@ -1838,6 +1862,30 @@ impl<B: Browse> Web<B> {
                         self.limits.check("GET", &page.url)?;
                     }
                     trace_loaded(host, by);
+                    // Also after a redirect out of `allow`, which loads on in a context of its own.
+                    let went = page.host();
+                    if self.for_user && !(seeded && load.scope.allows(went)) {
+                        let why = match &lacking {
+                            Some(Walled::NoCookies(_) | Walled::Seeded(_)) => {
+                                "ssoxy found no cookies for it in their browser".to_owned()
+                            }
+                            Some(Walled::CouldNot(why)) => {
+                                format!("ssoxy could not copy it from their browser: {why}")
+                            }
+                            _ if !load.scope.allows(went) => format!(
+                                "ssoxy copies it into its own browser only for a host in \
+                                 `allow`, which the user adds with `{}`",
+                                ssoxy_core::allow::add_command(went)
+                            ),
+                            _ => "ssoxy doesn't copy it for this page, which could forward it \
+                                  to another site"
+                                .to_owned(),
+                        };
+                        note(format!(
+                            "{went}: the picture was taken without the user's session, so it may \
+                             not show what `fetch` does ({why})."
+                        ));
+                    }
                     if page.anonymous {
                         // Read with no session (ADR 0066, 0094): the load is not kept, and the
                         // agent is told, with the way to the user's version of the page.
@@ -1875,14 +1923,17 @@ impl<B: Browse> Web<B> {
                 false => Walled::No,
             };
             if seeds && wall && !seeded {
-                match self.seed(url).await {
-                    Ok(true) => {
-                        seeded = true;
-                        continue;
-                    }
-                    Ok(false) => {}
-                    Err(why) if why.is::<NoCookies>() => walled = Walled::NoCookies(said(&why)),
-                    Err(why) => walled = Walled::CouldNot(said(&why)),
+                match lacking.clone() {
+                    // Asked for before the load, and it did not come: the same answer.
+                    Some(why) => walled = why,
+                    None => match self.seed(url).await {
+                        Ok(true) => {
+                            seeded = true;
+                            continue;
+                        }
+                        Ok(false) => {}
+                        Err(why) => walled = Walled::unread(&why),
+                    },
                 }
             }
             // The user hears what the answer says: `refused` knows why the session didn't come.
@@ -5304,6 +5355,73 @@ pub(crate) mod tests {
         assert!(f.agent.as_deref().unwrap().contains("`fetch`"), "{f}");
         assert_eq!((f.user.as_deref(), f.retry_after_s), (None, None), "{f}");
         assert!(!f.to_string().contains("render"), "{f}");
+    }
+
+    /// `fetch` reads an allowed page in the user's browser, signed in: the picture's browser gets
+    /// their session before it loads, with no sign-in wall to ask for it.
+    #[tokio::test]
+    async fn a_picture_has_the_session_that_fetch_has_and_says_when_it_does_not() {
+        let url = "https://grafana.test/d/ops";
+        let titled = |title: &str| Page {
+            title: title.into(),
+            ..pictured(url, 1280, 800)
+        };
+        // The signed-out page, and what the same address shows once the cookies are in.
+        let own = |allow: &[&str], source: Arc<dyn CookieSource>| {
+            let fake = Fake {
+                pages: [("grafana.test", titled("Sign up"))].into(),
+                seeded: [("grafana.test", titled("Ops dashboard"))].into(),
+                ..Fake::default()
+            };
+            let allow: Vec<String> = allow.iter().map(|h| h.to_string()).collect();
+            web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow).with_cookies(source)
+        };
+        let take = async |own: Web<Fake>| {
+            let w = web_user(vec![("grafana.test", titled("Sign up"))]).with_pictures(own);
+            let got = w.screenshot(url, Shoot::default()).await.unwrap();
+            let own = w.pictures.as_ref().unwrap();
+            let isolated = !lock(&own.browser.isolated).is_empty();
+            assert_eq!(loads(own).len(), 1);
+            (got, isolated)
+        };
+        let (got, isolated) = take(own(&["grafana.test"], Arc::new(Session))).await;
+        assert_eq!((got.title.as_str(), isolated), ("Ops dashboard", false));
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        // Outside `allow`, or with no session to copy: a context of its own, and the answer says
+        // why the picture may differ from what `fetch` reads.
+        for (allow, source, why) in [
+            (
+                &[][..],
+                Arc::new(Session) as Arc<dyn CookieSource>,
+                "`ssoxy allow add grafana.test`",
+            ),
+            (&["grafana.test"][..], Arc::new(Refuses), "Allow lista"),
+            (
+                &["grafana.test"][..],
+                Arc::new(Nothing("none")),
+                "no cookies",
+            ),
+        ] {
+            let (got, isolated) = take(own(allow, source)).await;
+            assert_eq!((got.title.as_str(), isolated), ("Sign up", true));
+            let said = got.warnings.join(" ");
+            assert!(said.contains("without the user's session"), "{said}");
+            assert!(said.contains(why), "{said}");
+        }
+        // A redirect from an allowed host to one that isn't loads there with no session.
+        let away = Page {
+            url: Url::parse("https://cdn.other.test/").unwrap(),
+            ..titled("Sign up")
+        };
+        let fake = Fake {
+            seeded: [("grafana.test", away)].into(),
+            ..Fake::default()
+        };
+        let allow = ["grafana.test".to_owned()];
+        let redirected = web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow);
+        let (got, _) = take(redirected.with_cookies(Arc::new(Session))).await;
+        let said = got.warnings.join(" ");
+        assert!(said.contains("`ssoxy allow add cdn.other.test`"), "{said}");
     }
 
     #[tokio::test]
