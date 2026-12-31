@@ -49,6 +49,11 @@ const REFUSED_MAX: usize = 20;
 pub trait Machine: Send + Sync + 'static {
     /// The browsers whose ssoxy extension answers. Blocking.
     fn extensions(&self) -> Vec<ExtensionAt>;
+    /// Why ssoxy can't ask the extension while one is connected: in another browser than the
+    /// chosen one, or in several with none chosen. Blocking.
+    fn unreachable(&self) -> Option<String> {
+        None
+    }
     /// [`ssoxy_extension::computer`]. Blocking.
     fn computer(&self) -> Option<Computer> {
         None
@@ -84,6 +89,10 @@ impl Machine for Desktop {
 
     fn computer(&self) -> Option<Computer> {
         ssoxy_extension::computer()
+    }
+
+    fn unreachable(&self) -> Option<String> {
+        ssoxy_extension::reachable().err().map(|e| e.to_string())
     }
 
     fn may_read(&self, url: &Url, tell: Tell) -> Result<Option<usize>> {
@@ -833,6 +842,14 @@ fn report(
                     .to_owned(),
             );
         }
+        if !up.is_empty()
+            && let Some(why) = control.machine.unreachable()
+        {
+            problems.push(format!(
+                "ssoxy can't ask the extension it would read through: {}.",
+                why.trim_end_matches('.')
+            ));
+        }
         // The extension is what is behind, and a store copy can't move before its review passes.
         for old in up.iter().filter_map(|e| e.update_to) {
             problems.push(format!(
@@ -953,9 +970,16 @@ pub(super) mod tests {
         computer: Option<Computer>,
         /// No extension is connected: the browser is closed.
         gone: bool,
+        /// The extension ssoxy would ask isn't the one connected.
+        elsewhere: bool,
     }
 
     impl Machine for Browser {
+        fn unreachable(&self) -> Option<String> {
+            let why = "the ssoxy extension is connected in Edge, not in Chrome";
+            self.elsewhere.then(|| why.to_owned())
+        }
+
         fn extensions(&self) -> Vec<ExtensionAt> {
             if self.gone {
                 return Vec::new();
@@ -1244,6 +1268,17 @@ pub(super) mod tests {
         let got = s.host.ask("tools/call", call).await;
         let problems = got["structuredContent"]["problems"].to_string();
         assert!(problems.contains("without their session"), "{problems}");
+
+        // Another browser than the chosen one is a problem too.
+        let browser = Arc::new(Browser {
+            elsewhere: true,
+            ..Browser::default()
+        });
+        let mut s = setup(Method::Extension, browser, json!({}));
+        let call = json!({ "name": "status", "arguments": {} });
+        let got = s.host.ask("tools/call", call).await;
+        let problems = got["structuredContent"]["problems"].to_string();
+        assert!(problems.contains("not in Chrome."), "{problems}");
     }
 
     #[tokio::test]

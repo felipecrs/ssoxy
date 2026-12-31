@@ -384,7 +384,7 @@ It does the same when the extension gives a read no answer. The answer says so i
 and in `via` (`"started_by": "ssoxy"`), and isn't kept.
 
 [`download`](/web/download/) does the same for a file on a public address: saved with no session,
-with a warning. The [`fetch` hook](/guides/agent-plugin/#what-the-hook-does) still sends an agent to
+with a warning. It asks the server itself, so `web.quiet` and a proxy change nothing for it. The [`fetch` hook](/guides/agent-plugin/#what-the-hook-does) still sends an agent to
 ssoxy for a catalog page that loads this way, and `status` says that such pages still load.
 
 A page that needs you fails as before, with why it couldn't be read without your session: a sign-in,

@@ -29,6 +29,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 mod actions;
@@ -337,8 +338,8 @@ const ASK_WITHIN: Duration = Duration::from_secs(300);
 
 /// Asks the user through the MCP host, with a form that has nothing to fill: accepting says they
 /// will answer the page. It doesn't say they have: the tool watches the page for that. Never
-/// for a call that may turn into a task (ADR 0108).
-struct Host(Peer<RoleServer>);
+/// for a call that may turn into a task (ADR 0108). The flag is [`Ask::nobody`].
+struct Host(Peer<RoleServer>, AtomicBool);
 
 impl Host {
     /// Asks `text` with the form `schema`: the answer, if one comes within [`ASK_WITHIN`].
@@ -364,7 +365,13 @@ impl Host {
             Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
                 std::future::pending().await
             }
-            got => got.ok().and_then(|r| from_a_person(r, asked)),
+            got => {
+                let answer = from_a_person(got.ok()?, asked);
+                if answer.is_none() {
+                    self.1.store(true, Ordering::Relaxed);
+                }
+                answer
+            }
         }
     }
 
@@ -419,6 +426,10 @@ impl Ask for Host {
         once: bool,
     ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
         Box::pin(async move { allowed(&self.elicit(text, allow_form(once)?).await?) })
+    }
+
+    fn nobody(&self) -> bool {
+        self.1.load(Ordering::Relaxed)
     }
 }
 
@@ -546,7 +557,7 @@ async fn run_with<T: serde::Serialize>(
     let call = async {
         match task.is_none() && modes.contains(&ElicitationMode::Form) {
             true => {
-                let host = Arc::new(Host(cx.peer.clone())) as Arc<dyn Ask>;
+                let host = Arc::new(Host(cx.peer.clone(), Default::default())) as Arc<dyn Ask>;
                 ASK.scope(host, call).await
             }
             false => call.await,
@@ -1651,6 +1662,27 @@ mod tests {
         let got = legacy_call(server, host.clone(), "request_access", args).await;
         let error = &got.structured_content.unwrap()["error"];
         assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
+    /// A headless session on a sign-in page outside `allow`: the call answers at once, with no
+    /// card to wait on.
+    #[tokio::test(start_paused = true)]
+    async fn a_decline_at_once_offers_no_card() {
+        let (web, cards) = crate::tools::tests::signed_out_with_card();
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let host = asking(true, Some(ElicitationAction::Decline));
+        let started = tokio::time::Instant::now();
+        let args = serde_json::json!({ "url": "https://intranet.example/" });
+        let got = legacy_call(server, host.clone(), "fetch", args).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(cards(), 0);
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert!(
+            error["user"].as_str().unwrap().contains("allow add"),
+            "{error}"
+        );
         assert_eq!(host.asked.lock().unwrap().len(), 1);
     }
 

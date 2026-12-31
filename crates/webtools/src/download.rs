@@ -232,7 +232,20 @@ impl Downloads {
             let signed = with_session && unasked.is_none();
             let response = tokio::time::timeout(IDLE, quiet.get(&at, signed))
                 .await
-                .map_err(|_| silent(&at))??;
+                .map_err(|_| silent(&at))?;
+            let response = match response {
+                // Not the guard's own words, which point to `allow`: this host is in it.
+                Err(e)
+                    if with_session && !signed && Failure::of(&e).code == Code::SiteNotAllowed =>
+                {
+                    bail!(
+                        "{} is an address on this machine or its network, and without their \
+                         session ssoxy reaches public addresses only",
+                        at.host_str().unwrap_or_default()
+                    )
+                }
+                response => response?,
+            };
             if let Some(to) = location(&response, &at)? {
                 plain |= at.scheme() == "https" && to.scheme() == "http";
                 at = to;
@@ -887,6 +900,14 @@ mod tests {
         let before = seen.lock().unwrap().len();
         let f = failed(&d, &at("/open")).await;
         assert_eq!(f.code, Code::ExtensionNotConnected, "{f}");
+        assert_eq!(seen.lock().unwrap().len(), before);
+        // Without the session an allowed host is reached only at a public address (ADR 0099).
+        let mut d = downloads(dir.path(), r#""localhost""#);
+        d.cookies = Some(Arc::new(NoBrowser { unasked: true }));
+        let f = failed(&d, &format!("http://localhost:{port}/open")).await;
+        assert_eq!(f.code, Code::ExtensionNotConnected, "{f}");
+        assert!(f.message.contains("public addresses only"), "{f}");
+        assert!(!f.message.contains("`allow`"), "{f}");
         assert_eq!(seen.lock().unwrap().len(), before);
         assert_eq!(files(&d), 1);
     }

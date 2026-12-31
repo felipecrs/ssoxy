@@ -62,8 +62,9 @@ Three tools join the web and API ones. They are separate tools because their ann
   headless [Agent SDK](https://code.claude.com/docs/en/agent-sdk/mcp) session, with nobody there,
   declines by itself at once, and that was remembered as the user's "no". The protocol has no field
   that tells the two apart, and no person reads a question and declines it that fast. It holds for
-  the web tools' questions too. A host that takes longer than that to decline by itself is still
-  taken at its word.
+  the web tools' questions too, and after one ssoxy shows no Allow card
+  ([ADR 0095](0095-allow-from-the-card.md)) and waits for none: nobody is there to click it. A
+  host that takes longer than that to decline by itself is still taken at its word.
 - On 2026-07-28 the question goes back as `InputRequiredResult`. `requestState` is a random,
   single-use id that ssoxy maps to the hosts the question listed, so a client can't turn a yes for
   some hosts into a yes for others, or replay it.

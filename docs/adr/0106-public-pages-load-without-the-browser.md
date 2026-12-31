@@ -62,7 +62,10 @@ session, and so is every search. `status` and the MCP server instructions say wh
 ## Consequences
 
 - Sites whose entry says `"sign_in": true` or `"browser": "user"`, actions, probes, and
-  `web.quiet: false` or a machine proxy keep today's error.
+  `web.quiet: false` or a machine proxy keep today's error. `download` is the exception to the last
+  two: it makes its own request with no proxy whatever either says, with the browser open too
+  ([ADR 0099](0099-download.md)), so its fallback takes away only the cookie. It reads no
+  `"sign_in"`, and requests nothing from a `"browser": "user"` site either way.
 - An allowed site can be read without the session while the browser is closed. The warning on the
   answer is what tells the agent.
 - A public page that is gone fails as `extension_not_connected` while the browser is closed, not as

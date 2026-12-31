@@ -192,7 +192,9 @@ same call goes on and loads the page: nobody has to say "try again".
 3. ssoxy sees the permission and goes on with the call.
 
 It waits up to five minutes, the question included. After that, or when you decline, the call ends
-with `site_not_allowed` and ssoxy doesn't wait on that site again in this run. A tool call of
+with `site_not_allowed` and ssoxy doesn't wait on that site again in this run. A decline within a
+second of the question is your host's own (a headless session): that call ends, and the next one
+asks again. A tool call of
 `ssoxy mcp` that is no task (`run_action` aside) waits until 45 seconds after it started,
 then answers `site_not_allowed`, so that your agent can tell you before its host gives the call up
 ([ADR 0091](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0091-a-call-answers-before-its-host-gives-up.md)). The next call waits for you again. When nobody can be
