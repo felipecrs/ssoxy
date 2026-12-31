@@ -20,10 +20,11 @@ struct Best {
 }
 
 impl Best {
-    /// What it pays back on `price`, and the price after that, both to the cent.
-    fn on(&self, price: f64) -> (Option<Reward>, Option<f64>) {
+    /// What it pays back on `paid_on`, the part of `price` it counts, and `price` less that,
+    /// both to the cent.
+    fn on(&self, price: f64, paid_on: f64) -> (Option<Reward>, Option<f64>) {
         let cents = |x: f64| (x * 100.0).round() / 100.0;
-        let amount = cents(price * self.share);
+        let amount = cents(paid_on * self.share);
         let reward = Reward {
             program: self.offer.program.clone(),
             kind: self.offer.kind.clone(),
@@ -277,7 +278,7 @@ impl<B: Browse> Web<B> {
         for p in &mut got.products {
             let b = seller(p).and_then(|s| l.best.get(&s));
             if let (Some(price), Some(b)) = (p.price, b) {
-                (p.cashback, p.effective_price) = b.on(price);
+                (p.cashback, p.effective_price) = b.on(price, price);
             }
         }
         let products = std::mem::take(&mut got.products);
@@ -298,12 +299,20 @@ impl<B: Browse> Web<B> {
         for s in &mut got.stays {
             for o in &mut s.offers {
                 if let Some(b) = l.best.get(&o.provider) {
-                    (o.cashback, o.effective_price) = b.on(o.price);
+                    (o.cashback, o.effective_price) = b.on(o.price, o.price);
                 }
             }
             let best = s.provider.as_ref().and_then(|p| l.best.get(p));
             if let (Some(price), Some(b)) = (s.price, best) {
-                (s.cashback, s.effective_price) = b.on(price);
+                // A program may pay nothing on taxes and fees (Méliuz: "o total pago menos taxas
+                // e encargos"), so those the site lists apart are taken out of the night first.
+                let untaxed = match (s.total, s.taxes, s.nights) {
+                    (Some(total), Some(taxes), Some(n)) => {
+                        price.min((total - taxes) / f64::from(n))
+                    }
+                    _ => price,
+                };
+                (s.cashback, s.effective_price) = b.on(price, untaxed);
             }
         }
         got.warnings.extend(l.warnings);
@@ -320,7 +329,7 @@ impl<B: Browse> Web<B> {
         let l = self.best_at(sellers.collect()).await;
         for f in &mut got.flights {
             if let (Some(price), Some(b)) = (f.price, l.best.get(&seller(f))) {
-                (f.cashback, f.effective_price) = b.on(price);
+                (f.cashback, f.effective_price) = b.on(price, price);
             }
         }
         let flights = std::mem::take(&mut got.flights);
@@ -456,6 +465,14 @@ mod tests {
             "{}",
             got.markdown()
         );
+        // Taxes listed apart earn nothing: 6% of the R$ 518 before them, over two nights.
+        let s = &mut got.stays[0];
+        (s.provider, s.price) = (Some("Booking".into()), Some(288.0));
+        (s.total, s.taxes, s.nights) = (Some(576.0), Some(58.0), Some(2));
+        w.stays_cashback(&mut got).await;
+        let s = &got.stays[0];
+        assert_eq!(s.cashback.as_ref().unwrap().amount, 15.54);
+        assert_eq!(s.effective_price, Some(272.46));
     }
 
     #[tokio::test]
@@ -653,7 +670,7 @@ mod tests {
             (b.offer.program.as_str(), &unvalued[..]),
             ("Inter", &["Livelo".to_owned()][..])
         );
-        let (reward, after) = b.on(199.90);
+        let (reward, after) = b.on(199.90, 199.90);
         let reward = reward.unwrap();
         assert_eq!((reward.amount, after), (15.99, Some(183.91)));
         assert_eq!(reward.rate, "8% de Cashback");
@@ -668,7 +685,7 @@ mod tests {
             ("Livelo", "points")
         );
         assert!(unvalued.is_empty());
-        assert_eq!(b.on(100.0).1, Some(89.5));
+        assert_eq!(b.on(100.0, 100.0).1, Some(89.5));
         // No offer, or none that reads as a number, pays nothing.
         assert_eq!(best(&[], &worth).best, None);
         assert_eq!(best(&[offer("X", "Cashback")], &worth).best, None);

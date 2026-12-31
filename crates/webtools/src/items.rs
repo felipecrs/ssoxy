@@ -63,7 +63,7 @@ pub struct Hit {
 pub struct Product {
     pub title: String,
     /// Which of the product's variants this is, by its options (`Green, small`) or its offer's
-    /// name, where the page lists each apart.
+    /// name, where the page lists each apart. A variant with no option values has its SKU.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     /// The lowest price a buyer can pay now, in `currency`: with a cash discount (PIX) when the
@@ -194,8 +194,9 @@ pub struct Stay {
     /// an ad for a place the results don't list, which comes without a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// The best a cashback or points program pays back at its `provider`, on a night's `price`:
-    /// only when the call asked for `cashback`. A rate quoted "up to" counts for nothing here.
+    /// The best a cashback or points program pays back at its `provider`, on a night's `price`
+    /// less any `taxes` listed apart: only when the call asked for `cashback`. A rate quoted
+    /// "up to" counts for nothing here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cashback: Option<Reward>,
     /// `price` less `cashback`'s `amount`. Only when the call asked for `cashback` and a program
@@ -348,7 +349,8 @@ pub struct Reward {
     /// may lower it. A rate quoted as a ceiling ("até 8%") is never taken off a price, so no
     /// reward has one.
     pub rate: String,
-    /// What it pays back on this price, in the price's currency.
+    /// What it pays back on this price (a stay's own: less the `taxes` listed apart), in the
+    /// price's currency.
     pub amount: f64,
 }
 
@@ -2051,6 +2053,10 @@ mod tests {
         assert_eq!(one.price, Some(288.0));
         assert_eq!(one.nights, Some(2));
         assert_eq!(one.provider.as_deref(), Some("Booking.com"));
+        assert_eq!(
+            got.iter().map(|s| s.sponsored).collect::<Vec<_>>(),
+            [true, false, false]
+        );
         assert_eq!(
             (one.stars, one.rating, one.reviews),
             (Some(3), Some(4.1), Some(2204))

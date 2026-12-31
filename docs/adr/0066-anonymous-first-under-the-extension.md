@@ -156,6 +156,10 @@ follows a redirect into such a site: ssoxy requests their addresses in the user'
 - When the look can't tell (a script or `<meta>` redirect, a `Refresh` header, an error status, a
   redirect into a user-only site, `web.quiet: false`, a proxy), the error is as it was.
 
+Amended 2026-12-31: the second read of a tab, described below, is gone. Extensions since 0.18.0
+wait out the moment a tab shows no address, and the oldest ssoxy takes is 0.23.0. A tab that shows
+none for over 1 s now fails as a hop, and no address is loaded twice.
+
 A tab can also show no address for a moment while it loads, on a busy machine between the blank page
 and its own. The extension up to 0.13 took that for a hop, so pages that redirect nowhere failed with
 `site_not_allowed` and `hop: true`. It now counts a hidden address only once it has lasted 1 s. A

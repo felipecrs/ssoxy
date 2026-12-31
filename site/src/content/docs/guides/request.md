@@ -48,8 +48,9 @@ ssoxy request -i https://app.example.org/api/v1/me
 With the default method, the browser's extension has its own permission for each site, which only
 you can give. When it hasn't, and you can be told (you are at a terminal, or ssoxy may show a card
 or a dialog, and you haven't passed `--ask never`), `request` doesn't stop: it says which site on
-stderr (and in a notification), the extension's popup opens when the browser is the window you
-are using, and it goes on with the same call the moment you click Allow, for up to five minutes.
+stderr (and in a notification), brings your browser to the front with the extension's popup open
+([when it can](/getting-started/extension/#the-popup-opens-by-itself)), and goes on with the same
+call the moment you click Allow, for up to five minutes.
 After that, or when nobody can be told, it exits `1` with `site_not_allowed`. A script or an
 agent that nobody watches passes `--ask never` to stop at once. [How it
 works](/web/errors/#a-site-the-extension-isnt-allowed-on).

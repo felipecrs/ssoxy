@@ -108,6 +108,13 @@ impl CookieSource for ExtensionSource {
         load_for(target).map_err(|e| starts_with(e, starts))
     }
 
+    /// A command that starts though refused ([`start_unallowed`]) waits for nothing, so it brings
+    /// nothing forward.
+    fn load_in_front(&self, target: &Url) -> Result<Found> {
+        let starts = START_UNALLOWED.load(std::sync::atomic::Ordering::Relaxed);
+        cookies_of(target, !starts).map_err(|e| starts_with(e, starts))
+    }
+
     /// The running browser's extension answers with `chrome.cookies.getAll`, which shows nothing.
     fn reads_silently(&self) -> bool {
         true
@@ -211,12 +218,26 @@ struct PartitionKey {
     has_cross_site_ancestor: bool,
 }
 
+/// The `cookies` request for `target`. With `front`, the extension brings its browser forward when
+/// it refuses the site, where it may open its popup (ADR 0103).
+fn cookies_request(target: &Url, front: bool) -> serde_json::Value {
+    let mut request = serde_json::json!({ "type": "cookies", "url": target.as_str() });
+    if front {
+        request["front"] = true.into();
+    }
+    request
+}
+
 /// Asks the extension for the cookies it would send to `target`, then applies the same RFC 6265
 /// selection as the cookie-database path. Blocking; call from `spawn_blocking`.
 pub fn load_for(target: &Url) -> Result<Found> {
+    cookies_of(target, false)
+}
+
+/// [`load_for`], with the browser brought forward when `front` and refused.
+fn cookies_of(target: &Url, front: bool) -> Result<Found> {
     let host = target.host_str().context("target URL has no host")?;
-    let request = serde_json::json!({ "type": "cookies", "url": target.as_str() });
-    let (said, browser) = exchange(&request)?;
+    let (said, browser) = exchange(&cookies_request(target, front))?;
     let reply: Reply = match said {
         Said::Answer(reply) => serde_json::from_value(reply)
             .context("the ssoxy native host sent a malformed answer")?,
@@ -394,12 +415,10 @@ pub enum Tell {
 /// Whether the extension in the browser [`use_browser`] named may read `target`: how many cookies
 /// it would send (none is kept), or `None` when the user hasn't allowed the site. Blocking.
 pub fn may_read(target: &Url, tell: Tell) -> Result<Option<usize>> {
-    let mut request = serde_json::json!({ "type": "cookies", "url": target.as_str() });
-    match tell {
-        // Without it, `exchange` decides whether a refusal opens the popup (ADR 0061).
-        Tell::Badge => request["prompt"] = false.into(),
-        Tell::Popup => {}
-        Tell::Front => request["front"] = true.into(),
+    let mut request = cookies_request(target, tell == Tell::Front);
+    // Without it, `exchange` decides whether a refusal opens the popup (ADR 0061).
+    if tell == Tell::Badge {
+        request["prompt"] = false.into();
     }
     let (said, browser) = exchange(&request)?;
     match said {
@@ -1610,9 +1629,11 @@ mod tests {
         assert_eq!(said["type"], "read");
         let silent = read_request(&url, &serde_json::json!({ "keep": false }));
         assert!(silent.get("prompt").is_none() && silent.get("front").is_none());
-        // So does the look that brings the browser forward (ADR 0103).
+        // So does the look that brings the browser forward (ADR 0103), and the cookies' one.
         let front = read_request(&url, &serde_json::json!({ "front": true }));
         assert_eq!(front["front"], true);
+        assert_eq!(cookies_request(&url, true)["front"], true);
+        assert!(cookies_request(&url, false).get("front").is_none());
     }
 
     #[test]

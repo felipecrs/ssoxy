@@ -1297,19 +1297,16 @@ impl Browser {
                 seen
             }
         };
-        let landing = self.hidden_landing(url, load, looked);
-        let read = |again| async move {
-            if again {
-                self.pace(url.host_str().unwrap_or_default()).await;
-            }
-            extension(url, read_args(load, extra.clone()), Arc::clone(tab)).await
-        };
-        let v = match read_tab(read, landing).await? {
-            Ok(v) => v,
-            // The tab was closed on a file the look had not found, such as after a slow look.
-            Err(Some(Landing::Pdf)) => return self.pdf(url, load).await,
-            Err(landing) => return Err(hidden_hop(url, load, landing)),
-        };
+        let v = extension(url, read_args(load, extra.clone()), Arc::clone(tab)).await?;
+        // The extension closed the tab at an address it wouldn't give: a request with no session
+        // says where the address goes.
+        if v["escaped"] == true && v["url"].is_null() {
+            return match self.hidden_landing(url, load, looked).await {
+                // A file the look had not found, such as after a slow look.
+                Some(Landing::Pdf) => self.pdf(url, load).await,
+                landing => Err(hidden_hop(url, load, landing)),
+            };
+        }
         let mut page = page_from(&v, url);
         let kept = v["tab"].as_i64().map(|tab| Held {
             tab,
@@ -1854,34 +1851,6 @@ async fn holding<T: Send + 'static>(
         work()
     };
     tokio::task::spawn_blocking(work).await
-}
-
-/// What the extension answers a page read (`read`). `Err` when it closed the tab without saying
-/// where it went, with what a request with no session then found (`landing`), for [`hidden_hop`].
-/// On a busy machine a tab also shows no address for a moment while it loads, which an installed
-/// extension takes for that: so when the address shows a page of its own, it is read once more
-/// (`read(true)`). Never otherwise: a redirect would be loaded twice with the session. One that only
-/// a signed-in visit gets looks like a page from here, and still is (PRIVACY.md).
-// TODO: remove the second read once `MIN_EXTENSION` (crates/extension/src/protocol.rs) reaches
-// 0.18.0, the first release whose extension waits for the address.
-async fn read_tab<F: Future<Output = Result<Value>>>(
-    mut read: impl FnMut(bool) -> F,
-    landing: impl Future<Output = Option<Landing>>,
-) -> Result<std::result::Result<Value, Option<Landing>>> {
-    let hidden = |v: &Value| v["escaped"] == true && v["url"].is_null();
-    let v = read(false).await?;
-    if !hidden(&v) {
-        return Ok(Ok(v));
-    }
-    let landing = landing.await;
-    if landing != Some(Landing::Here) {
-        return Ok(Err(landing));
-    }
-    let v = read(true).await?;
-    Ok(match hidden(&v) {
-        true => Err(landing),
-        false => Ok(v),
-    })
 }
 
 /// The failure of a tab the extension closed at an address it wouldn't give, so `url`'s own, from
@@ -3603,53 +3572,6 @@ pub(crate) mod tests {
         assert_eq!(site("http://intranet/x").patterns(), ["intranet"]);
         assert_eq!(site("http://127.0.0.1:8080/").patterns(), ["127.0.0.1"]);
         assert_eq!(site("http://[::1]:8080/").patterns(), ["[::1]"]);
-    }
-
-    /// #394: an installed extension closes a tab on a busy machine as one at a hidden address, so
-    /// the page is read once more when the address shows a page of its own with no session, and
-    /// only then: a redirect the look can see is loaded once.
-    #[tokio::test]
-    async fn a_tab_closed_at_no_address_is_read_again_only_when_the_address_has_a_page() {
-        let hidden = json!({ "escaped": true });
-        let page = json!({ "html": "<main></main>" });
-        let elsewhere = json!({ "escaped": true, "url": "https://b.example/" });
-        let at = || Landing::At(Url::parse("https://b.example/").unwrap());
-        let here = || Some(Landing::Here);
-        for (answers, found, reads, looked, want) in [
-            (vec![&hidden, &page], here(), 2, true, Ok(&page)),
-            (vec![&hidden, &hidden], here(), 2, true, Err(here())),
-            (vec![&hidden], Some(at()), 1, true, Err(Some(at()))),
-            (
-                vec![&hidden],
-                Some(Landing::NoPage),
-                1,
-                true,
-                Err(Some(Landing::NoPage)),
-            ),
-            (vec![&hidden], None, 1, true, Err(None)),
-            (vec![&elsewhere], here(), 1, false, Ok(&elsewhere)),
-            (vec![&page], here(), 1, false, Ok(&page)),
-        ] {
-            let mut answers = answers.into_iter();
-            let mut again = Vec::new();
-            let asked = std::cell::Cell::new(false);
-            let got = read_tab(
-                |second| {
-                    again.push(second);
-                    let answer = answers.next().expect("one read too many").clone();
-                    async move { Ok(answer) }
-                },
-                async {
-                    asked.set(true);
-                    found
-                },
-            )
-            .await
-            .unwrap();
-            assert_eq!(got, want.cloned());
-            assert_eq!(again, [false, true][..reads]);
-            assert_eq!(asked.get(), looked);
-        }
     }
 
     /// #392: a load no longer waited for keeps its tab's slot while the tab still loads.
