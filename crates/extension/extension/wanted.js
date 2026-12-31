@@ -15,12 +15,15 @@
 //                       whatever the host, since the popup lists every request, and again after the user
 //                       allowed a site. The popup reads it too, to hold its buttons for a moment
 //                       (docs/adr/0061-open-the-popup-for-the-allow.md).
+//   front:              when the browser was last brought forward: once in POPUP_GAP. Neither a
+//                       refused popup nor an allowed site removes it (docs/adr/0103).
 //   diag:               the last few things `nudge` decided, as [{text, n, at}]: why the popup did or
 //                       didn't open, and what the browser said. No site names or addresses. The popup
 //                       shows it under "Diagnostics", for a report when it doesn't open by itself.
 globalThis.ssoxyWanted = (() => {
   const WANT = "want:";
   const POPUP = "popup:";
+  const FRONT = "front:";
   const DIAG = "diag:";
   // How many diagnostics are kept.
   const DIAGS = 8;
@@ -63,7 +66,7 @@ globalThis.ssoxyWanted = (() => {
   };
 
   let turn = Promise.resolve();
-  const show = async (store, action, prompt, now) => {
+  const show = async (store, action, prompt, now, forward) => {
     const n = (await entries(store, now)).length;
     await Promise.all([
       action.setBadgeText({ text: n ? String(n) : "" }),
@@ -83,6 +86,12 @@ globalThis.ssoxyWanted = (() => {
       return false;
     }
     await store.set({ [POPUP]: now });
+    // The browser opens the popup only in its active window (docs/adr/0103). The focus is taken once
+    // in POPUP_GAP, whatever becomes of the popup.
+    if (forward && !(now - (await store.get(FRONT))[FRONT] < POPUP_GAP)) {
+      await store.set({ [FRONT]: now });
+      await forward().catch(() => {});
+    }
     try {
       await action.openPopup();
       await note(store, "popup opened", now);
@@ -139,11 +148,13 @@ globalThis.ssoxyWanted = (() => {
      * the one the user is in, a popup isn't open already, and the active tab has one. `prompt` is
      * true or false for a request, and left out for a refresh of the badge, which writes no note.
      * The time is written before the attempt, because the popup it opens reads it as it loads
-     * (`opened`), and removed when the browser refuses, so the next poll tries again.
+     * (`opened`), and removed when the browser refuses, so the next poll tries again. `forward`,
+     * which brings the browser to the front, runs before an attempt: ssoxy asks for it on the look
+     * where it tells the user of a wait.
      */
-    nudge(store, action, prompt, now = Date.now()) {
+    nudge(store, action, prompt, now = Date.now(), forward = undefined) {
       // One at a time: the time is read and then written, across awaits.
-      const run = turn.then(() => show(store, action, prompt, now));
+      const run = turn.then(() => show(store, action, prompt, now, forward));
       turn = run.catch(() => {});
       return run;
     },
