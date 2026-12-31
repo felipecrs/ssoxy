@@ -280,6 +280,31 @@ fn read(json: &str) -> Vec<items::Product> {
 }
 
 #[test]
+fn a_variant_with_no_option_values_is_told_apart_by_its_name_or_sku() {
+    let labels = |variants: &[&str]| {
+        let variants: Vec<_> = (variants.iter())
+            .map(|v| format!(r#"{{"@type": "Product", {v}}}"#))
+            .collect();
+        let got = read(&format!(
+            r#"{{"@type": "ProductGroup", "name": "Coat",
+                 "variesBy": "https://schema.org/color", "hasVariant": [{}]}}"#,
+            variants.join(",")
+        ));
+        got.into_iter().map(|p| p.variant).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(&[
+            r#""name": "Coat with hood", "sku": "C1", "offers": {"price": 10}"#,
+            r#""name": "Coat", "sku": "C2", "offers": {"price": 11}"#,
+            r#""offers": {"price": 12, "sku": "C3"}"#,
+        ]),
+        ["Coat with hood", "C2", "C3"].map(|s| Some(s.to_owned()))
+    );
+    // With one variant there is nothing to tell apart.
+    assert_eq!(labels(&[r#""sku": "C1", "offers": {"price": 10}"#]), [None]);
+}
+
+#[test]
 fn a_variants_offers_keep_its_options() {
     let variant = |color: &str| {
         format!(

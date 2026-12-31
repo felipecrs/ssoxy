@@ -63,7 +63,8 @@ pub struct Hit {
 pub struct Product {
     pub title: String,
     /// Which of the product's variants this is, by its options (`Green, small`) or its offer's
-    /// name, where the page lists each apart.
+    /// name, where the page lists each apart. A variant with no option values has its own name,
+    /// or else its SKU.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     /// The lowest price a buyer can pay now, in `currency`: with a cash discount (PIX) when the
