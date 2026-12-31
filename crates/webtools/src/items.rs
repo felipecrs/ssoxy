@@ -194,8 +194,9 @@ pub struct Stay {
     /// an ad for a place the results don't list, which comes without a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// The best a cashback or points program pays back at its `provider`, on a night's `price`:
-    /// only when the call asked for `cashback`. A rate quoted "up to" counts for nothing here.
+    /// The best a cashback or points program pays back at its `provider`, on a night's `price`
+    /// less any `taxes` listed apart: only when the call asked for `cashback`. A rate quoted
+    /// "up to" counts for nothing here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cashback: Option<Reward>,
     /// `price` less `cashback`'s `amount`. Only when the call asked for `cashback` and a program
@@ -348,7 +349,8 @@ pub struct Reward {
     /// may lower it. A rate quoted as a ceiling ("até 8%") is never taken off a price, so no
     /// reward has one.
     pub rate: String,
-    /// What it pays back on this price, in the price's currency.
+    /// What it pays back on this price (a stay's own: less the `taxes` listed apart), in the
+    /// price's currency.
     pub amount: f64,
 }
 

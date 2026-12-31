@@ -52,6 +52,12 @@ back at its seller, as `cashback` reads it, and what it costs after that:
 - `effective_price`: the price less that `amount`. With `sort: price`, products and flights sort
   by it.
 
+A program may pay nothing on taxes and fees
+([Méliuz doesn't](https://ajuda.meliuz.com.br/hc/pt-br/articles/12289789520404-O-valor-do-cashback-est%C3%A1-errado-no-extrato)),
+so where a stay's site lists them apart (`taxes`, as Booking.com's does), the `amount` is on the
+night's price without them. A price that includes them without saying how much, as Google Hotels'
+do, earns it on the whole price, so its `amount` may be higher than what's paid.
+
 The seller is a product's store (or its `seller`, for a store whose catalog entry says
 [`sold_by: seller`](/web/sites/), as Google Shopping's does), a flight's `provider` or else its
 airline, and each offer a stay's place page lists (`offers`) by its provider. A stay's own price
