@@ -50,6 +50,8 @@ both places are now blank.
 ## What it does not cover
 
 - A page that names the user outside those blocks (an order history, a profile page).
+- `download`: it saves a file as the server sends it. It refuses a web page that is not sent as an
+  attachment.
 - Data the page carries in its scripts: ssoxy reads only the fields a site file names from it, but
   a saved dump holds it.
 - Stores with no `private` yet (Casas Bahia, KaBuM!, Magalu, Shopee, OLX, Facebook Marketplace).

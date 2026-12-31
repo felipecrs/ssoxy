@@ -4,6 +4,7 @@
 //! ssoxy's config file, whose entries add to them and replace a built-in one with the same `id`.
 //! https://ssoxy.felipecrs.com/web/sites/ documents the format (docs/adr/0039). An entry can also
 //! have actions (ADR 0019), next to its search or alone.
+use crate::actions::recipe::DOM_QUERY_ONLY;
 use crate::browser::{self, Load, Scope};
 use crate::case::Case;
 use crate::dom;
@@ -1815,6 +1816,11 @@ impl Site {
         }
         for s in &self.private {
             css(s).context("private")?;
+            // A screenshot hides what it matches with the browser's querySelector.
+            let lower = s.to_ascii_lowercase();
+            if let Some(p) = DOM_QUERY_ONLY.iter().find(|p| lower.contains(*p)) {
+                bail!("private: {s:?} uses `{p}`, which browsers don't support");
+            }
         }
         if let Some(product) = &self.product {
             if product.paths.is_empty() || product.paths.iter().any(|p| !path(p)) {
@@ -3139,6 +3145,20 @@ mod tests {
         );
         let e = entry("div[").err().unwrap();
         assert!(format!("{e:#}").contains("private"), "{e:#}");
+        let e = entry("p:contains('Hi')").err().unwrap();
+        assert!(format!("{e:#}").contains("browsers don't support"), "{e:#}");
+    }
+
+    /// The older header of the coupons page names the user outside `.nav-header-user`.
+    #[test]
+    fn the_coupons_page_keeps_no_name() {
+        let mut page = Page::from_html(
+            "https://www.mercadolivre.com.br/cupons",
+            include_str!("../tests/fixtures/actions/mercadolivre-cupons.html"),
+        );
+        assert!(page.html.contains("someone"));
+        Sites::built_in().unwrap().private().blank(&mut page);
+        assert!(!page.html.contains("someone"), "{}", page.html);
     }
 
     #[test]

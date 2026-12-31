@@ -7586,6 +7586,25 @@ pub(crate) mod tests {
         assert_eq!(*lock(&w.browser.released), [1]);
     }
 
+    /// The page read once the user has answered a check has its private blocks left out too.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_read_after_a_check_leaves_out_who_the_user_is() {
+        let url = "https://www.google.com/search?q=x";
+        let html = "<div id=gb>Alex</div><div id=botstuff><p>Boils water.</p></div>";
+        let answers = vec![sorry(), Page::from_html(url, html)];
+        let fake = Fake {
+            pages: [("www.google.com", sorry())].into(),
+            answers: [("www.google.com", answers)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        let got = w.fetch(url, Extract::Page, 0, 1000).await.unwrap().content;
+        assert!(
+            got.contains("Boils water") && !got.contains("Alex"),
+            "{got}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_mcp_host_asks_the_user_first() {
         for yes in [true, false] {

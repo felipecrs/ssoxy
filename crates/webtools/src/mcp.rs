@@ -100,7 +100,8 @@ pub struct FetchArgs {
     #[serde(default = "max_length")]
     #[schemars(range(min = 1))]
     pub max_length: usize,
-    /// The account and delivery blocks too, which are left out on the stores ssoxy knows.
+    /// The account and delivery blocks too, which are left out on Amazon.com.br, AliExpress,
+    /// Mercado Livre and Google, and on sites whose file marks them `private`.
     #[serde(default)]
     pub show_private: bool,
 }
@@ -150,7 +151,8 @@ pub struct ScreenshotArgs {
     /// browser's own scheme.
     #[serde(default)]
     pub theme: Option<Theme>,
-    /// Show the account and delivery blocks, which are blank on the stores ssoxy knows.
+    /// Show the account and delivery blocks, which are blank on Amazon.com.br, AliExpress,
+    /// Mercado Livre and Google, and on sites whose file marks them `private`.
     #[serde(default)]
     pub show_private: bool,
 }

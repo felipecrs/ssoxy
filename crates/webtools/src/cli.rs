@@ -59,8 +59,8 @@ pub enum Command {
         /// The most characters to print.
         #[arg(long, default_value_t = mcp::MAX_LENGTH)]
         max_length: usize,
-        /// Print the account and delivery blocks too, which ssoxy leaves out on the stores it
-        /// knows.
+        /// Print the account and delivery blocks too, which ssoxy leaves out on Amazon.com.br,
+        /// AliExpress, Mercado Livre and Google, and on sites whose file marks them `private`.
         #[arg(long)]
         show_private: bool,
         #[command(flatten)]
@@ -444,7 +444,8 @@ pub struct Look {
     /// browser's own scheme.
     #[arg(long, value_enum)]
     theme: Option<Theme>,
-    /// Show the account and delivery blocks, which are blank on the stores ssoxy knows.
+    /// Show the account and delivery blocks, which are blank on Amazon.com.br, AliExpress,
+    /// Mercado Livre and Google, and on sites whose file marks them `private`.
     #[arg(long)]
     show_private: bool,
 }
