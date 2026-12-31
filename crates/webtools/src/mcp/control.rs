@@ -22,7 +22,7 @@ use ssoxy_core::ask::Answer;
 use ssoxy_core::limits::Limits;
 use ssoxy_core::log::view::{self, Entries, Filter};
 use ssoxy_core::settings::{Config, Method};
-use ssoxy_extension::Tell;
+use ssoxy_extension::{Computer, Tell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -48,6 +48,10 @@ const REFUSED_MAX: usize = 20;
 pub trait Machine: Send + Sync + 'static {
     /// The browsers whose ssoxy extension answers. Blocking.
     fn extensions(&self) -> Vec<ExtensionAt>;
+    /// [`ssoxy_extension::computer`]. Blocking.
+    fn computer(&self) -> Option<Computer> {
+        None
+    }
     /// [`ssoxy_extension::may_read`]. Blocking.
     fn may_read(&self, url: &Url, tell: Tell) -> Result<Option<usize>>;
     /// [`ssoxy_extension::permitted`]: the same answer, listing nothing in the popup. Blocking.
@@ -75,6 +79,10 @@ impl Machine for Desktop {
                 version: c.version,
             })
             .collect()
+    }
+
+    fn computer(&self) -> Option<Computer> {
+        ssoxy_extension::computer()
     }
 
     fn may_read(&self, url: &Url, tell: Tell) -> Result<Option<usize>> {
@@ -197,6 +205,10 @@ pub struct Status {
     /// Under `extension`, the connected extensions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extensions: Option<Vec<ExtensionAt>>,
+    /// Under `extension`, what ssoxy sees of the computer the browser runs on: only what it could
+    /// measure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Computer>,
     /// The `allow` list: the hosts that may use the session.
     pub allow: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -300,8 +312,8 @@ impl<B: Acts + 'static> Server<B> {
     #[tool(
         description = "What ssoxy can do here: where the session comes from, whether its browser \
                        extension is connected, which hosts may use the session, what was refused in \
-                       the last day, and, for a `url`, what would make a call about it fail and \
-                       how to fix it. Ask it after a failure you don't understand, and before you \
+                       the last day, whether the computer is locked, idle or busy, and, for a `url`, \
+                       what would make a call about it fail and how to fix it. Ask it after a failure you don't understand, and before you \
                        report what you couldn't read. Changes nothing.",
         annotations(
             title = "ssoxy status",
@@ -799,6 +811,21 @@ fn report(
             ));
         }
     }
+    // Only the host of a connected extension can say.
+    let computer =
+        (extensions.as_ref().filter(|e| !e.is_empty())).and_then(|_| control.machine.computer());
+    if let Some(seen) = computer.filter(|c| c.away() || c.busy())
+        && let Some(said) = seen.notable()
+    {
+        let fix = match seen.away() {
+            true => {
+                "Nobody seems to be at the computer: if a page doesn't load, tell the user and \
+                 wait for them rather than trying again."
+            }
+            false => "Load fewer pages at once, or wait until the computer is less busy.",
+        };
+        problems.push(format!("What ssoxy sees: {said}. {fix}"));
+    }
     let site = url.map(|(url, host)| {
         let allowed = allow.check(&url).is_ok();
         // A page load in the user's browser goes by the browser's own permission, in `allow` or not,
@@ -864,6 +891,7 @@ fn report(
         version: env!("CARGO_PKG_VERSION"),
         method: control.method.id(),
         extensions,
+        computer,
         allow: allow.patterns().to_vec(),
         site,
         problems,
@@ -890,6 +918,7 @@ pub(super) mod tests {
         /// What its dialog answers; `None`: no dialog can show.
         dialog: Option<Answer>,
         said: Mutex<Vec<String>>,
+        computer: Option<Computer>,
     }
 
     impl Machine for Browser {
@@ -899,6 +928,10 @@ pub(super) mod tests {
                 version: None,
                 update_to: None,
             }]
+        }
+
+        fn computer(&self) -> Option<Computer> {
+            self.computer
         }
 
         fn may_read(&self, _: &Url, tell: Tell) -> Result<Option<usize>> {
@@ -1224,6 +1257,49 @@ pub(super) mod tests {
         let got = s.host.ask("tools/call", call).await;
         let problems = got["structuredContent"]["problems"].to_string();
         assert!(problems.contains("not_permitted"), "{problems}");
+    }
+
+    /// What the host sees of the computer (ADR 0107) is in the answer, and what stands in the way
+    /// of a page load is a problem: an idle user alone is not one.
+    #[tokio::test]
+    async fn status_says_what_ssoxy_sees_of_the_computer() {
+        for (computer, problem) in [
+            (
+                Computer {
+                    idle_s: Some(3600),
+                    ..Computer::default()
+                },
+                None,
+            ),
+            (
+                Computer {
+                    display_off: Some(true),
+                    page_loads: Some(4),
+                    ..Computer::default()
+                },
+                Some("the display is off, 4 page loads under way. Nobody seems"),
+            ),
+        ] {
+            let browser = Arc::new(Browser {
+                computer: Some(computer),
+                ..Browser::default()
+            });
+            let mut s = setup(Method::Extension, browser, json!({}));
+            let got = s
+                .host
+                .ask("tools/call", json!({ "name": "status", "arguments": {} }));
+            let got = got.await["structuredContent"].clone();
+            assert_eq!(
+                got["computer"],
+                serde_json::to_value(computer).unwrap(),
+                "{got}"
+            );
+            let problems = got["problems"].to_string();
+            match problem {
+                Some(said) => assert!(problems.contains(said), "{problems}"),
+                None => assert!(!problems.contains("What ssoxy sees"), "{problems}"),
+            }
+        }
     }
 
     #[tokio::test]

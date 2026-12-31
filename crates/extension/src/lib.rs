@@ -15,6 +15,7 @@
 //! many bytes of UTF-8 JSON. The cookies are replayed through core's
 //! [`ssoxy_core::upstream::CookieReplayUpstream`] via [`ExtensionSource`]. Cookie values pass
 //! through memory only; nothing here logs them.
+pub mod computer;
 pub mod host;
 mod install;
 mod policy;
@@ -25,6 +26,7 @@ pub mod store;
 #[cfg(windows)]
 mod win;
 
+pub use computer::Computer;
 pub use install::{Changes, HostBrowser, Installed, SetupArgs, UninstallArgs, Uninstalled};
 pub use protocol::{MIN_EXTENSION, PROTOCOL, code};
 pub use setup::{BrowserStatus, HostManifest, Setup, WebUse, browsers, setup, uninstall};
@@ -217,7 +219,7 @@ pub fn load_for(target: &Url) -> Result<Found> {
     let reply: Reply = match said {
         Said::Answer(reply) => serde_json::from_value(reply)
             .context("the ssoxy native host sent a malformed answer")?,
-        Said::Error { code: c, text } => {
+        Said::Error { code: c, text, .. } => {
             return Err(read_error(&c, text, browser, || policy_blocks(host)));
         }
     };
@@ -301,7 +303,10 @@ fn read_error(
     // The extension is too old to answer, or can't be served: no browser policy is the cause.
     if code == code::PROTOCOL_MISMATCH || code == code::UNSUPPORTED {
         // Its words say what is old and which side updates, and hold no path.
-        let words = format!("{:#}", refusal(code, text, "read the cookies", browser));
+        let words = format!(
+            "{:#}",
+            refusal(code, text, "read the cookies", browser, None)
+        );
         return Unavailable::hard(words.clone(), sentence(&words));
     }
     let blocked = policy();
@@ -309,7 +314,7 @@ fn read_error(
     // extension from the site at all: then the policy is what to tell them. Where it is in some
     // browsers only, the click is still the step in this one: the policy is told beside it.
     match (code == code::SITE_NOT_ALLOWED, &blocked) {
-        (true, None) => return refusal(code, text, "read the cookies", browser),
+        (true, None) => return refusal(code, text, "read the cookies", browser, None),
         (
             true,
             Some(Blocked {
@@ -403,7 +408,9 @@ pub fn may_read(target: &Url, tell: Tell) -> Result<Option<usize>> {
             Ok(Some(reply.cookies.len()))
         }
         Said::Error { code: c, .. } if c == code::SITE_NOT_ALLOWED => Ok(None),
-        Said::Error { code: c, text } => Err(refusal(&c, text, "read the cookies", browser)),
+        Said::Error { code: c, text, .. } => {
+            Err(refusal(&c, text, "read the cookies", browser, None))
+        }
     }
 }
 
@@ -416,8 +423,8 @@ pub fn permitted(target: &Url) -> Result<bool> {
     match exchange(&read_request(target, &look))? {
         (Said::Error { code: c, .. }, _) if c == code::TAB_GONE => Ok(true),
         (Said::Error { code: c, .. }, _) if c == code::SITE_NOT_ALLOWED => Ok(false),
-        (Said::Error { code: c, text }, browser) => {
-            Err(refusal(&c, text, "read the page", browser))
+        (Said::Error { code: c, text, .. }, browser) => {
+            Err(refusal(&c, text, "read the page", browser, None))
         }
         (Said::Answer(_), _) => anyhow::bail!("the ssoxy extension read a tab it doesn't keep"),
     }
@@ -431,6 +438,12 @@ const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Whether the host of the extension ssoxy would ask is listening. Asks it nothing.
 pub fn reachable() -> Result<()> {
     open().map(drop)
+}
+
+/// Whether `e`, from [`reachable`], may be only a browser that isn't running. Not so when
+/// `ssoxy setup` or a choice of browser has to come first.
+pub fn not_running(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Unavailable>().is_some_and(|u| u.soft)
 }
 
 /// An extension connected now, as its host says: the browser it runs in, and what the extension
@@ -453,9 +466,7 @@ pub fn connected() -> Vec<Connected> {
     let status = encode(br#"{"type":"status"}"#);
     serving()
         .filter_map(|browser| {
-            let mut conn = connect(browser).ok()?;
-            conn.write_all(&status).ok()?;
-            let said: serde_json::Value = serde_json::from_slice(&read_answer(conn).ok()?).ok()?;
+            let said = from_host(browser, &status)?;
             // A host that answers at all is connected; one older than protocol 2 doesn't know
             // `status`, and says nothing of its extension.
             let ext = &said["extension"];
@@ -466,6 +477,37 @@ pub fn connected() -> Vec<Connected> {
             })
         })
         .collect()
+}
+
+/// What the host of `browser` answered to `request`, one it answers itself, if it answered.
+fn from_host(browser: Option<HostBrowser>, request: &[u8]) -> Option<serde_json::Value> {
+    let mut conn = connect(browser).ok()?;
+    conn.write_all(request).ok()?;
+    serde_json::from_slice(&read_answer(conn).ok()?).ok()
+}
+
+/// What the hosts see of the computer (ADR 0107), with the page loads of all their browsers.
+/// `None` when none says: no host listens, or each was started by an older ssoxy. Each takes half
+/// a second to look, so they are asked at once. Blocking; call from `spawn_blocking`.
+pub fn computer() -> Option<Computer> {
+    let request = &encode(br#"{"type":"computer"}"#);
+    std::thread::scope(|threads| {
+        let asked: Vec<_> = serving()
+            .map(|browser| threads.spawn(move || seen_in(&from_host(browser, request)?)))
+            .collect();
+        (asked.into_iter())
+            .filter_map(|one| one.join().ok()?)
+            .reduce(|all, one| Computer {
+                page_loads: all.page_loads.zip(one.page_loads).map(|(a, b)| a + b),
+                ..all
+            })
+    })
+}
+
+/// What a host's `reply` says it sees of the computer.
+fn seen_in(reply: &serde_json::Value) -> Option<Computer> {
+    use serde::Deserialize as _;
+    Computer::deserialize(reply.get("computer")?).ok()
 }
 
 /// What ssoxy can see of the extension, as a sentence to tell the user when it can't reach it: the
@@ -571,7 +613,12 @@ pub fn act(op: &serde_json::Value) -> Result<serde_json::Value> {
 /// What the extension, or its host, answered: the payload, or the error it refused with.
 enum Said {
     Answer(serde_json::Value),
-    Error { code: String, text: String },
+    Error {
+        code: String,
+        text: String,
+        /// What the host saw of the computer, with a page load that failed or got no answer.
+        computer: Option<Computer>,
+    },
 }
 
 /// Whether the extension may open its popup for a site it refuses (ADR 0061): dialogs are on (so
@@ -638,6 +685,7 @@ fn lost(e: &anyhow::Error) -> Said {
     Said::Error {
         code: code::NO_ANSWER.to_owned(),
         text: format!("{e:#}"),
+        computer: None,
     }
 }
 
@@ -648,11 +696,13 @@ fn said(reply: serde_json::Value) -> Said {
         (Some("error"), text) => Said::Error {
             code: reply["code"].as_str().unwrap_or("failed").to_owned(),
             text: text.unwrap_or_else(|| "the ssoxy extension failed".to_owned()),
+            computer: seen_in(&reply),
         },
         // An error with no type or `code` is a plain failure.
         (None, Some(text)) => Said::Error {
             code: "failed".to_owned(),
             text,
+            computer: None,
         },
         _ => Said::Answer(reply),
     }
@@ -674,13 +724,23 @@ pub fn answered(reply: serde_json::Value, what: &str) -> Result<serde_json::Valu
 fn settled(said: Said, what: &str, browser: Option<HostBrowser>) -> Result<serde_json::Value> {
     match said {
         Said::Answer(reply) => Ok(reply),
-        Said::Error { code, text } => Err(refusal(&code, text, what, browser)),
+        Said::Error {
+            code,
+            text,
+            computer,
+        } => Err(refusal(&code, text, what, browser, computer)),
     }
 }
 
 /// The error for the answer `code` with `text`, to a request to `what`, asked of the extension in
 /// `browser`.
-fn refusal(code: &str, text: String, what: &str, browser: Option<HostBrowser>) -> anyhow::Error {
+fn refusal(
+    code: &str,
+    text: String,
+    what: &str,
+    browser: Option<HostBrowser>,
+    computer: Option<Computer>,
+) -> anyhow::Error {
     match code {
         code::SITE_NOT_ALLOWED => NotAllowed(text).into(),
         // The host's words already name the browser and which side updates.
@@ -695,6 +755,7 @@ fn refusal(code: &str, text: String, what: &str, browser: Option<HostBrowser>) -
             code: code.to_owned(),
             message: text,
             what: what.to_owned(),
+            computer,
         }
         .into(),
     }
@@ -776,6 +837,8 @@ pub struct ExtensionFailed {
     pub message: String,
     /// What was asked, as a verb phrase: `read the page`, `act`.
     pub what: String,
+    /// What the host saw of the computer, with a page load that failed or got no answer.
+    pub computer: Option<Computer>,
 }
 
 impl std::fmt::Display for ExtensionFailed {
@@ -1714,6 +1777,8 @@ mod tests {
         let hard = || Unavailable::hard("its own words", "What to do");
         let soft = || Unavailable::soft("its own words", "What to do");
         let allow = || anyhow::Error::from(NotAllowed("click Allow".into()));
+        assert!(not_running(&soft()));
+        assert!(!not_running(&hard()), "not a closed browser");
         let class = |e: anyhow::Error| {
             (
                 e.is::<NotReady>(),
@@ -1947,7 +2012,7 @@ mod tests {
         let error = |code: &str, text: &str| {
             let reply = serde_json::json!({ "type": "error", "code": code, "error": text });
             match said(reply) {
-                Said::Error { code, text } => (code, text),
+                Said::Error { code, text, .. } => (code, text),
                 Said::Answer(a) => panic!("answered {a}"),
             }
         };
@@ -1969,10 +2034,11 @@ mod tests {
             "allow it".to_owned(),
             "read the page",
             None,
+            None,
         );
         assert!(e.is::<NotAllowed>(), "{e:#}");
         assert_eq!(e.to_string(), "allow it");
-        let e = refusal(code::TAB_GONE, "gone".to_owned(), "act", None);
+        let e = refusal(code::TAB_GONE, "gone".to_owned(), "act", None, None);
         let failed = e.downcast_ref::<ExtensionFailed>().unwrap();
         assert_eq!(
             (failed.code.as_str(), failed.message.as_str()),
@@ -1988,6 +2054,7 @@ mod tests {
             "no such type".to_owned(),
             "act",
             Some(HostBrowser::Edge),
+            None,
         );
         assert_eq!(
             e.to_string(),
@@ -1999,8 +2066,28 @@ mod tests {
             "update ssoxy".to_owned(),
             "act",
             None,
+            None,
         );
         assert_eq!(e.to_string(), "update ssoxy");
+    }
+
+    /// What the host saw comes with the error; an older host's reply says nothing.
+    #[test]
+    fn what_the_host_saw_of_the_computer_comes_with_the_error() {
+        let failed = |reply| {
+            let e = answered(reply, "read the page").unwrap_err();
+            e.downcast_ref::<ExtensionFailed>().unwrap().computer
+        };
+        let mut reply = serde_json::json!({
+            "type": "error", "code": code::NO_ANSWER, "error": "did not answer",
+        });
+        assert_eq!(failed(reply.clone()), None);
+        reply["computer"] = serde_json::json!({ "locked": true, "page_loads": 3, "new": 1 });
+        let seen = failed(reply).unwrap();
+        assert_eq!(
+            (seen.locked, seen.page_loads, seen.display_off),
+            (Some(true), Some(3), None)
+        );
     }
 
     #[test]

@@ -771,6 +771,11 @@ the gate for the session. It was also the user's say in which hosts an agent con
 machine; a session-less request to any public host, with any path and query, needs none now, as
 under `cookies` and `capture`.
 
+While the user's browser isn't running, or its extension gives a read no answer, a page on a site
+they did allow is read this way too ([ADR 0106](docs/adr/0106-public-pages-load-without-the-browser.md)).
+ssoxy then makes that request itself: it sends the address, with any token its path or query holds,
+and no cookie.
+
 A page that needs its scripts, `https` only, loads in ssoxy's own browser, in a private context with
 no cookies ([ADR 0094](docs/adr/0094-pages-that-need-no-session-never-ask.md)). Unlike the quiet
 client, that runs the site's code. All of that browser's connections go through a proxy inside ssoxy
