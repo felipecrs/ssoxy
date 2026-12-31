@@ -49,6 +49,8 @@ pub trait Machine: Send + Sync + 'static {
     fn extensions(&self) -> Vec<ExtensionAt>;
     /// [`ssoxy_extension::may_read`]. Blocking.
     fn may_read(&self, url: &Url, prompt: bool) -> Result<Option<usize>>;
+    /// [`ssoxy_extension::permitted`]: the same answer, listing nothing in the popup. Blocking.
+    fn permitted(&self, url: &Url) -> Result<bool>;
     /// The user's answer in ssoxy's own dialog, which closes after `wait`; `None` when none can
     /// show. Blocking.
     fn dialog(&self, heading: &str, text: &str, wait: Duration) -> Option<Answer>;
@@ -71,6 +73,10 @@ impl Machine for Desktop {
 
     fn may_read(&self, url: &Url, prompt: bool) -> Result<Option<usize>> {
         ssoxy_extension::may_read(url, prompt)
+    }
+
+    fn permitted(&self, url: &Url) -> Result<bool> {
+        ssoxy_extension::permitted(url)
     }
 
     fn dialog(&self, heading: &str, text: &str, wait: Duration) -> Option<Answer> {
@@ -165,8 +171,8 @@ pub struct SiteStatus {
     pub host: String,
     /// In `allow`, which the API tools, `ssoxy run`, `request` and `mcp <url>` need.
     pub allowed: bool,
-    /// Under `extension`, whether the extension may read the site. Asked only about a host in
-    /// `allow`.
+    /// Under `extension`, whether the extension may read the site, which is what a page load goes
+    /// by, whether or not the host is in `allow`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension_allowed: Option<bool>,
     /// How many cookies the extension has for it. 0: probably not signed in.
@@ -776,11 +782,33 @@ fn report(
     }
     let site = url.map(|(url, host)| {
         let allowed = allow.check(&url).is_ok();
+        // A page load goes by the browser's own permission, whether or not the host is in `allow`,
+        // so the extension is asked about any address, and lists no refusal for it (ADR 0093).
+        let mut asked = Ok((None, None));
+        if extension && extensions.as_ref().is_some_and(|e| !e.is_empty()) {
+            asked = control.machine.permitted(&url).and_then(|may| {
+                let cookies = match may {
+                    true => control.machine.may_read(&url, false)?,
+                    false => None,
+                };
+                Ok((Some(may), cookies))
+            });
+        }
+        let (extension_allowed, cookies) = *asked.as_ref().unwrap_or(&(None, None));
         if !allowed {
+            let pages = match extension_allowed {
+                Some(true) => {
+                    "The extension may read it, so `fetch` loads it with the user's session \
+                     already: ask with `request_access` only if you need one of those."
+                }
+                _ => {
+                    "Public pages load without it, so ask with `request_access` only if you need \
+                     one of those or the signed-in page."
+                }
+            };
             problems.push(format!(
                 "{host} isn't in `allow`: the API tools, `ssoxy run`, `request` and `mcp <url>` \
-                 refuse it. Public pages load without it, so ask with `request_access` only if \
-                 you need one of those or the signed-in page."
+                 refuse it. {pages}"
             ));
         }
         // A page load is a `GET`.
@@ -792,26 +820,19 @@ fn report(
                 "{host} loads only in the user's own browser, which needs the `extension` method."
             ));
         }
-        let (mut extension_allowed, mut cookies) = (None, None);
-        if extension && allowed && extensions.as_ref().is_some_and(|e| !e.is_empty()) {
-            match control.machine.may_read(&url, false) {
-                Ok(found) => {
-                    (extension_allowed, cookies) = (Some(found.is_some()), found);
-                    if found.is_none() {
-                        problems.push(format!(
-                            "The extension isn't allowed on {host}, so pages load there without \
-                             the session: `request_access` opens its popup for the user to click \
-                             Allow."
-                        ));
-                    } else if found == Some(0) {
-                        problems.push(format!(
-                            "The browser has no cookies for {host}: the user may need to sign in \
-                             there."
-                        ));
-                    }
-                }
-                Err(e) => problems.push(format!("{e:#}")),
-            }
+        if let Err(e) = asked {
+            problems.push(format!("{e:#}"));
+        }
+        if allowed && extension_allowed == Some(false) {
+            problems.push(format!(
+                "The extension isn't allowed on {host}, so pages load there without the session: \
+                 `request_access` opens its popup for the user to click Allow."
+            ));
+        }
+        if cookies == Some(0) {
+            problems.push(format!(
+                "The browser has no cookies for {host}: the user may need to sign in there."
+            ));
         }
         SiteStatus {
             host,
@@ -867,6 +888,10 @@ pub(super) mod tests {
                 self.clicked.store(true, Ordering::SeqCst);
             }
             Ok(found)
+        }
+
+        fn permitted(&self, _: &Url) -> Result<bool> {
+            Ok(self.clicked.load(Ordering::SeqCst))
         }
 
         fn dialog(&self, _: &str, _: &str, wait: Duration) -> Option<Answer> {
@@ -1033,11 +1058,47 @@ pub(super) mod tests {
         );
         // A look that lists the site, the one that may open the popup, then quiet ones.
         assert_eq!(*browser.looks.lock().unwrap(), [false, true, false]);
-        // `status` asks the extension nothing about a site that isn't allowed.
-        browser.looks.lock().unwrap().clear();
+    }
+
+    /// A page load goes by the extension's permission, so `status` says what it is for a host that
+    /// isn't in `allow` too, without the look that lists a refused host in the popup.
+    #[tokio::test]
+    async fn status_reports_the_extensions_permission_for_a_host_that_isnt_in_allow() {
+        let browser = Arc::new(Browser {
+            clicked: true.into(),
+            ..Browser::default()
+        });
+        let mut s = setup(Method::Extension, browser.clone(), form());
         let call = json!({ "name": "status", "arguments": { "url": "https://new.test/" } });
-        s.host.ask("tools/call", call).await;
+        let got = s.host.ask("tools/call", call.clone()).await;
+        let got = &got["structuredContent"];
+        assert_eq!(
+            got["site"],
+            json!({ "host": "new.test", "allowed": false, "extension_allowed": true, "cookies": 2 }),
+            "{got}"
+        );
+        let problems = got["problems"].to_string();
+        assert!(
+            problems.contains("with the user's session already"),
+            "{problems}"
+        );
+        assert!(!problems.contains("signed-in page"), "{problems}");
+
+        // Not permitted: it says so, and nothing lists the host in the popup.
+        browser.clicked.store(false, Ordering::SeqCst);
+        browser.looks.lock().unwrap().clear();
+        let got = s.host.ask("tools/call", call).await;
+        let got = &got["structuredContent"];
+        assert_eq!(
+            got["site"],
+            json!({ "host": "new.test", "allowed": false, "extension_allowed": false }),
+            "{got}"
+        );
         assert!(browser.looks.lock().unwrap().is_empty());
+        assert!(
+            got["problems"].to_string().contains("signed-in page"),
+            "{got}"
+        );
     }
 
     #[tokio::test]

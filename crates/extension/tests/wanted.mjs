@@ -281,10 +281,12 @@ const action = (opens = () => true) => {
   // What the worker posts to the host.
   const sent = [];
   const port = stub({ postMessage: (m) => sent.push(m) });
+  // The patterns the user allowed.
+  let granted = [];
   const chrome = stub({
     runtime: stub({ getURL: (p) => `chrome-extension://x/${p}`, getManifest: () => ({ version: "0.0.1" }), connectNative: () => port }),
     storage: stub({ session, local: area() }),
-    permissions: stub({ contains: async () => false, getAll: async () => ({ origins: [] }) }),
+    permissions: stub({ contains: async () => granted.length > 0, getAll: async () => ({ origins: granted }) }),
     declarativeNetRequest: stub({ getSessionRules: async () => [], updateSessionRules: async () => {} }),
     tabs: stub({ TAB_ID_NONE: -1, get: async (id) => ({ id, groupId: -1 }), query: async () => [] }),
     // What the click's scripts answer in the page: the link is there, and it opens LINK.
@@ -355,6 +357,11 @@ const action = (opens = () => true) => {
   // The look ssoxy makes before it tries a page with no session lists nothing (ADR 0094).
   assert.equal((await ctx.readPage("http://q.a.test/", { scope: ["a.test", "*.a.test"], listed: false })).code, "site_not_allowed");
   assert.ok(!(await listed()).some(([host]) => host === "q.a.test"));
+  // `status`'s look (`ssoxy_extension::permitted`) is a read of a tab the worker doesn't keep: past
+  // the permission check it says the tab is gone, and opens none.
+  granted = ["*://s.a.test/*"];
+  assert.equal((await ctx.readPage("http://s.a.test/", { tab: 0, listed: false })).code, "tab_gone");
+  granted = [];
 
   // What the host says of an update is kept for the popup (ADR 0079): the version ssoxy needs, when
   // it says one; nothing, or anything that isn't a version, is no update.

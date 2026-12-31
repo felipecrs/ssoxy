@@ -394,6 +394,22 @@ pub fn may_read(target: &Url, prompt: bool) -> Result<Option<usize>> {
     }
 }
 
+/// Whether that extension may read `target`, found out without loading it, opening the popup or
+/// listing a refusal there: a `read` of a tab it keeps no record of, which it answers `tab_gone`
+/// only once past its permission check. (An extension before 0.18.0 ignores `listed` and lists the
+/// refusal.) Blocking.
+pub fn permitted(target: &Url) -> Result<bool> {
+    let look = serde_json::json!({ "tab": 0, "listed": false, "prompt": false });
+    match exchange(&read_request(target, &look))? {
+        (Said::Error { code: c, .. }, _) if c == code::TAB_GONE => Ok(true),
+        (Said::Error { code: c, .. }, _) if c == code::SITE_NOT_ALLOWED => Ok(false),
+        (Said::Error { code: c, text }, browser) => {
+            Err(refusal(&c, text, "read the page", browser))
+        }
+        (Said::Answer(_), _) => anyhow::bail!("the ssoxy extension read a tab it doesn't keep"),
+    }
+}
+
 /// How long to wait for the host's answer before giving up, so a wedged host never hangs ssoxy
 /// forever. The Unix socket enforces it with a read timeout; the Windows named-pipe client has no
 /// read timeout, so [`read_answer`] bounds the read itself.
