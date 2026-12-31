@@ -148,8 +148,9 @@ fn small(v: &Value) -> bool {
 }
 
 /// `p`, a variant of `group`: with the group's name and rating where it sells something and has
-/// none, and labeled by its values of the properties the group `variesBy`. A variant sold on
-/// another page is only its `url` there, so it gets no name and isn't listed.
+/// none, and labeled by its values of the properties the group `variesBy`, or else by its `sku`
+/// (its name is the title already). A variant sold on another page is only its `url` there, so it
+/// gets no name and isn't listed.
 fn variant(mut p: Value, group: &Group) -> Value {
     let Some(o) = p.as_object_mut() else { return p };
     if o.contains_key("offers") {
@@ -160,8 +161,14 @@ fn variant(mut p: Value, group: &Group) -> Value {
     let options: Vec<_> = (group.by.iter())
         .filter_map(|k| name_of(o.get(k).or_else(|| additional(o, k))?))
         .collect();
-    if !options.is_empty() {
-        o.insert(VARIANT.into(), options.join(", ").into());
+    let label = match options.is_empty() {
+        false => Some(options.join(", ")),
+        true => (o.get("sku").and_then(name_of))
+            .or_else(|| o.get("offers")?.get("sku").and_then(name_of))
+            .map(|s| cut(&s)),
+    };
+    if let Some(label) = label {
+        o.insert(VARIANT.into(), label.into());
     }
     identify(o);
     p
