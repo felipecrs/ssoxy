@@ -160,7 +160,7 @@ that many seconds apart, as with Google's search pages (10).
 When a bot check reaches you, [the log](/reference/log/) has a `check` line, and once you pass it
 the answer says so in its `warnings`. For the next 30 minutes, a search that names no engine leaves out an engine on
 that host and uses the next one, and says why in `skipped` (`rate_limited`), in every ssoxy process
-of yours. Naming the engine still searches it, with a warning. When every engine would be left out,
+of yours, a search already waiting for its turn included. Naming the engine still searches it, with a warning. When every engine would be left out,
 none is, and neither is one holding a tab ssoxy left open for you, so that calling again takes it
 up. A check that passes by itself doesn't count
 ([ADR 0109](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0109-pace-a-site-and-rest-it-after-a-check.md)).

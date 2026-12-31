@@ -25,15 +25,22 @@ of processes brings the check is not known. Google documents no threshold.
   the one thing every process has: the extension's native host sees only the extension method, and
   an older host keeps running until the browser restarts. When the file can't be used, the page
   loads at the process's own pace.
+- **A load takes its tab and its turn only when both are free.** A process out of tabs holds up no
+  other, and a load waiting for its turn takes no tab. Both stay taken until the read ends, also one
+  ssoxy stopped waiting for, whose tab still loads. A look at a site the extension refuses adds no
+  gap, unless the page was then asked for with no session.
+- **A time more than a minute ahead of the clock counts for nothing**: a clock set back would
+  otherwise stretch a rest, and every wait, by as much.
 - **A check that reaches the user is said**: a `check` line in the log, and, once they pass it, a
   `warnings` line (one they don't pass is the call's `needs_user` error). It is one a person has to
   answer: a check that passes by itself (a proof of work) does not count, and neither does one met
   with nobody to ask.
 - **The host then rests for 30 minutes** (a judgment too), noted as `<host>.check` in the same
   folder. A `search` that names no engine leaves that engine out, says so in `skipped` as
-  `rate_limited` with `retry_after_s`, and uses the next default one. A named engine is searched,
-  with a warning to prefer another. An engine is not left out when no other is there, or when it
-  holds a tab left open for the user (ADR 0091), which calling again takes up.
+  `rate_limited` with `retry_after_s`, and uses the next default one, also when the check came
+  while the search waited for its turn. A named engine is searched, with a warning to prefer
+  another. An engine is not left out when no other is there, or when it holds a tab left open for
+  the user (ADR 0091), which calling again takes up.
 
 The rule is generic: no code names Google, and it holds for any search engine whose check reaches
 the user. Stores, stays and flights are not left out: there, a source left out is a price the user
@@ -43,7 +50,8 @@ doesn't get to compare.
 
 ADR 0038 says ssoxy never goes to another engine by itself. That is about the call a site turned
 away: going elsewhere would hide the check from the user. Here the user has been asked, the call
-that met the check ends as before, and only a later call that names no engine starts at another.
+that met the check ends as before, and only another call that names no engine, a later one or one
+still waiting for its turn, starts at another.
 Telling the agent alone would not reach the other processes: each would send Google one more search
 before it heard, with the user's browser the one that pays.
 
