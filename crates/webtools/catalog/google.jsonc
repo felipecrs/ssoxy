@@ -11,6 +11,8 @@
       "test": { "query": "rust html to markdown crate", "min": 5, "fields": ["title", "url"] },
       // Only its results pages get the session: any other path could forward it elsewhere.
       "session_paths": ["/search"],
+      // The bar with the signed-in account: its button and menu name the user and their address.
+      "private": ["#gb", "[class^='gb_']"],
       "url": "https://www.google.com/search?q={query}",
       "paging": { "param": "start" },
       "ready": "#rso h3, #botstuff",

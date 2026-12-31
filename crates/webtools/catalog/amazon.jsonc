@@ -12,6 +12,10 @@
       "units": { "mil": 1000 },
       "currency": "BRL",
       "decimal": ",",
+      // The header's account menu and delivery address, and a product page's delivery line: they
+      // name the user and their city.
+      "private": ["#nav-link-accountList", "#nav-flyout-accountList", "#nav-global-location-slot",
+        "#contextualIngressPtLink", "#cipInsideDeliveryBlock_feature_div"],
       "url": "https://www.amazon.com.br/s?k={query}",
       // Its links carry tracking that names the session and the search. Only that goes: the seller
       // (`smid`, `m`), condition and offers list (`aod`) a link asks for stay.

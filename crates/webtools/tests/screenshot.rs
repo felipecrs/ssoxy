@@ -6,6 +6,7 @@ use ssoxy_core::config::BrowserKind;
 use ssoxy_webtools::browser::{Browse, Browser, Load, SHOT_SIDE, Shoot, ShotFormat, Theme, Via};
 use ssoxy_webtools::failure::{Code, Failure};
 use ssoxy_webtools::page::{Page, Picture};
+use ssoxy_webtools::sites::Sites;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use url::Url;
@@ -292,6 +293,23 @@ fn answer(mut conn: TcpStream) {
         "/red.svg" => "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>\
              <rect width='100' height='100' fill='#f00'/></svg>"
             .to_owned(),
+        // An account menu (red, its name fixed outside it), one in a shadow tree (blue) that the
+        // page's own `!important` shows, and a box that is not private (green), under a policy that
+        // allows no inline style.
+        "/private" => "<title>private</title><link rel=stylesheet href=/private.css>\
+             <main>A page with an account menu.</main><div id=who><span></span></div>\
+             <div id=host></div><div id=kept></div><script src=/private.js></script>"
+            .to_owned(),
+        "/private.css" => "body{margin:0;background:#fff}div{position:absolute;top:0;width:200px;\
+             height:100px}#who{left:0;background:#f00}#who span{position:fixed;left:0;top:300px;\
+             width:200px;height:100px;background:#f00;visibility:visible;opacity:1}\
+             #host{left:300px}#kept{left:600px;background:#0f0}"
+            .to_owned(),
+        "/private.js" => "const root = document.getElementById('host').attachShadow({mode: 'open'}); \
+             const sheet = new CSSStyleSheet(); sheet.replaceSync('.city{width:200px;height:100px;\
+             background:#00f;opacity:1!important}'); root.adoptedStyleSheets = [sheet]; \
+             const d = document.createElement('div'); d.className = 'city'; root.append(d);"
+            .to_owned(),
         // A page that moves on to `/dark` once it has loaded.
         "/hop" => "<title>hop</title><script>location.replace('/dark')</script>".to_owned(),
         _ => "<title>none</title>".to_owned(),
@@ -300,11 +318,17 @@ fn answer(mut conn: TcpStream) {
         "image/svg+xml"
     } else if path.ends_with(".css") {
         "text/css"
+    } else if path.ends_with(".js") {
+        "text/javascript"
     } else {
         "text/html"
     };
+    let csp = match path.as_str() {
+        "/private" => "Content-Security-Policy: style-src 'self'; script-src 'self'\r\n",
+        _ => "",
+    };
     let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{csp}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let _ = conn.write_all(reply.as_bytes());
@@ -615,6 +639,34 @@ async fn a_picture_of_the_window_an_element_and_the_whole_page() {
         let page = take("/frame", themed(theme)).await;
         let got = at(&pixels(&shot(&page).data), 300, 200);
         assert_eq!(got, box_, "{theme:?}: the frame's box");
+    }
+
+    // What a site file marks `private` is blank, in the document and in a shadow tree, what is
+    // fixed outside it too; everything else stays where it was. Not so with `show_private`.
+    let file = r##"{"entries": [{"id": "lab", "name": "Lab", "kind": "shop",
+        "url": "http://127.0.0.1/{query}", "each": "li", "private": ["#who", ".city"]}]}"##;
+    let private = std::sync::Arc::new(Sites::parse(file).unwrap().private());
+    for (private, show) in [(private.clone(), false), (Default::default(), true)] {
+        let load = Load {
+            shoot: Some(Box::new(Shoot::default())),
+            private,
+            isolated: true,
+            ..Load::default()
+        };
+        let page = browser.open(&url("/private"), load).await.unwrap();
+        let px = pixels(&shot(&page).data);
+        let (account, fixed, city, kept) = (
+            at(&px, 100, 50),
+            at(&px, 100, 350),
+            at(&px, 400, 50),
+            at(&px, 700, 50),
+        );
+        let blue = [0, 0, 255];
+        let want = match show {
+            true => (red, red, blue, green),
+            false => (white, white, white, green),
+        };
+        assert_eq!((account, fixed, city, kept), want, "show: {show}");
     }
 
     browser.shutdown().await;

@@ -16,7 +16,7 @@ pub type Actions = BTreeMap<String, Action>;
 /// The most items one site may be acted on per day, whatever a recipe asks for.
 pub const PER_DAY_MAX: u32 = 50;
 /// The pseudo-classes dom_query adds to CSS, which a browser's querySelector rejects.
-const DOM_QUERY_ONLY: [&str; 3] = [":has-text(", ":contains(", ":only-text"];
+pub(crate) const DOM_QUERY_ONLY: [&str; 3] = [":has-text(", ":contains(", ":only-text"];
 /// Items per site per day when a recipe doesn't say.
 pub const PER_DAY: u32 = 20;
 /// The least time between two clicks on one site, whatever a recipe asks for.

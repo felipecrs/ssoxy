@@ -1333,6 +1333,14 @@
           ],
           "description": "For a `stay`: how to read a place's own page, which a result's `url` opens."
         },
+        "private": {
+          "default": [],
+          "description": "CSS selectors of the blocks of its pages that hold who the user is or where they live: the account menu, the delivery address. Their text is left out of what ssoxy reads, and a screenshot leaves them blank, unless the call asks for them (`show_private`). On every page of the `session` hosts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "product": {
           "anyOf": [
             {

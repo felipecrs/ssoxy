@@ -410,6 +410,64 @@ pub(crate) fn remove_page_header_footer(doc: &dom_query::Document) {
     }
 }
 
+/// The blocks of sites' pages that hold the user's name or where they live: each site's
+/// [`private`](crate::sites::Site::private) selectors, on the hosts of its `session`.
+#[derive(Debug, Default)]
+pub struct Private(pub(crate) Vec<(Scope, Vec<String>)>);
+
+impl Private {
+    /// The selectors of what is private on `url`'s page.
+    pub(crate) fn on(&self, url: &Url) -> Vec<&str> {
+        let host = url.host_str().unwrap_or_default();
+        let here = self.0.iter().filter(|(hosts, _)| hosts.allows(host));
+        here.flat_map(|(_, s)| s.iter().map(String::as_str))
+            .collect()
+    }
+
+    /// Takes the text, and the attributes but `class` and `id`, out of what is private in `page`'s
+    /// HTML, so that no reader of it gets them. The elements stay: a signed-in mark or a `ready`
+    /// selector that looks for one still finds it.
+    pub(crate) fn blank(&self, page: &mut Page) {
+        let selectors = self.on(&page.url);
+        // Text that quotes markup is no page to rewrite: `fetch` answers with its body.
+        if selectors.is_empty() || is_text(&page.content_type) {
+            return;
+        }
+        let doc = scripted(&page.html);
+        let found: Vec<_> = selectors
+            .iter()
+            .filter_map(|s| doc.try_select(s))
+            .flat_map(|s| s.nodes().to_vec())
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        for block in found {
+            let below: Vec<_> = block.descendants_it().collect();
+            for n in below.into_iter().chain([block]) {
+                match n.is_element() && !n.has_name("template") {
+                    true => n.retain_attrs(&["class", "id"]),
+                    false => n.remove_from_parent(),
+                }
+            }
+        }
+        // Not `doc.html()`: it escapes what a `noscript` holds, which was read as raw text.
+        use html5ever::serialize::{SerializeOpts, TraversalScope, serialize};
+        let opts = SerializeOpts {
+            scripting_enabled: true,
+            traversal_scope: TraversalScope::IncludeNode,
+            create_missing_parent: false,
+        };
+        let mut html = Vec::new();
+        let root = dom_query::SerializableNodeRef::from(doc.root());
+        page.html = match serialize(&mut html, &root, opts) {
+            Ok(()) => String::from_utf8_lossy(&html).into_owned(),
+            // No page rather than one with the blocks still in it.
+            Err(_) => String::new(),
+        };
+    }
+}
+
 /// [`characters`] of `html`: how much main or article text the captcha test sees.
 pub(crate) fn main_characters(html: &str) -> usize {
     characters(&readable(html))
@@ -839,6 +897,39 @@ mod tests {
     use super::*;
 
     const SPA: &str = "<!doctype html><title>Shop</title><noscript>You need to enable JavaScript to run this app.</noscript><div id=root></div><script type=module src=/app.js></script>";
+
+    /// A private block keeps its elements, so what looks for them still finds them, and none of
+    /// its text or attributes but `class` and `id`. Another host's page is left as it is.
+    #[test]
+    fn a_private_block_keeps_only_its_elements() {
+        let private = Private(vec![(
+            Scope::new(["shop.test".to_owned()]),
+            vec!["#account".to_owned()],
+        )]);
+        let html = "<div id=account aria-label=\"Alex\"><a class=name href=/u/alex title=Alex>\
+                    <img alt=Alex>Alex</a><!--Alex--><template>Alex</template></div><p>Price</p>\
+                    <script>x = {\"a\": \"<b> & </p>\"}</script><noscript><p>&amp;</p></noscript>";
+        let mut page = Page::from_html("https://shop.test/p", html);
+        private.blank(&mut page);
+        assert!(
+            !page.html.contains("Alex") && !page.html.contains("alex"),
+            "{}",
+            page.html
+        );
+        // What a site's results are read from survives the rewrite as it was.
+        for kept in [
+            "Price",
+            r#"x = {"a": "<b> & </p>"}"#,
+            "<noscript><p>&amp;</p></noscript>",
+        ] {
+            assert!(page.html.contains(kept), "{}", page.html);
+        }
+        let doc = scripted(&page.html);
+        assert!(doc.select("#account a.name img").exists(), "{}", page.html);
+        let mut other = Page::from_html("https://other.test/p", html);
+        private.blank(&mut other);
+        assert_eq!(other.html, html);
+    }
 
     #[test]
     fn a_quiet_page_is_loaded_again_in_a_browser_only_when_it_says_it_needs_scripts() {
