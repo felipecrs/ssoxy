@@ -640,7 +640,8 @@ fn authorization_request(url: &Url) -> bool {
 /// shows text of its own without the results, such as "no results for …", is an empty result,
 /// and so is a loading screen that shows any text of its own.
 pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refusal> {
-    let Some(wait) = wait.filter(|_| !found) else {
+    // A page that isn't there never shows what a site waits for.
+    let Some(wait) = wait.filter(|_| !found && !matches!(page.status, 404 | 410)) else {
         return Ok(());
     };
     let doc = scripted(&page.html);
@@ -826,6 +827,22 @@ mod tests {
     use super::*;
 
     const SPA: &str = "<!doctype html><title>Shop</title><noscript>You need to enable JavaScript to run this app.</noscript><div id=root></div><script type=module src=/app.js></script>";
+
+    /// A blank page that waits for a selector is unfinished, unless it isn't there at all (#470).
+    #[test]
+    fn a_page_that_is_not_there_waits_for_nothing() {
+        let page = |status| Page {
+            status,
+            ..Page::from_html("https://shop.test/p/1", "<html><body></body></html>")
+        };
+        assert!(finished(&page(200), false, Some(".price")).is_err());
+        for status in [404, 410] {
+            assert!(
+                finished(&page(status), false, Some(".price")).is_ok(),
+                "{status}"
+            );
+        }
+    }
 
     #[test]
     fn a_quiet_page_is_loaded_again_in_a_browser_only_when_it_says_it_needs_scripts() {

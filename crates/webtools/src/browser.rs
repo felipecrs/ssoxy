@@ -1256,8 +1256,10 @@ fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
 
 /// Why a page read with no session is no answer: a mark takes it for a check, a sign-in, a consent
 /// page or a block, it asks for a password, it shows no text, or the site refused it or failed to
-/// serve it. Each could differ with the user's session, and is theirs to allow (ADR 0066): a 404
-/// too, which a private page answers to a visitor with no session. `None` for an answer.
+/// serve it. Each could differ with the user's session, and is theirs to allow (ADR 0066). A 404
+/// or 410 is an answer: most such pages are just not there, and asking for the site to learn that
+/// is a click for nothing. A private page answers so too, which the failure says (ADR 0094).
+/// `None` for an answer.
 fn questioned(page: &Page, marks: &Marks) -> Option<String> {
     if let Err(refused) = marks.check(page, false) {
         return Some(refused.what().to_owned());
@@ -1266,6 +1268,9 @@ fn questioned(page: &Page, marks: &Marks) -> Option<String> {
     // the site's.
     if !matches!(page.url.scheme(), "http" | "https") {
         return Some("the browser's error page".to_owned());
+    }
+    if matches!(page.status, 404 | 410) {
+        return None;
     }
     // A browser that did not say the status (0) read the page all the same.
     let served =
@@ -3125,9 +3130,9 @@ pub(crate) mod tests {
             assert!(why.contains("needs a browser"), "{why}");
         }
         assert_eq!(hits.load(Ordering::Relaxed), 1);
-        // A private page says it isn't there to a visitor with no session: the user's to allow.
-        let why = b.anonymous(&at(gone), &may).await.unwrap_err();
-        assert_eq!(why.as_deref(), Some("the site answered HTTP 404"));
+        // A page that isn't there is an answer: nobody is asked for a session to learn it (#470).
+        let page = b.anonymous(&at(gone), &may).await.unwrap();
+        assert_eq!((page.status, page.anonymous), (404, true));
     }
 
     /// ADR 0094: a redirect of a read with no session is followed, and never to this machine or
@@ -3190,8 +3195,13 @@ pub(crate) mod tests {
             ..page(0, &text)
         };
         assert!(questioned(&error, &marks).is_some());
+        // Not there is not there: an answer, with a page that says nothing as much as with one.
+        for status in [404, 410] {
+            assert_eq!(questioned(&page(status, &text), &marks), None, "{status}");
+            assert_eq!(questioned(&page(status, ""), &marks), None, "{status}");
+        }
         // Another error status is what the site said to nobody: it may say another to the user.
-        for status in [301, 401, 403, 404, 410, 429, 500] {
+        for status in [301, 401, 403, 429, 500] {
             assert!(
                 questioned(&page(status, &text), &marks).is_some(),
                 "{status}"
@@ -3214,10 +3224,13 @@ pub(crate) mod tests {
             },
             ..Marks::default()
         };
-        assert_eq!(
-            questioned(&page(200, &text), &marks).unwrap(),
-            "a sign-in page"
-        );
+        for status in [200, 404] {
+            assert_eq!(
+                questioned(&page(status, &text), &marks).unwrap(),
+                "a sign-in page",
+                "{status}"
+            );
+        }
     }
 
     #[test]

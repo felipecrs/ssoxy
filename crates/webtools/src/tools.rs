@@ -2972,14 +2972,25 @@ impl<B: Browse> Web<B> {
         let short = crate::page::short(url.as_str());
         let host = page.host().to_owned();
         if matches!(page.status, 404 | 410) {
+            let (to_whom, agent) = match page.anonymous {
+                false => ("", "Check the URL, or `search` for the page.".to_owned()),
+                true => (
+                    " to a visitor without the user's session",
+                    format!(
+                        "Check the URL, or `search` for the page. Some sites answer so to anyone \
+                         signed out: if you expect the page to exist, ask the user to allow {host} \
+                         (`request_access`, or the extension's icon), then call again."
+                    ),
+                ),
+            };
             let f = Failure {
                 status: Some(page.status),
                 ..Failure::new(
                     Code::HttpStatus,
-                    format!("{short} does not exist (HTTP {})", page.status),
+                    format!("{short} does not exist (HTTP {}){to_whom}", page.status),
                 )
                 .host(host.clone())
-                .agent("Check the URL, or `search` for the page.")
+                .agent(agent)
             };
             return Err(f.into());
         }
@@ -6433,6 +6444,32 @@ pub(crate) mod tests {
         let said = got.warnings.join(" ");
         assert!(said.contains("without the user's session"), "{said}");
         assert!(said.contains("allow it"), "{said}");
+    }
+
+    /// ADR 0094: a page that isn't there says so without a click, and how to see it signed in.
+    #[tokio::test]
+    async fn a_404_read_with_no_session_is_the_answer_and_asks_nobody() {
+        let url = "https://gated.example/";
+        let gone = Page {
+            status: 404,
+            ..Page::from_html(url, "<main><p>Not found.</p></main>")
+        };
+        let fake = Fake {
+            anonymous: [("gated.example", gone)].into(),
+            until_allowed: Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        let e = (w.fetch(url, Extract::Auto, 0, 100).await)
+            .err()
+            .expect("it fails");
+        let f = Failure::of(&e);
+        assert_eq!((f.code, f.status), (Code::HttpStatus, Some(404)), "{f}");
+        assert!(f.message.contains("without the user's session"), "{f}");
+        let agent = f.agent.as_deref().unwrap();
+        assert!(agent.contains("`request_access`"), "{agent}");
+        assert!(lock(&w.extension_asks).is_empty());
+        assert_eq!(lock(&w.browser.loads).len(), 1);
     }
 
     /// ADR 0094: a site the catalog reads with the session loads with no session too while the
