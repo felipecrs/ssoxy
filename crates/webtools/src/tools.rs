@@ -145,8 +145,6 @@ const MAX_HOPS: usize = 5;
 const TICK: Duration = Duration::from_secs(10);
 /// The most products `fetch` lists from a page, which may describe hundreds; it says how many.
 const PRODUCTS: usize = 10;
-/// The most it lists when a product's variants are among them: one to pick needs them all.
-const VARIANTS: usize = 50;
 /// The most results or products `search` and `search_site` list per `page`: an engine's first
 /// on each of its pages, and a site's results ten at a time, turning its pages as they run out.
 const RESULTS: usize = 10;
@@ -2796,7 +2794,8 @@ impl<B: Browse> Web<B> {
             let (products, products_total) = match start_index {
                 0 => {
                     let variants = r.products.0.iter().any(|p| p.variant.is_some());
-                    let most = if variants { VARIANTS } else { PRODUCTS };
+                    // To pick a variant takes them all.
+                    let most = if variants { items::ITEMS_MAX } else { PRODUCTS };
                     let (shown, total) = first(&r.products, most);
                     (shown, (!r.products.0.is_empty()).then_some(total))
                 }

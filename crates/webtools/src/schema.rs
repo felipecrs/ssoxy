@@ -55,8 +55,9 @@ pub fn products(doc: &Document) -> Vec<Value> {
         .collect()
 }
 
-/// `p`, a variant of `group`: with the group's name and rating where it has none, and labeled by
-/// its values of the properties the group `variesBy`.
+/// `p`, a variant of `group`: with the group's name and rating where it sells something and has
+/// none, and labeled by its values of the properties the group `variesBy`. A variant sold on
+/// another page is only its `url` there, so it gets no name and isn't listed.
 fn variant(mut p: Value, group: &Value) -> Value {
     let by: Vec<String> = match group.get("variesBy") {
         Some(by) => strings(by)
@@ -68,9 +69,11 @@ fn variant(mut p: Value, group: &Value) -> Value {
             .to_vec(),
     };
     let Some(o) = p.as_object_mut() else { return p };
-    for key in ["name", "aggregateRating"] {
-        if let Some(v) = group.get(key) {
-            o.entry(key).or_insert_with(|| v.clone());
+    if o.contains_key("offers") {
+        for key in ["name", "aggregateRating"] {
+            if let Some(v) = group.get(key) {
+                o.entry(key).or_insert_with(|| v.clone());
+            }
         }
     }
     let options: Vec<_> = by.iter().filter_map(|k| name_of(o.get(k)?)).collect();
