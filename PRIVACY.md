@@ -107,14 +107,17 @@ this computer. Sites you allowed before the extension kept this list are added w
 
 ## What the program reads of your computer
 
-On Windows, the `ssoxy` program that your browser starts for the extension reads whether your
-session is locked, whether the display is off, how long the keyboard and mouse have been idle and
-how busy the processors are, and counts its own page loads under way. On Linux it reads only the
-processors' load and counts the loads; on macOS it only counts them. It reads them when your browser
-doesn't answer a page load in time and when `status` is asked, and never gives them to the
-extension. They go, in that load's error and in `status`, to whatever asked: a command prints them,
-and with `ssoxy mcp` your MCP client gets them and may pass them to its model. ssoxy writes none of
-them to disk or to its log.
+On Windows, the `ssoxy` program that your browser starts for the extension follows whether your
+display is off for as long as it runs, and notes the processors' time counters as each page load or
+action step starts. It reads whether your session is locked and how long the keyboard and mouse have
+been idle when a load or step gets no answer or can't be read, and when `status` is asked. It also
+counts its own page loads under way. On Linux it reads only the processors' counters and counts the
+loads; on macOS it only counts them.
+
+It reports what it saw in two cases only: when your browser doesn't answer a page load or an action
+step in time, and when `status` is asked. The report goes, in that error or in `status`, to whatever
+asked: a command prints it, and with `ssoxy mcp` your MCP client gets it and may pass it to its
+model. None of it goes to the extension, and ssoxy writes none of it to disk or to its log.
 
 ## Where the cookies go
 
