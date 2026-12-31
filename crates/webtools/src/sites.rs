@@ -2359,15 +2359,24 @@ pub fn described(page: &Page) -> (Vec<Item>, Vec<Item>) {
             .or_insert_with(|| page.url.to_string());
         item
     };
-    let mut products: Vec<Item> = schema::products(&doc).iter().map(product).collect();
-    // Past what is kept, each product's first row goes first, so no variant of one takes the
-    // place of another.
+    let mut seen = std::collections::HashSet::new();
+    let mut products: Vec<(bool, Item)> = schema::products(&doc)
+        .iter()
+        .map(|v| {
+            let p = product(v);
+            // A row only splitting adds: a later offer, or a variant at an address already had.
+            let extra = v.get(schema::LATER).is_some()
+                || (p.contains_key("id")
+                    && p.contains_key("title")
+                    && !seen.insert(p.get("url").cloned()));
+            (extra, p)
+        })
+        .collect();
+    // Past what is kept, those go last, so they take no product's place.
     if products.len() > crate::items::ITEMS_MAX {
-        let mut seen = std::collections::HashSet::new();
-        products.sort_by_cached_key(|p| {
-            !(p.contains_key("title") && seen.insert((p.get("url").cloned(), p["title"].clone())))
-        });
+        products.sort_by_key(|(extra, _)| *extra);
     }
+    let products = products.into_iter().map(|(_, p)| p).collect();
     let listed = schema::listed(&doc);
     (products, listed.iter().map(|v| read(v, ARTICLE)).collect())
 }

@@ -28,6 +28,8 @@ pub fn objects(doc: &Document, ty: &str) -> Vec<Value> {
 pub const VARIANT: &str = "ssoxy:variant";
 /// Under which [`products`] tells apart variants that may share a URL.
 pub const ID: &str = "ssoxy:id";
+/// Set by [`products`] on each row of a product's offers after the first.
+pub const LATER: &str = "ssoxy:later";
 
 /// The most offers of one product read apart, far more than are listed: what a page repeats
 /// thousands of times would copy its product as often.
@@ -58,9 +60,15 @@ pub fn products(doc: &Document) -> Vec<Value> {
     // The variants written only in the group a product holds in `isVariantOf`, which the walk
     // stops short of.
     let beside: Vec<Value> = (found.iter())
-        .filter_map(|p| p.get("isVariantOf")?.get("hasVariant"))
-        .flat_map(list)
-        .filter(|v| v.get("offers").is_some())
+        .filter_map(|p| Some((p, p.get("isVariantOf")?.get("hasVariant")?)))
+        .flat_map(|(p, all)| {
+            list(all).iter().filter(move |v| {
+                // The shown product listed again says nothing that it doesn't.
+                let said = v.as_object();
+                v.get("offers").is_some()
+                    && !said.is_some_and(|o| o.iter().all(|(k, x)| p.get(k) == Some(x)))
+            })
+        })
         .cloned()
         .collect();
     (found.into_iter().chain(beside))
@@ -188,6 +196,10 @@ fn apart(mut p: Value) -> Vec<Value> {
     if offers.len() < 2
         || names.len() < offers.len()
         || !READ.iter().all(|&k| p.get(k).is_none_or(small))
+        // An `AggregateOffer`'s `lowPrice` is the only price of offers that have none.
+        || (p.pointer("/offers/lowPrice").is_some()
+            && !(offers.iter())
+                .all(|o| o.get("price").or_else(|| o.get("priceSpecification")).is_some()))
     {
         return vec![p];
     }
@@ -209,7 +221,7 @@ fn apart(mut p: Value) -> Vec<Value> {
             k => READ.contains(&k),
         });
     }
-    let one = |mut offer: Value| {
+    let one = |(at, mut offer): (usize, Value)| {
         if let (Some(o), Some(currency)) = (offer.as_object_mut(), &currency) {
             o.entry("priceCurrency").or_insert_with(|| currency.clone());
         }
@@ -228,11 +240,19 @@ fn apart(mut p: Value) -> Vec<Value> {
             }
             o.insert("offers".into(), offer);
             identify(o);
+            if at > 0 {
+                o.insert(LATER.into(), true.into());
+            }
         }
         p
     };
     // shortcut: past `OFFERS` they go uncounted.
-    offers.into_iter().take(OFFERS).map(one).collect()
+    offers
+        .into_iter()
+        .take(OFFERS)
+        .enumerate()
+        .map(one)
+        .collect()
 }
 
 /// Gives a variant an id of its own, from what tells it apart.
@@ -350,7 +370,10 @@ fn microdata(item: &NodeRef) -> Value {
                 .unwrap_or_else(|| crate::dom::text(prop));
             Value::String(v)
         };
-        for name in names.split_whitespace() {
+        // Each name takes a copy of the value, so a page naming one many times, or a nested item
+        // under two names at every level, would multiply it.
+        let most = if prop.has_attr("itemscope") { 1 } else { 8 };
+        for name in names.split_whitespace().take(most) {
             if !matches!(name, "hasVariant" | "variesBy") {
                 o.entry(name).or_insert_with(|| value.clone());
             } else if let Value::Array(all) =
@@ -412,6 +435,22 @@ mod tests {
             got.iter()
                 .all(|p| p.get("description").is_none() && p.get("review").is_none())
         );
+    }
+
+    #[test]
+    fn microdata_copies_a_value_for_few_names() {
+        let doc = Document::from(
+            r#"<div itemscope itemtype="https://schema.org/ProductGroup">
+                 <div itemprop="hasVariant hasVariant hasVariant" itemscope
+                      itemtype="https://schema.org/Product">
+                   <div itemprop="a b" itemscope><meta itemprop="c d e f g h i j k" content="x">
+                   </div></div></div>"#,
+        );
+        let got = objects(&doc, "ProductGroup");
+        assert_eq!(got[0]["hasVariant"].as_array().unwrap().len(), 1);
+        let variant = &got[0]["hasVariant"][0];
+        assert!(variant.get("a").is_some() && variant.get("b").is_none());
+        assert!(variant["a"].get("j").is_some() && variant["a"].get("k").is_none());
     }
 
     #[test]
