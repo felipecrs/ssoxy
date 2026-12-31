@@ -34,9 +34,9 @@ Two settings decide it, and they are about different things:
   [ADR 0094](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0094-pages-that-need-no-session-never-ask.md)).
   Anything else about such a site fails with `site_not_allowed`, which names the host, the
   click ("Allow") and why it couldn't be read without your session. When ssoxy can't reach the
-  extension, [public pages still load](#with-your-browser-closed), and the rest fail with
-  `extension_not_connected`, with what ssoxy can see: the browsers it is connected in and their
-  extension versions. When the extension runs in more than one browser, `--browser`, the config
+  extension, it fails with `extension_not_connected`, with what ssoxy can see: the browsers it is
+  connected in and their extension versions. While your browser isn't running,
+  [public pages still load](#with-your-browser-closed). When the extension runs in more than one browser, `--browser`, the config
   file's `web.browser` or its `browser` picks one.
   A browser runs background tabs at the lowest priority, so on a busy computer a read could time
   out. On Windows 11 22H2 or later, ssoxy raises your browser's background tabs to normal priority
@@ -377,14 +377,21 @@ machine: then every site you haven't allowed waits for your click, and
 
 ### With your browser closed
 
-When ssoxy can't reach your browser (it is closed, say), or the extension gives a read no answer, a
-`fetch` or a search reads the page as above, with no session, for every site, the ones you allowed
-too ([ADR 0106](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0106-public-pages-load-without-the-browser.md)).
-The answer says so in its `warnings` and in `via` (`"started_by": "ssoxy"`), and isn't kept. A page
-that needs you (a sign-in, a check, a site file with `"sign_in": true` or `"browser": "user"`), an
-action and a probe fail as `extension_not_connected` (or `timed_out`, for a silent extension), with
-why the page couldn't be read without your session. A tab that stalls is not read this way: the
-browser is there, so call again.
+While your browser isn't running (or the extension in it is off), a `fetch` or a search reads the
+page as above, with no session, for every site, the ones you allowed too
+([ADR 0106](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0106-public-pages-load-without-the-browser.md)).
+It does the same when the extension gives a read no answer. The answer says so in its `warnings`
+and in `via` (`"started_by": "ssoxy"`), and isn't kept.
+
+A page that needs you fails as before, with why it couldn't be read without your session: a sign-in,
+a check, a `404` or `410` (a private page answers a stranger so), or a site file with
+`"sign_in": true` or `"browser": "user"`. Actions and probes fail as before too. The code is
+`extension_not_connected`, or for a read that got no answer `timed_out` (the extension hangs) or
+`other` (the browser closed during it).
+
+Two cases are never read this way. A tab that stalls: the browser is there, so call again. Something
+to fix, such as `ssoxy setup` never run, several browsers connected with none chosen, or a browser
+policy that blocks the extension: the error says what to change.
 
 With ssoxy's own browser, only the hosts in your `allow` list load with your session, and a catalog
 entry doesn't change that: its `session` key lists the hosts it uses (by default its `url`'s), and

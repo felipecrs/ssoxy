@@ -19,19 +19,29 @@ that way: the quiet client, or ssoxy's own guarded browser for a page that needs
 the answer only when nothing questions it. Everything else fails as before, with the same code, plus
 why the page couldn't be read without the session. "Can't be asked" is:
 
-- ssoxy can't reach the extension's host (`extension_not_connected`: the browser is closed, the
-  extension is off, several browsers are connected and none was named);
+- ssoxy can't reach the extension's host because the browser isn't running: it is closed, the
+  extension is off, or the chosen browser is closed while another is connected. `ssoxy_extension`
+  already marks these apart (the failures that don't stop a command from starting);
 - the extension or its host gives a read no answer (`no_answer`): the browser closed during it, or it
   hangs. `background.js` ends a read in 35 s and the host waits 45 s, so silence past that is not a
   slow page.
 
-Not covered: a tab that stalled or froze (`read_failed`, `timed_out`). The extension answered, the
-browser works, and a retry after `retry_after_s` reads the user's own page. Reading it signed out
-instead could give other prices for a site they allowed.
+Not covered: a failure that setup or a choice would fix (`ssoxy setup` never ran, a broken host
+registration, a browser policy that blocks the extension, several browsers connected and none
+chosen). Its error says the fix, and a read with no session would hide it for good.
+
+Not covered either: a tab that stalled or froze (`read_failed`, `timed_out`). The extension
+answered, the browser works, and a retry after `retry_after_s` reads the user's own page. Reading it
+signed out instead could give other prices for a site they allowed.
+
+A `404` or `410` on that read fails as without the browser, with the status in the message: a
+private page, such as a private repository, answers a stranger so.
 
 The answer says how it loaded: a warning names the reason, `via.started_by` is `ssoxy`, and the page
-is not kept in the cache. `started_by` is now `ssoxy` for every page read with no session, the quiet
-client's too: it said `user` for those, though the user's browser loaded nothing.
+is not kept in the cache. `started_by` is now `ssoxy` for every page ssoxy loaded itself, the quiet
+client's and a PDF's too. It said `user` for those, though the user's browser loaded nothing, so
+this is a fix to the field's documented meaning, whose browser loaded the pages
+([ADR 0038](0038-one-output-contract.md)).
 
 ## Consequences
 
@@ -39,4 +49,6 @@ client's too: it said `user` for those, though the user's browser loaded nothing
   `web.quiet: false` or a machine proxy keep today's error.
 - An allowed site can be read without the session while the browser is closed. The warning on the
   answer is what tells the agent.
+- A public page that is gone fails as `extension_not_connected` while the browser is closed, not as
+  `http_status`.
 - A hung extension still costs the host's 45 s on each load before the fallback.

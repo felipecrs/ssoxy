@@ -498,7 +498,7 @@ tokio::task_local! {
     /// What the running tool call's answer should tell the agent once: see [`note`].
     static NOTICES: std::cell::RefCell<Vec<String>>;
     /// What loaded the pages of the running tool call, for its answer's `via`: each tier, and
-    /// whether it was ssoxy's own browser with no session, under the extension (ADR 0094).
+    /// whether ssoxy loaded it itself: with no session (ADR 0094, 0106), or by its quiet client.
     static TIERS: std::cell::RefCell<std::collections::BTreeSet<(Tier, bool)>>;
     /// Whether a page of the running load of [`Web::page`] loaded with no session, under the
     /// extension (ADR 0066): such a page is not kept.
@@ -1728,8 +1728,8 @@ impl<B: Browse> Web<B> {
             trace(host, by, &f);
             return Err(f.into());
         }
-        // How the call fails for want of the extension, when the browser can't be asked: a page
-        // that may load with no session is tried that way first (ADR 0106).
+        // Set when the browser can't be asked and the page is read with no session (ADR 0106): how
+        // the call fails if that read gives no answer, and how its warning goes on.
         let mut no_extension = None;
         if via == Via::User
             && let Some(why) = self.browser.unreachable().await
@@ -1739,12 +1739,22 @@ impl<B: Browse> Web<B> {
                 format!("ssoxy can't reach the user's browser to load {host}."),
                 format!("ssoxy can't reach your browser: {why}"),
             );
-            if !load.anonymous {
+            // Only for a browser that isn't running: what `ssoxy setup` or a choice of browser
+            // fixes, the failure says.
+            let closed = match load.anonymous {
+                true => self.browser.closed().await,
+                false => None,
+            };
+            let Some(ask) = closed else {
                 trace(host, by, &f);
                 return Err(f.into());
-            }
+            };
             load.no_extension = true;
-            no_extension = Some(f);
+            let told = format!(
+                "as ssoxy can't reach their browser. If it should show what the user sees signed \
+                 in, call again once they have done this: {ask}."
+            );
+            no_extension = Some((f, told));
         }
         // ssoxy's browser takes the user's session only where a page asks for it.
         let seeds = via == Via::Own && !isolated;
@@ -1784,14 +1794,17 @@ impl<B: Browse> Web<B> {
                         e.downcast_ref::<crate::browser::Unread>()
                             .map(|u| u.1.clone())
                     });
-                    if let Some(want) = &no_extension {
+                    if let Some((want, _)) = &no_extension {
                         // The read with no session was all there was: fail as without it.
                         f = want.clone();
                     } else if load.anonymous && crate::browser::unanswered(&e) {
                         // The browser closed during the read, or the extension hangs: as one
                         // that isn't there (ADR 0106). `anonymous` is only set under `extension`.
                         load.no_extension = true;
-                        no_extension = Some(f.host(host));
+                        let told = "as the ssoxy extension in their browser gave no answer. If it \
+                                    should show what the user sees signed in, ask them to check \
+                                    their browser, then call again.";
+                        no_extension = Some((f.host(host), told.to_owned()));
                         continue;
                     }
                     // The browser has tried this page with no session, if it could: not on every
@@ -1856,8 +1869,10 @@ impl<B: Browse> Web<B> {
                 Tier::Browser if page.anonymous => "a private context of ssoxy's own browser",
                 Tier::Browser => by,
             };
-            // A page read with no session is ssoxy's load, not the user's browser's.
-            let _ = TIERS.try_with(|t| t.borrow_mut().insert((page.tier, page.anonymous)));
+            // A page read with no session is ssoxy's load, not the user's browser's, and so is one
+            // the quiet client fetched, as a PDF is.
+            let own = page.anonymous || page.tier == Tier::Quiet;
+            let _ = TIERS.try_with(|t| t.borrow_mut().insert((page.tier, own)));
             // The quiet tier's response says it needs its scripts (a `<noscript>` that asks for
             // them, an empty app root), and holds no check, sign-in or other refusal. Anything
             // else it said is the answer (ADR 0058).
@@ -1908,28 +1923,38 @@ impl<B: Browse> Web<B> {
             // Read with no session, a page that isn't there is every tool's answer: a reader of
             // results would make none of it, and say nothing (#470).
             if page.anonymous && matches!(page.status, 404 | 410) {
-                let ask = match &no_extension {
-                    None => format!(
-                        "ask the user to allow {host} (`request_access`, or the extension's icon)"
-                    ),
-                    Some(_) => "ask the user to check their browser".to_owned(),
-                };
-                // A redirect of that read may have moved on: the extension refused this host.
-                let f = Failure {
-                    status: Some(page.status),
-                    ..Failure::new(
-                        Code::HttpStatus,
-                        format!(
-                            "{} does not exist (HTTP {}) to a visitor without the user's session",
-                            crate::page::short(given.as_str()),
+                let f = match &no_extension {
+                    // A private page answers a stranger so: with no browser to ask, the call
+                    // fails as without it.
+                    Some((want, _)) => {
+                        let mut f = want.clone();
+                        f.message = format!(
+                            "{}. Without their session the site answered HTTP {}.",
+                            f.message.trim_end_matches('.'),
                             page.status
-                        ),
-                    )
-                    .host(host)
-                    .agent(format!(
-                        "Check the URL, or `search` for the page. Some sites answer so to anyone \
-                         signed out: if you expect the page to exist, {ask}, then call again."
-                    ))
+                        );
+                        f
+                    }
+                    // A redirect of that read may have moved on: the extension refused this host.
+                    None => Failure {
+                        status: Some(page.status),
+                        ..Failure::new(
+                            Code::HttpStatus,
+                            format!(
+                                "{} does not exist (HTTP {}) to a visitor without the user's \
+                                 session",
+                                crate::page::short(given.as_str()),
+                                page.status
+                            ),
+                        )
+                        .host(host)
+                        .agent(format!(
+                            "Check the URL, or `search` for the page. Some sites answer so to \
+                             anyone signed out: if you expect the page to exist, ask the user to \
+                             allow {host} (`request_access`, or the extension's icon), then call \
+                             again."
+                        ))
+                    },
                 };
                 trace(host, by, &f);
                 return Err(f.into());
@@ -1975,23 +2000,15 @@ impl<B: Browse> Web<B> {
                         // Read with no session (ADR 0066, 0094, 0106): the load is not kept, and
                         // the agent is told, with the way to the user's version of the page.
                         let _ = ANONYMOUS.try_with(|a| a.set(true));
-                        let (why, way) = match no_extension.as_ref().map(|f: &Failure| f.code) {
-                            None => (
-                                "it isn't allowed in the ssoxy extension",
-                                "allow it there (the extension's icon, \"Allow\")",
-                            ),
-                            Some(Code::ExtensionNotConnected) => {
-                                ("ssoxy can't reach their browser", "start it")
+                        let told = match &no_extension {
+                            Some((_, told)) => told,
+                            None => {
+                                "as it isn't allowed in the ssoxy extension. If it should show \
+                                 what the user sees signed in, ask them to allow it there (the \
+                                 extension's icon, \"Allow\"), then call again."
                             }
-                            Some(_) => (
-                                "the ssoxy extension in their browser gave no answer",
-                                "check their browser",
-                            ),
                         };
-                        note(format!(
-                            "{host} loaded without the user's session, as {why}. If it should \
-                             show what the user sees signed in, ask them to {way}, then call again."
-                        ));
+                        note(format!("{host} loaded without the user's session, {told}"));
                     }
                     return Ok((got, page));
                 }
@@ -4783,6 +4800,8 @@ pub(crate) mod tests {
         via: Via,
         /// Why the user's browser cannot be reached; reachable when `None`.
         unreachable: Option<String>,
+        /// `unreachable` is for setup or a choice to fix, not a browser that isn't running.
+        misconfigured: bool,
         /// The extension gives each read in the user's browser this answer, an error of its own
         /// `(code, text)`, as when it hangs or a tab stalls.
         says: Option<(&'static str, &'static str)>,
@@ -4997,6 +5016,12 @@ pub(crate) mod tests {
 
         async fn unreachable(&self) -> Option<String> {
             self.unreachable.clone().filter(|_| self.via == Via::User)
+        }
+
+        async fn closed(&self) -> Option<String> {
+            let why = self.unreachable().await;
+            why.filter(|_| !self.misconfigured)
+                .map(|_| "Start Chrome".into())
         }
 
         async fn browser(&self) -> Option<String> {
@@ -10021,6 +10046,7 @@ pub(crate) mod tests {
         assert_eq!(got.via.tiers, [Tier::Quiet]);
         let said = got.warnings.join(" ");
         assert!(said.contains("can't reach their browser"), "{said}");
+        assert!(said.contains("Start Chrome"), "{said}");
         // Not kept: once the browser is back, the user's own load shows.
         fetch().await.unwrap();
         assert_eq!(lock(&w.browser.anonymous_seen).len(), 2);
@@ -10046,6 +10072,56 @@ pub(crate) mod tests {
         let e = w.fetch(url, Extract::Auto, 0, 1000).await.err().unwrap();
         assert_eq!(Failure::of(&e).code, Code::ExtensionNotConnected);
         assert!(lock(&w.browser.anonymous_seen).is_empty());
+        // A private page answers a stranger 404: the browser is still what is missing.
+        let gone = Page {
+            status: 404,
+            ..long("https://long.test/a")
+        };
+        let fake = Fake {
+            unreachable: Some(OFF.into()),
+            anonymous: [("long.test", gone)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let url = "https://long.test/a";
+        let e = w.fetch(url, Extract::Auto, 0, 1000).await.err().unwrap();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::ExtensionNotConnected, "{e:#}");
+        assert!(f.message.contains("answered HTTP 404"), "{f:?}");
+    }
+
+    #[tokio::test]
+    async fn a_setup_or_choice_to_fix_is_not_hidden_by_a_read_with_no_session() {
+        let fake = Fake {
+            unreachable: Some("connected in Chrome and Brave: pick one".into()),
+            misconfigured: true,
+            anonymous: public(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let url = "https://long.test/a";
+        let e = w.fetch(url, Extract::Auto, 0, 1000).await.err().unwrap();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::ExtensionNotConnected, "{e:#}");
+        assert!(f.user.is_some_and(|u| u.contains("pick one")));
+        assert!(lock(&w.browser.anonymous_seen).is_empty());
+    }
+
+    /// A PDF under the extension: fetched by the quiet client, so the user's browser loaded none.
+    #[tokio::test]
+    async fn a_page_the_quiet_client_fetched_is_ssoxys_load() {
+        let pdf = Page {
+            tier: Tier::Quiet,
+            ..long("https://long.test/a.pdf")
+        };
+        let fake = Fake {
+            pages: [("long.test", pdf)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let url = "https://long.test/a.pdf";
+        let got = w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+        assert_eq!(got.via.started_by, StartedBy::Ssoxy);
     }
 
     #[tokio::test]

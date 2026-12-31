@@ -424,6 +424,11 @@ pub trait Browse: Send + Sync + 'static {
     /// the extension missing, with what ssoxy can see of it ([`ssoxy_extension::sees`]). Asks
     /// nothing of the user. Never for ssoxy's own browser, which starts with the first page.
     fn unreachable(&self) -> impl Future<Output = Option<String>> + Send;
+    /// What the user does, when [`Browse::unreachable`] is only a browser that isn't running
+    /// ([`ssoxy_extension::not_running`]).
+    fn closed(&self) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
     /// The name of the browser that loads the pages, when ssoxy knows it: its own, or the user's
     /// that the extension answers in.
     fn browser(&self) -> impl Future<Output = Option<String>> + Send;
@@ -553,6 +558,8 @@ const CANARY: &str = "ssoxy-guard.invalid";
 struct Reach {
     /// Why it can't be reached, with what ssoxy can see of it; `None` when it can.
     why: Option<String>,
+    /// What the user does, when `why` is only a browser that isn't running.
+    closed: Option<String>,
     /// The browser it answers in, when that is known.
     browser: Option<String>,
 }
@@ -837,6 +844,7 @@ impl Browser {
             .await
             .unwrap_or_else(|_| Reach {
                 why: Some("ssoxy could not look for the extension".into()),
+                closed: None,
                 browser: None,
             });
         *lock(&self.reach) = Some((Instant::now(), r.clone()));
@@ -1521,7 +1529,9 @@ fn a_file(url: &Url, seen: Option<&Landing>, asked: bool) -> Option<Failure> {
 /// What a look at the extension finds: whether a host listens, and what ssoxy sees of it.
 fn look() -> Reach {
     let up = ssoxy_extension::connected();
-    let why = ssoxy_extension::reachable().err().map(|e| {
+    let failed = ssoxy_extension::reachable().err();
+    let closed = failed.as_ref().and_then(ssoxy_extension::not_running);
+    let why = failed.map(|e| {
         let said = format!("{e:#}");
         format!(
             "{}. {}",
@@ -1535,7 +1545,11 @@ fn look() -> Reach {
             _ => None,
         })
         .map(|b| b.kind().id().to_owned());
-    Reach { why, browser }
+    Reach {
+        why,
+        closed,
+        browser,
+    }
 }
 
 impl Browse for Browser {
@@ -1571,6 +1585,13 @@ impl Browse for Browser {
         match self.via {
             Via::Own => None,
             Via::User => self.reach().await.why,
+        }
+    }
+
+    async fn closed(&self) -> Option<String> {
+        match self.via {
+            Via::Own => None,
+            Via::User => self.reach().await.closed,
         }
     }
 
