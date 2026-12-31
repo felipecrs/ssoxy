@@ -283,11 +283,14 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
 - `SSOXY_E2E_UBUNTU_MIRROR` points the GNOME image at another Ubuntu mirror. On 2026-12-01
   `archive.ubuntu.com` timed out from containers, locally and on GitHub's runners, so CI passes the
   Azure mirror the runner itself uses. That mirror can be slow without failing: on 2026-12-30 and
-  2026-12-31 two runs in `westcentralus` got it at 84 to 360 kB/s, against 10 to 30 MB/s in 25 others,
-  and ran out of the job's 30 minutes
-  ([actions/runner-images#14823](https://github.com/actions/runner-images/issues/14823)). So the
-  image gives the mirror 30 seconds for the package lists and 180 for the packages (3 and 70 at most
-  in those 25 runs), then takes both from `archive.ubuntu.com` instead.
+  2026-12-31 two jobs in `westcentralus` got the package lists at 246 and 362 kB/s and the packages
+  at about 85 and 120 kB/s, and ran out of their 30 minutes
+  ([actions/runner-images#14823](https://github.com/actions/runner-images/issues/14823)). In the 29
+  jobs that passed from 2026-12-29 to 2026-12-31 before this, the lists came at 10 to 29 MB/s and the
+  packages at 4 to 45 MB/s. So the image gives the mirror 30 seconds for the lists and 180 for the
+  packages (3 and 70 at most in those 29), then takes both from `archive.ubuntu.com` instead. The
+  limits hold for any mirror set this way, not only CI's: on a slow link of your own, the image moves
+  to `archive.ubuntu.com` too.
 
 ## The overlay card
 

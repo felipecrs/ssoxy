@@ -7,15 +7,15 @@ ARG UBUNTU_MIRROR
 # A region's Azure mirror can trickle for as long as a job runs, and apt only gives up on a mirror
 # that sends nothing. So the given mirror gets limits (normally the lists take 3 s and the packages
 # 70 s at most), and past one apt takes both from the image's own archive.ubuntu.com instead.
-# No `apt-get update` may follow a download: this base image deletes the downloaded packages after
-# each one (/etc/apt/apt.conf.d/docker-clean).
-# TODO: remove the limits and the fallback once
-# https://github.com/actions/runner-images/issues/14823 is fixed.
+# After a download that finished in time, no `apt-get update` may run before the install: this base
+# image deletes the downloaded packages after each one (/etc/apt/apt.conf.d/docker-clean).
+# TODO: remove the limits and the fallback once the Azure mirror no longer serves slow nodes
+# (https://github.com/actions/runner-images/issues/14823).
 RUN packages='gnome-shell xwayland xdg-desktop-portal xdg-desktop-portal-gnome at-spi2-core dbus-daemon \
               ca-certificates curl fonts-dejavu-core python3-gi gir1.2-atspi-2.0 python3-dbus' \
     && sources=/etc/apt/sources.list.d/ubuntu.sources \
     && if [ -z "$UBUNTU_MIRROR" ]; then apt-get update; else \
-      sed -Ei "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#$UBUNTU_MIRROR#" $sources; \
+      sed -Ei "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#$UBUNTU_MIRROR#" $sources || exit; \
       { timeout 30 apt-get update \
         && timeout 180 apt-get install -y --no-install-recommends --download-only $packages; } \
       || { sed -i "s#$UBUNTU_MIRROR#http://archive.ubuntu.com/ubuntu/#" $sources && apt-get update; }; \
