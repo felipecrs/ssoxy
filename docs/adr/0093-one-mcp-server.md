@@ -104,9 +104,15 @@ a terminal and the API tools a recipe declares stay.
 or command, host and reason in the last 24 hours, so an agent can say what it couldn't read and
 ask for it in one go.
 
-Under the extension it asks the extension whether it may read the address, without opening the
-popup, and only for a host in `allow`: a refused look lists the host under "Requested by ssoxy"
-there, and an agent must not add rows for any address it names.
+Under the extension it asks the extension whether it may read the address, in `allow` or not
+(amended 2026-12-31, issue 468): a page load goes by the browser's permission for the site, so
+`status` that looked only at `allow` told the user ssoxy couldn't use a session it was using. The
+look neither opens the popup nor lists a refusal under "Requested by ssoxy", since an agent must
+not add rows for any address it names: it is a `read` of a tab the extension doesn't keep, with
+`listed: false` ([ADR 0094](0094-pages-that-need-no-session-never-ask.md)), which the extension answers
+`tab_gone` once past its permission check, so no page loads and no new extension release is needed.
+An extension before 0.18.0 ignores `listed` and lists the refusal. The cookie count is asked only
+when that look says yes.
 
 ## Alternatives
 

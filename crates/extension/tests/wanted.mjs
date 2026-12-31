@@ -107,6 +107,43 @@ const action = (opens = () => true) => {
   });
 };
 
+// A wait ssoxy tells the user of brings the browser forward before the popup is tried, which the
+// browser opens only in its active window (ADR 0103). Never without `prompt`, and no more often
+// than the popup.
+{
+  const s = area();
+  const a = action();
+  const seen = [];
+  a.openPopup = async () => void seen.push("popup");
+  const forward = async () => void seen.push("forward");
+  await W.ask(s, "a.example", "a.example", T);
+  await W.nudge(s, a, false, T, forward);
+  assert.deepEqual(seen, [], "no popup, no focus");
+  await W.nudge(s, a, true, T, forward);
+  assert.deepEqual(seen, ["forward", "popup"]);
+  await W.nudge(s, a, true, T + 1000, forward);
+  assert.equal(seen.length, 2, "one opened less than five minutes ago: the focus stays where it is");
+  // A browser with no window to bring forward still tries the popup.
+  await W.nudge(s, a, true, T + W.POPUP_GAP, async () => { throw new Error("No last-focused window"); });
+  assert.equal(seen.at(-1), "popup");
+}
+
+// Neither a popup the browser refuses nor an allowed site gives the focus back before the gap is over.
+{
+  const s = area();
+  const a = action(() => false);
+  let taken = 0;
+  const forward = async () => void taken++;
+  await W.ask(s, "a.example", "a.example", T);
+  await W.nudge(s, a, true, T, forward);
+  await W.nudge(s, a, true, T + 2000, forward);
+  await W.answered(s);
+  await W.nudge(s, a, true, T + 4000, forward);
+  assert.deepEqual([taken, a.tried], [1, 3], "the popup is still tried");
+  await W.nudge(s, a, true, T + W.POPUP_GAP, forward);
+  assert.equal(taken, 2);
+}
+
 // The badge counts the requests and goes with the last one, for every refusal; a title says it too.
 {
   const s = area();
@@ -281,10 +318,14 @@ const action = (opens = () => true) => {
   // What the worker posts to the host.
   const sent = [];
   const port = stub({ postMessage: (m) => sent.push(m) });
+  // The patterns the user allowed, and the windows brought forward.
+  let granted = [];
+  const focused = [];
   const chrome = stub({
     runtime: stub({ getURL: (p) => `chrome-extension://x/${p}`, getManifest: () => ({ version: "0.0.1" }), connectNative: () => port }),
     storage: stub({ session, local: area() }),
-    permissions: stub({ contains: async () => false, getAll: async () => ({ origins: [] }) }),
+    permissions: stub({ contains: async () => granted.length > 0, getAll: async () => ({ origins: granted }) }),
+    windows: stub({ getLastFocused: async () => ({ id: 3 }), update: async (id, o) => void focused.push([id, o.focused]) }),
     declarativeNetRequest: stub({ getSessionRules: async () => [], updateSessionRules: async () => {} }),
     tabs: stub({ TAB_ID_NONE: -1, get: async (id) => ({ id, groupId: -1 }), query: async () => [] }),
     // What the click's scripts answer in the page: the link is there, and it opens LINK.
@@ -355,6 +396,11 @@ const action = (opens = () => true) => {
   // The look ssoxy makes before it tries a page with no session lists nothing (ADR 0094).
   assert.equal((await ctx.readPage("http://q.a.test/", { scope: ["a.test", "*.a.test"], listed: false })).code, "site_not_allowed");
   assert.ok(!(await listed()).some(([host]) => host === "q.a.test"));
+  // `status`'s look (`ssoxy_extension::permitted`) is a read of a tab the worker doesn't keep: past
+  // the permission check it says the tab is gone, and opens none.
+  granted = ["*://s.a.test/*"];
+  assert.equal((await ctx.readPage("http://s.a.test/", { tab: 0, listed: false })).code, "tab_gone");
+  granted = [];
 
   // What the host says of an update is kept for the popup (ADR 0079): the version ssoxy needs, when
   // it says one; nothing, or anything that isn't a version, is no update.
@@ -362,5 +408,15 @@ const action = (opens = () => true) => {
   assert.deepEqual(await hostAfter({ update_extension: "0.13.0" }), { protocol: 2, version: "0.13.0", update: "0.13.0" });
   assert.deepEqual(await hostAfter({}), { protocol: 2, version: "0.13.0", update: null });
   assert.deepEqual(await hostAfter({ update_extension: 5 }), { protocol: 2, version: "0.13.0", update: null });
+
+  // `front` on a refused request brings the browser forward; without it the popup alone is tried.
+  const asked = async (msg) => {
+    await session.remove(W.POPUP);
+    await ctx.request({ type: "cookies", url: "http://c.a.test/", prompt: true, ...msg });
+    await new Promise((r) => setTimeout(r, 20));
+    return focused.splice(0);
+  };
+  assert.deepEqual(await asked({}), []);
+  assert.deepEqual(await asked({ front: true }), [[3, true]]);
 }
 console.log("ok");

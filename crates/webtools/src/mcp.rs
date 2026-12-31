@@ -16,12 +16,13 @@ use crate::tools::{
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationSchema, EnumSchema, ErrorData, GetSkillRequestParams, GetSkillResult, Icon,
-    JsonObject, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ReadResourceRequestParams, ReadResourceResponse,
+    CallToolResult, CancelledNotificationParam, ClientResult, ContentBlock, ElicitRequest,
+    ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema, EnumSchema, ErrorData,
+    GetSkillRequestParams, GetSkillResult, Icon, JsonObject, ListResourcesResult, ListSkillsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ReadResourceRequestParams,
+    ReadResourceResponse, RequestId, ServerRequest,
 };
-use rmcp::service::{ElicitationMode, RequestContext};
+use rmcp::service::{ElicitationMode, PeerRequestOptions, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -49,7 +50,7 @@ pub struct Server<B: Acts + 'static> {
     calls: Arc<std::sync::atomic::AtomicUsize>,
     /// The tasks whose end the host has not read: rmcp keeps a finished one for the host's
     /// `tasks/get` until its time is up, and no other server has it. For [`Server::idle`].
-    unread: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    unread: tasks::Unread,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
     /// What the control tools work with, when they are served ([`Server::with_control`]).
     control: Option<Arc<control::Control>>,
@@ -357,16 +358,47 @@ impl Host {
                 if within.is_zero() {
                     return std::future::pending().await;
                 }
-                match (self.0)
-                    .create_elicitation_with_timeout(params, Some(within))
-                    .await
-                {
+                match self.question(params, within).await {
                     Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
                         std::future::pending().await
                     }
                     got => got.ok(),
                 }
             }
+        }
+    }
+
+    /// `create_elicitation_with_timeout`, which tells the host only when its own timeout ends the
+    /// question: this one is taken back too when the call drops it, as one does the moment the
+    /// site it asks about is allowed, so no dialog stays up for the user to answer.
+    async fn question(
+        &self,
+        params: ElicitRequestParams,
+        within: Duration,
+    ) -> Result<ElicitResult, rmcp::ServiceError> {
+        let request = ServerRequest::ElicitRequest(ElicitRequest::new(params));
+        let options = PeerRequestOptions::with_timeout(within);
+        let handle = self.0.send_request_with_option(request, options).await?;
+        let mut open = Open(Some((self.0.clone(), handle.id.clone())));
+        let got = handle.await_response().await;
+        open.0 = None;
+        match got? {
+            ClientResult::ElicitResult(result) => Ok(result),
+            _ => Err(rmcp::ServiceError::UnexpectedResponse),
+        }
+    }
+}
+
+/// A question the host still shows: dropping it takes it back.
+struct Open(Option<(Peer<RoleServer>, RequestId)>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let runtime = tokio::runtime::Handle::try_current();
+        if let (Some((peer, id)), Ok(runtime)) = (self.0.take(), runtime) {
+            let why = "ssoxy no longer needs an answer".to_owned();
+            let cancelled = CancelledNotificationParam::new(Some(id), Some(why));
+            runtime.spawn(async move { peer.notify_cancelled(cancelled).await });
         }
     }
 }
@@ -693,12 +725,13 @@ impl<B: Acts + 'static> Server<B> {
             }
         }
         slim(&mut tool_router);
+        let unread = tasks::Unread::new(acting.log.path().to_owned());
         Server {
             acting: Arc::new(acting),
             web: Arc::new(web),
             tasks: Default::default(),
             calls: Default::default(),
-            unread: Default::default(),
+            unread,
             tool_router,
             control: None,
             downloads: None,
@@ -725,14 +758,12 @@ impl<B: Acts + 'static> Server<B> {
 
     /// What a replacement would lose, if anything this server holds: a call that is running, a
     /// task that is working or finished with its answer unread by the host, or a plan that waits
-    /// for the user's answer (ADR 0084). A task the host never reads is dropped when rmcp evicts
-    /// it, after its time and as long again.
+    /// for the user's answer (ADR 0084). A task the host never reads is waited for until its time
+    /// limit passes again after it ended.
     fn busy(&self) -> Option<&'static str> {
-        let mut unread = self.unread.lock().expect("unread tasks lock");
-        unread.retain(|id| self.tasks.get_task(id).is_ok());
         if self.calls.load(std::sync::atomic::Ordering::SeqCst) > 0 {
             Some("a call running")
-        } else if !unread.is_empty() {
+        } else if !self.unread.is_empty() {
             Some("a task the host has not read")
         } else if !self.acting.plans.is_empty() {
             Some("an action waiting for your answer")
@@ -1096,18 +1127,9 @@ impl Drop for Running {
 }
 
 impl<B: Acts + 'static> Server<B> {
-    /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
-    /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
-    /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
-    /// search text, no page content.
-    async fn routed(
-        &self,
-        request: rmcp::model::CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
-        let at = jiff::Timestamp::now();
-        let began = std::time::Instant::now();
-        let _running = Running::start(&self.calls);
+    /// What the log says of the call `request` asks for: the host of a `url` and the id of a
+    /// `site`, and nothing else of its arguments.
+    fn named(&self, request: &rmcp::model::CallToolRequestParams) -> tasks::Named {
         let tool = request.name.to_string();
         let arg = |key: &str| {
             let value = request.arguments.as_ref()?.get(key)?;
@@ -1134,6 +1156,22 @@ impl<B: Acts + 'static> Server<B> {
         let tool = known(self.tool_router.has_route(&tool), tool);
         let site =
             arg("site").map(|site| known(self.web.sites().iter().any(|s| s.id == site), site));
+        tasks::Named { tool, host, site }
+    }
+
+    /// Calls the tool `request` names, and writes one `tool` line to the local log when it ends
+    /// (ADR 0044): which tool, for which MCP client, about which host or site, and how it ended.
+    /// Nothing of the arguments but the host of a `url` and the id of a `site`: no query, no
+    /// search text, no page content.
+    async fn routed(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let at = jiff::Timestamp::now();
+        let began = std::time::Instant::now();
+        let _running = Running::start(&self.calls);
+        let tasks::Named { tool, host, site } = self.named(&request);
         // The client names itself, and may say anything: cut.
         let client = context
             .client_info()
@@ -1180,9 +1218,12 @@ impl<B: Acts + 'static> Server<B> {
         .filter(|t| matches!(*t, "quiet" | "browser"))
         .map(str::to_owned)
         .collect();
+        // Set once the call turned into a task, which may be while it ran.
+        let task = tasks::TASK.try_with(|t| t.task_id()).ok().flatten();
         let line = ssoxy_core::log::Tool {
             at,
             tool: &tool,
+            task: task.as_deref(),
             client: client.as_deref(),
             host,
             site: site.as_deref(),
@@ -1258,10 +1299,7 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
     ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
         let task = self.tasks.get_task(&request.task_id)?;
         if task.status().is_terminal() {
-            self.unread
-                .lock()
-                .expect("unread tasks lock")
-                .remove(&request.task_id);
+            self.unread.read(&request.task_id);
         }
         Ok(rmcp::model::GetTaskResult::new(task))
     }
@@ -1282,7 +1320,7 @@ impl<B: Acts + 'static> ServerHandler for Server<B> {
         self.tasks.cancel_task(&request.task_id)?;
         // The host gave the task up: it reads no answer, and the call stops (so it is no reason
         // to keep a replacement waiting, ADR 0084).
-        (self.unread.lock().expect("unread tasks lock")).remove(&request.task_id);
+        (self.unread).drop_task(&request.task_id, "the host cancelled it");
         Ok(())
     }
 
@@ -1479,19 +1517,25 @@ mod tests {
                 .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
         }
 
+        async fn on_cancelled(
+            &self,
+            _: CancelledNotificationParam,
+            _: rmcp::service::NotificationContext<rmcp::RoleClient>,
+        ) {
+            self.withdrawn
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
         async fn create_elicitation(
             &self,
             request: ElicitRequestParams,
-            context: rmcp::service::RequestContext<rmcp::RoleClient>,
+            _: rmcp::service::RequestContext<rmcp::RoleClient>,
         ) -> Result<ElicitResult, ErrorData> {
             let ElicitRequestParams::FormElicitationParams { message, .. } = request else {
                 panic!("a form");
             };
             self.asked.lock().unwrap().push(message);
             let Some(action) = self.action.clone() else {
-                context.ct.cancelled().await;
-                self.withdrawn
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 return std::future::pending().await;
             };
             if action == ElicitationAction::Accept {
@@ -1538,6 +1582,8 @@ mod tests {
         let call = rmcp::model::CallToolRequestParams::new(tool)
             .with_arguments(serde_json::from_value(args).unwrap());
         let got = client.call_tool(call).await.unwrap();
+        // What the server sends as the call ends, a question taken back, reaches the host.
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         s.abort();
         got
     }
@@ -1709,6 +1755,23 @@ mod tests {
         );
         assert_eq!(host.asked.lock().unwrap().len(), 1);
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert!(host.withdrawn.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// The user allows the site in the browser with the question still open: the call takes the
+    /// question back, so no dialog stays up for them to answer (#469).
+    #[tokio::test(start_paused = true)]
+    async fn the_question_is_taken_back_once_the_site_is_allowed() {
+        let host = asking(true, None);
+        let allowed = host.allowed.clone();
+        tokio::spawn(async move {
+            // After the question, which waits a while (ADR 0103).
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            allowed.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let got = fetch_unallowed(host.clone()).await;
+        assert_ne!(got.is_error, Some(true), "{got:?}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
         assert!(host.withdrawn.load(std::sync::atomic::Ordering::Relaxed));
     }
 

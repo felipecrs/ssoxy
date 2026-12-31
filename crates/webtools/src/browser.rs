@@ -225,6 +225,9 @@ pub(crate) enum Stopped {
 /// How to load a page and tell that it has its content.
 #[derive(Clone, Debug, Default)]
 pub struct Load {
+    /// Under the extension, the user was just told that the call waits for them: a refusal also
+    /// brings their browser to the front, where its popup opens by itself (ADR 0103).
+    pub front: bool,
     /// A CSS selector that matches once the content is in. Without one, the page is read once
     /// its text stops growing.
     pub ready: Option<String>,
@@ -1173,6 +1176,9 @@ impl Browser {
             // a site read that way (ADR 0094; an older extension lists it).
             extra["prompt"] = json!(false);
             extra["listed"] = json!(false);
+        }
+        if load.front {
+            extra["front"] = json!(true);
         }
         let extra = &extra;
         // A tab on a file puts it in the user's downloads, so where a caller's address leads is

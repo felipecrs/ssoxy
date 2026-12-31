@@ -12,15 +12,18 @@ use crate::sites::Kind;
 use crate::tools::ANSWER_WITHIN;
 use rmcp::RoleServer;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CreateTaskResult, ElicitRequest, ElicitRequestParams,
-    ElicitResult, ErrorData, InputRequest,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CreateTaskResult, ElicitRequest,
+    ElicitRequestParams, ElicitResult, ErrorData, InputRequest,
 };
 use rmcp::service::RequestContext;
 use rmcp::task_manager::{TaskContext, TaskExit, TaskOptions};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 /// How often the host should poll: as often as ssoxy looks at a page the user is answering.
 const POLL: Duration = Duration::from_secs(2);
@@ -73,6 +76,11 @@ impl Handoff {
         self.task.borrow().is_some()
     }
 
+    /// The task's id, once there is one.
+    pub(super) fn task_id(&self) -> Option<String> {
+        (self.task.borrow().as_ref()).map(|task| task.task_id().to_owned())
+    }
+
     /// Turns the call into a task waiting for `what`, unless it is one: whether it did.
     fn start(&self, what: &str) -> bool {
         let first = self
@@ -101,7 +109,129 @@ impl Handoff {
     }
 }
 
+/// What a log line says of a call: its tool, and the host or site it is about. Never its query or
+/// its page (ADR 0044).
+pub(super) struct Named {
+    pub(super) tool: String,
+    pub(super) host: Option<String>,
+    pub(super) site: Option<String>,
+}
+
+/// The tasks whose result the host has not read: what their `dropped` line says of them if it
+/// never does (ADR 0023).
+#[derive(Clone)]
+pub(super) struct Unread {
+    log: PathBuf,
+    tasks: Arc<Mutex<HashMap<String, Named>>>,
+}
+
+impl Unread {
+    pub(super) fn new(log: PathBuf) -> Unread {
+        Unread {
+            log,
+            tasks: Default::default(),
+        }
+    }
+
+    fn tasks(&self) -> MutexGuard<'_, HashMap<String, Named>> {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.tasks().is_empty()
+    }
+
+    /// The host has read task `id`'s result.
+    pub(super) fn read(&self, id: &str) {
+        self.tasks().remove(id);
+    }
+
+    /// The host won't read task `id`'s result, for `why`, unless it already has.
+    pub(super) fn drop_task(&self, id: &str, why: &str) {
+        let dropped = self.tasks().remove(id);
+        if let Some(named) = dropped {
+            self.log(id, &named, why);
+        }
+    }
+
+    /// Says `why` of task `id`, which the host can still read.
+    fn say(&self, id: &str, why: &str) {
+        if let Some(named) = self.tasks().get(id) {
+            self.log(id, named, why);
+        }
+    }
+
+    fn log(&self, id: &str, named: &Named, why: &str) {
+        let line = ssoxy_core::log::Dropped {
+            at: jiff::Timestamp::now(),
+            tool: &named.tool,
+            task: id,
+            host: named.host.as_deref(),
+            site: named.site.as_deref(),
+            why,
+        };
+        if let Err(e) = line.write(&self.log) {
+            ssoxy_core::eprintln!("ssoxy: could not write the log: {e:#}");
+        }
+    }
+}
+
+/// Held while the server serves: dropped with tasks still unread, it says so of each, since only
+/// this server had their results.
+#[must_use]
+pub(crate) struct UntilEnd(Unread);
+
+impl Drop for UntilEnd {
+    fn drop(&mut self) {
+        let left = std::mem::take(&mut *self.0.tasks());
+        for (id, named) in left {
+            (self.0).log(
+                &id,
+                &named,
+                "the server ended before the host read its result",
+            );
+        }
+    }
+}
+
+/// A task's work: `call` to its end, unless the host cancels it or it is still running at
+/// `deadline`, the limit the task announced. ssoxy holds it to that itself to log it: rmcp would
+/// stop it only at the host's next task request.
+async fn operate(
+    call: impl Future<Output = Result<CallToolResponse, ErrorData>>,
+    task: TaskContext,
+    deadline: Instant,
+    unread: Unread,
+) -> Result<CallToolResult, TaskExit> {
+    // A cancel first: it drops the task's question too, which the call would take for the user's
+    // no.
+    tokio::select! {
+        biased;
+        () = task.cancelled() => Err(TaskExit::Cancelled),
+        got = call => match got {
+            Ok(CallToolResponse::Complete(got)) => Ok(got),
+            Ok(_) => Err(TaskExit::Error(ErrorData::internal_error(
+                "a task's call answered something other than a result",
+                None,
+            ))),
+            Err(e) => Err(TaskExit::Error(e)),
+        },
+        () = tokio::time::sleep_until(deadline) => {
+            unread.say(task.task_id(), "it ran past its time limit and was stopped");
+            Err(TaskExit::Error(ErrorData::internal_error(
+                "task expired: TTL elapsed before completion",
+                None,
+            )))
+        }
+    }
+}
+
 impl<B: Acts + 'static> Server<B> {
+    /// Holds the `dropped` lines of the tasks still unread until the server ends.
+    pub(crate) fn until_end(&self) -> UntilEnd {
+        UntilEnd(self.unread.clone())
+    }
+
     /// How long a task may run and its answer stays: past the longest call. Each page the user
     /// answers in their browser takes up to [`ANSWER_WITHIN`], the question included, and a
     /// search with no engine may meet one at each default engine in turn. One more for the
@@ -125,6 +255,7 @@ impl<B: Acts + 'static> Server<B> {
         // after.
         let cancelled = context.ct.clone();
         let server = self.clone();
+        let named = self.named(&request);
         let mut call =
             Box::pin(TASK.scope(
                 handoff,
@@ -135,30 +266,31 @@ impl<B: Acts + 'static> Server<B> {
             got = &mut call => got,
             () = cancelled.cancelled() => Err(ErrorData::internal_error("cancelled", None)),
             Ok(what) = waits => {
+                let ttl = self.ttl();
                 let options = TaskOptions::new()
-                    .with_ttl_ms(self.ttl().as_millis() as u64)
+                    .with_ttl_ms(ttl.as_millis() as u64)
                     .with_poll_interval_ms(POLL.as_millis() as u64)
                     .with_status_message(what);
+                let deadline = Instant::now() + ttl;
+                // Gone once the task's work ends, however it ends.
+                let (ending, ended) = oneshot::channel::<()>();
+                let unread = self.unread.clone();
                 let task = self.tasks.spawn(options, move |task| {
                     let _ = started.send(Some(task.clone()));
                     Box::pin(async move {
-                        // A cancel first: it drops the task's question too, which the call would
-                        // take for the user's no.
-                        tokio::select! {
-                            biased;
-                            () = task.cancelled() => Err(TaskExit::Cancelled),
-                            got = call => match got {
-                                Ok(CallToolResponse::Complete(got)) => Ok(got),
-                                Ok(_) => Err(TaskExit::Error(ErrorData::internal_error(
-                                    "a task's call answered something other than a result",
-                                    None,
-                                ))),
-                                Err(e) => Err(TaskExit::Error(e)),
-                            },
-                        }
+                        let _ending = ending;
+                        operate(call, task, deadline, unread).await
                     })
                 });
-                (self.unread.lock().expect("unread tasks lock")).insert(task.task_id.clone());
+                let id = task.task_id.clone();
+                self.unread.tasks().insert(id.clone(), named);
+                let unread = self.unread.clone();
+                tokio::spawn(async move {
+                    let _ = ended.await;
+                    // rmcp keeps the result this long from then.
+                    tokio::time::sleep(ttl).await;
+                    unread.drop_task(&id, "the host did not read its result in time");
+                });
                 Ok(CallToolResponse::Task(CreateTaskResult::new(task)))
             }
         }
@@ -169,7 +301,26 @@ impl<B: Acts + 'static> Server<B> {
 mod tests {
     use super::*;
     use crate::mcp::tests::TestHost;
+    use rmcp::model::TaskStatus;
     use serde_json::{Value, json};
+    use std::path::Path;
+
+    /// An empty log of the test's own.
+    fn log_at(name: &str) -> PathBuf {
+        let name = format!("ssoxy-task-{name}-{}.jsonl", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// The log's lines about task `id`.
+    fn about(log: &Path, id: &str) -> Vec<Value> {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        let lines = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        lines.filter(|l| l["task"] == id).collect()
+    }
 
     /// What Claude Code names: form questions and tasks, or `elicitation` as given.
     fn host_with(elicitation: Value) -> Value {
@@ -408,9 +559,89 @@ mod tests {
         let task = host.ask("tools/call", google()).await;
         let id = task["taskId"].as_str().unwrap().to_owned();
         until(&mut host, &id, &["input_required"]).await;
-        assert_eq!(probe.unread.lock().unwrap().len(), 1);
+        assert_eq!(probe.unread.tasks().len(), 1);
         host.ask("tasks/cancel", json!({ "taskId": id })).await;
-        assert!(probe.unread.lock().unwrap().is_empty());
+        assert!(probe.unread.is_empty());
+    }
+
+    /// #462: a task whose result the host never reads leaves a line, and so does its call's,
+    /// which names the task.
+    #[tokio::test(start_paused = true)]
+    async fn a_task_the_host_never_reads_is_logged_with_its_id() {
+        let log = log_at("never-read");
+        let server = Server::new(
+            crate::tools::tests::captcha_web(),
+            crate::tools::actions::Acting::new(log.clone()),
+        );
+        let probe = server.clone();
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+        let url = "https://www.google.com/search?q=secret";
+        let fetch = json!({ "name": "fetch", "arguments": { "url": url } });
+        let task = host.ask("tools/call", fetch).await;
+        let id = task["taskId"].as_str().unwrap().to_owned();
+        // The call ends by itself, and the host never asks for its result.
+        tokio::time::sleep(probe.ttl() * 2).await;
+        let lines = about(&log, &id);
+        let events: Vec<_> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+        assert_eq!(events, ["tool", "dropped"], "{lines:#?}");
+        let dropped = &lines[1];
+        assert_eq!(dropped["tool"], "fetch");
+        assert_eq!(dropped["host"], "www.google.com");
+        assert_eq!(dropped["why"], "the host did not read its result in time");
+        assert!(!std::fs::read_to_string(&log).unwrap().contains("secret"));
+        assert!(probe.busy().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_the_host_cancels_or_the_server_ends_with_is_logged() {
+        let log = log_at("left");
+        for cancel in [true, false] {
+            let server = Server::new(
+                crate::tools::tests::captcha_web(),
+                crate::tools::actions::Acting::new(log.clone()),
+            );
+            let probe = server.clone();
+            let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+            let task = host.ask("tools/call", google()).await;
+            let id = task["taskId"].as_str().unwrap().to_owned();
+            until(&mut host, &id, &["input_required"]).await;
+            let why = if cancel {
+                host.ask("tasks/cancel", json!({ "taskId": id })).await;
+                "the host cancelled it"
+            } else {
+                drop(probe.until_end());
+                "the server ended before the host read its result"
+            };
+            let lines = about(&log, &id);
+            assert_eq!(lines.len(), 1, "{lines:#?}");
+            assert_eq!(lines[0]["why"], why);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_past_its_time_limit_is_stopped_and_logged() {
+        let log = log_at("overrun");
+        let unread = Unread::new(log.clone());
+        let tasks = rmcp::task_manager::TaskManager::new();
+        let limit = Duration::from_secs(60);
+        let deadline = Instant::now() + limit;
+        let left = unread.clone();
+        let task = tasks.spawn(TaskOptions::new(), move |task| {
+            Box::pin(operate(std::future::pending(), task, deadline, left))
+        });
+        let named = Named {
+            tool: "fetch".into(),
+            host: Some("a.test".into()),
+            site: None,
+        };
+        unread.tasks().insert(task.task_id.clone(), named);
+        tokio::time::sleep(limit * 2).await;
+        let status = tasks.get_task(&task.task_id).unwrap().status();
+        assert_eq!(status, TaskStatus::Failed);
+        let why = &about(&log, &task.task_id)[0]["why"];
+        assert_eq!(why, "it ran past its time limit and was stopped");
+        // The host can still read that it failed: a replacement waits for that (ADR 0084).
+        assert!(!unread.is_empty());
     }
 
     #[tokio::test]
