@@ -173,7 +173,12 @@ impl Tab<'_> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let page = self.eval("document.body.innerText").await;
-        panic!("never true: {js}\npage: {page}");
+        // A page stuck on "Checking…" never ran its script: the stub was missing, or a script file
+        // got no good answer (status 0 when the browser got none). This says which.
+        let load = self
+            .eval("({readyState: document.readyState, stub: typeof window.__stub, loaded: performance.getEntriesByType('resource').map((e) => `${e.name.split('/').pop()} ${e.responseStatus}`)})")
+            .await;
+        panic!("never true: {js}\npage: {page}\nload: {load}");
     }
 
     async fn text(&self, selector: &str) -> String {
