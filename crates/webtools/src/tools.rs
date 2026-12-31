@@ -1,9 +1,10 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via, belongs, sent_to};
+use crate::browser::{Browse, Escaped, Gone, Load, Pace, Peek, Scope, Via, belongs, sent_to};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
+use crate::pace;
 use crate::page::{Marks, Page, Private, Refusal, Tier};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
@@ -743,6 +744,8 @@ pub struct Web<B> {
     /// Tabs left open for the user by a call that stopped waiting before they answered, by host
     /// (ADR 0091): the next call takes the tab up again.
     left_open: Mutex<HashMap<String, u64>>,
+    /// What every ssoxy process shares about a host ([`pace`]): [`Web::paced_in`].
+    pace_dir: Option<std::path::PathBuf>,
     /// `--ask never`: no wait for the user in a terminal or a notification (ADR 0049).
     ask_never: bool,
     /// The binary that reads a PDF's text ([`Web::with_pdf_reader`]). `None` reads no PDF.
@@ -872,8 +875,9 @@ pub struct Searched {
     pub results: Vec<Hit>,
     /// How many results the page lists: at least as many as `results` shows.
     pub results_total: usize,
-    /// Default engines left out for want of the user's browser, and why. An engine that failed
-    /// is no entry here: the call fails, and says so (it never goes on to another).
+    /// Default engines left out, and why: for want of the user's browser, or for a while after a
+    /// bot check on one reached the user. An engine that failed is no entry here: the call fails,
+    /// and says so (it never goes on to another).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
     /// ssoxy can't turn this engine's results pages (its definition has no `paging`), so a
@@ -1106,6 +1110,7 @@ impl<B: Browse> Web<B> {
             extension_silent: Mutex::default(),
             extension_told: Mutex::default(),
             left_open: Mutex::default(),
+            pace_dir: None,
             ask_never: false,
             cookies: None,
             attended: false,
@@ -1140,6 +1145,14 @@ impl<B: Browse> Web<B> {
         own.not_allowed = self.not_allowed.clone();
         own.for_user = true;
         self.pictures = Some(Arc::new(own));
+        self
+    }
+
+    /// The folder in which every ssoxy process of this user shares what it knows of a host (ADR
+    /// 0109): a site's `pace`, and the bot checks that reached the user. Without one, neither
+    /// holds past this process.
+    pub fn paced_in(mut self, dir: std::path::PathBuf) -> Self {
+        self.pace_dir = Some(dir);
         self
     }
 
@@ -1296,61 +1309,106 @@ impl<B: Browse> Web<B> {
     /// fails fails the call: ssoxy never goes on to another on its own (ADR 0038).
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
         self.in_call(async {
-            given(query)?;
-            let named = engine.map(|e| vec![e.to_owned()]);
-            let (engines, skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
-            let Some(e) = engines.first() else {
-                let none = "no search engine is defined";
-                return Err(self
-                    .none_chosen(&skipped, none, "no engine can be searched now")
-                    .into());
-            };
-            if page > 1 && e.paging.is_none() {
-                return Ok(Searched {
-                    engine: e.id.clone(),
-                    url: e.url(query, 1)?.into(),
-                    results: Vec::new(),
-                    results_total: 0,
-                    skipped,
-                    one_page: true,
-                    via: self.loaded().await,
-                    warnings: self.warnings(),
-                });
-            }
-            let url = e.url(query, page)?;
-            match self.read(e, &url, query).await {
-                Ok((items, ..)) => {
-                    let (hits, total) = items::hits(items);
-                    Ok(Searched {
-                        engine: e.id.clone(),
-                        url: url.into(),
-                        results: hits[..hits.len().min(RESULTS)].to_vec(),
-                        results_total: total,
-                        skipped,
-                        one_page: false,
-                        via: self.loaded().await,
-                        warnings: self.warnings(),
-                    })
+            match boxed(|| self.search_once(query, engine, page, true)).await {
+                // A check rested the engine while its load waited for a turn: pick again. Once,
+                // and that try gives way to nothing, so no site definition can make this spin.
+                Err(e) if e.is::<pace::Rested>() => {
+                    boxed(|| self.search_once(query, engine, page, false)).await
                 }
-                Err(err) => {
-                    let mut f = Failure::of(&err);
-                    let others: Vec<String> = (self.sites.of(Kind::Search))
-                        .filter(|s| s.id != e.id)
-                        .map(|s| format!("`{}`", s.id))
-                        .collect();
-                    // The agent's to choose, once the user has had their say: ssoxy tries none.
-                    if !others.is_empty() {
-                        let agent = f.agent.take().map(|a| a + " ").unwrap_or_default();
-                        f.agent = Some(format!(
-                            "{agent}Other engines (`engine`): {}.",
-                            others.join(", ")
-                        ));
-                    }
-                    Err(f.into())
-                }
+                got => got,
             }
         })
         .await
+    }
+
+    /// One engine's try at [`Web::search`].
+    async fn search_once(
+        &self,
+        query: &str,
+        engine: Option<&str>,
+        page: u32,
+        may_give_way: bool,
+    ) -> Result<Searched> {
+        given(query)?;
+        let named = engine.map(|e| vec![e.to_owned()]);
+        let (engines, skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
+        let Some(e) = engines.first() else {
+            let none = "no search engine is defined";
+            return Err(self
+                .none_chosen(&skipped, none, "no engine can be searched now")
+                .into());
+        };
+        if page > 1 && e.paging.is_none() {
+            return Ok(Searched {
+                engine: e.id.clone(),
+                url: e.url(query, 1)?.into(),
+                results: Vec::new(),
+                results_total: 0,
+                skipped,
+                one_page: true,
+                via: self.loaded().await,
+                warnings: self.warnings(),
+            });
+        }
+        let url = e.url(query, page)?;
+        let others: Vec<String> = (self.sites.of(Kind::Search))
+            .filter(|s| s.id != e.id)
+            .map(|s| format!("`{}`", s.id))
+            .collect();
+        let others = others.join(", ");
+        // With an engine to go to, a check met while this one's load waits for its turn sends
+        // the search there (ADR 0109). Never from one holding a tab left for the user, which
+        // calling again takes up.
+        let give_way = may_give_way
+            && named.is_none()
+            && (e.host()).is_some_and(|h| !lock(&self.left_open).contains_key(&h))
+            && engines.iter().skip(1).any(|s| self.rests(s).is_none());
+        let load = Load {
+            give_way,
+            ..e.load()
+        };
+        match self.read_as(e, &url, query, load).await {
+            Ok((items, ..)) => {
+                let host = url.host_str().unwrap_or_default();
+                if let Some(left) = self.resting(host).filter(|_| !others.is_empty()) {
+                    note(format!(
+                        "{host} showed the user a bot check lately: prefer another engine \
+                         (`engine`: {others}) for the next {} minutes.",
+                        left.as_secs().div_ceil(60)
+                    ));
+                }
+                let (hits, total) = items::hits(items);
+                Ok(Searched {
+                    engine: e.id.clone(),
+                    url: url.into(),
+                    results: hits[..hits.len().min(RESULTS)].to_vec(),
+                    results_total: total,
+                    skipped,
+                    one_page: false,
+                    via: self.loaded().await,
+                    warnings: self.warnings(),
+                })
+            }
+            Err(err) if err.is::<pace::Rested>() => Err(err),
+            Err(err) => {
+                let mut f = Failure::of(&err);
+                // The agent's to choose, once the user has had their say: ssoxy tries none.
+                if !others.is_empty() {
+                    let agent = f.agent.take().map(|a| a + " ").unwrap_or_default();
+                    f.agent = Some(format!("{agent}Other engines (`engine`): {others}."));
+                }
+                Err(f.into())
+            }
+        }
+    }
+
+    /// The host of `s` and how much longer it rests, when a search that names no engine leaves it
+    /// alone: not one with a tab left for the user, which calling again takes up.
+    fn rests(&self, s: &Site) -> Option<(String, Duration)> {
+        let host = s.host()?;
+        let held = lock(&self.left_open).contains_key(&host);
+        let left = self.resting(&host).filter(|_| !held)?;
+        Some((host, left))
     }
 
     /// The sites of `kind` called `named`, or, with none named, its default sites less those
@@ -1381,7 +1439,41 @@ impl<B: Browse> Web<B> {
                 None => sites.push(s),
             }
         }
+        // A search that names no engine leaves one alone for a while after its bot check reached
+        // the user, while another can be searched (ADR 0109).
+        if kind == Kind::Search && sites.iter().any(|s| self.rests(s).is_none()) {
+            sites.retain(|s| {
+                let Some((host, left)) = self.rests(s) else {
+                    return true;
+                };
+                let why = format!(
+                    "{host} showed the user a bot check lately, so searches that name no \
+                     engine leave it out for {} more minutes.",
+                    left.as_secs().div_ceil(60)
+                );
+                let error = Failure {
+                    retry_after_s: u32::try_from(left.as_secs()).ok(),
+                    ..Failure::new(Code::RateLimited, why)
+                        .host(host)
+                        .agent(format!(
+                            "Use these results. `engine: \"{}\"` searches it anyway, which may \
+                             bring the check back.",
+                            s.id
+                        ))
+                };
+                skipped.push(Skipped {
+                    site: s.id.clone(),
+                    error,
+                });
+                false
+            });
+        }
         Ok((sites, skipped))
+    }
+
+    /// How much longer `host` rests after a bot check on it reached the user ([`pace::resting`]).
+    fn resting(&self, host: &str) -> Option<Duration> {
+        pace::resting(self.pace_dir.as_deref()?, host)
     }
 
     /// The failure of a call that has no site to read: why each was left out, with the code they
@@ -1455,8 +1547,19 @@ impl<B: Browse> Web<B> {
         url: &Url,
         query: &str,
     ) -> Result<(Vec<Item>, Item, Url, bool)> {
+        self.read_as(site, url, query, site.load()).await
+    }
+
+    /// [`Web::read`], loading as `load` says.
+    async fn read_as(
+        &self,
+        site: &Site,
+        url: &Url,
+        query: &str,
+        load: Load,
+    ) -> Result<(Vec<Item>, Item, Url, bool)> {
         let (got, page) = self
-            .visit(url, site.load(), site.browser, |p| {
+            .visit(url, load, site.browser, |p| {
                 match site.read_page(p, query) {
                     Ok(got) => {
                         let found = !got.items.is_empty();
@@ -1532,6 +1635,8 @@ impl<B: Browse> Web<B> {
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = boxed(|| self.visit_as(&at, load.clone(), backend, &read, own.clone(), host));
+            // Only the first load gives way: a redirect hop or a reload is this call's own.
+            load.give_way = false;
             let got = in_time(at.as_str(), Duration::ZERO, got).await;
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
@@ -1590,6 +1695,8 @@ impl<B: Browse> Web<B> {
         }
         // A failure of a load says how the page was loaded, as a result does.
         match got {
+            // For `search`, which picks another engine: no failure of this call.
+            Err(e) if e.is::<pace::Rested>() => Err(e),
             Err(e) => Err(self.loaded_failure(Failure::of(&e)).await.into()),
             got => got,
         }
@@ -1693,6 +1800,8 @@ impl<B: Browse> Web<B> {
                 && !self.sites.owner(url).is_some_and(|s| s.sign_in),
             lookup: may_look_up(acting, backend),
             scope,
+            pace: (self.pace_dir.clone().zip(self.sites.pace(url)))
+                .map(|(dir, gap)| Box::new(Pace { dir, gap })),
             ..load
         };
         let by = by(via, isolated);
@@ -1765,9 +1874,11 @@ impl<B: Browse> Web<B> {
             // Looked at, where it had to be, before this load's tab: not before each one after it.
             let next = load.clone();
             load.vetted = true;
+            // Nor does a later load give way: it is this call's own retry.
+            load.give_way = false;
             // What ssoxy's browser holds before this load: another call's copy may land during it.
             let held = lock(&self.copied).clone();
-            let mut page = match self.browser.open(url, next).await {
+            let mut page = match boxed(|| self.browser.open(url, next)).await {
                 Ok(page) => {
                     // The user allowed it meanwhile: the loads waiting beside this one go on too.
                     if let Some(w) = waiting.take() {
@@ -1775,6 +1886,8 @@ impl<B: Browse> Web<B> {
                     }
                     page
                 }
+                // A check came while this load waited for its turn: for `search` to go elsewhere.
+                Err(e) if e.is::<pace::Rested>() => return Err(e),
                 // The user's browser went on to another site: for `visit` to load.
                 // For `visit_on` to load, which also needs how long the user took to allow this.
                 Err(e) if e.is::<Escaped>() => {
@@ -2673,6 +2786,17 @@ impl<B: Browse> Web<B> {
                 Err(None) => {}
             }
         }
+        // A bot check that reaches the user is logged, and its host rests (ADR 0109). With nobody
+        // to ask, `wait_for_user` shows it to no one.
+        let check = matches!(e, Refusal::Challenge { .. })
+            && (self.attended || ASK.try_with(|_| ()).is_ok());
+        let host = url.host_str().unwrap_or_default();
+        if check {
+            ssoxy_core::log::check(host);
+            if let Some(dir) = &self.pace_dir {
+                pace::checked(dir, host);
+            }
+        }
         let full = tokio::time::Instant::now() + ANSWER_WITHIN;
         let deadline = answer_by().map_or(full, |at| full.min(at));
         let watch = async {
@@ -2692,6 +2816,12 @@ impl<B: Browse> Web<B> {
         let got = self
             .wait_for_user(tab, &what, &waiting, deadline, watch)
             .await;
+        if check && got.is_ok() {
+            note(format!(
+                "The user was asked to pass a bot check on {host} before this page loaded: load \
+                 it less for a while."
+            ));
+        }
         // The call ran out before the user's time did: the tab stays for them, and the next call
         // takes it up (ADR 0091). Only for a wait that ran out, not for a lost tab, nor with
         // nobody to ask.
@@ -4897,6 +5027,10 @@ pub(crate) mod tests {
         bodies: Mutex<Vec<bool>>,
         /// Whether each load asked for the browser in front (`Load::front`).
         fronts: Mutex<Vec<bool>>,
+        /// The gap each load was told to leave (`Load::pace`).
+        paces: Mutex<Vec<Option<Duration>>>,
+        /// A bot check rests the host of each paced load while it waits for its turn.
+        checked_in_line: bool,
         /// What the quiet client gets, with no session, for a site the extension refuses, by
         /// host: for a load that says it may (`Load::anonymous`) and needs no scripts.
         anonymous: HashMap<&'static str, Page>,
@@ -4943,6 +5077,14 @@ pub(crate) mod tests {
             let host = url.host_str().unwrap_or_default();
             if self.hangs.contains(&host) {
                 std::future::pending::<()>().await;
+            }
+            lock(&self.paces).push(load.pace.as_ref().map(|p| p.gap));
+            // As `Browser::slot` does it.
+            if let Some(pace) = load.pace.as_ref().filter(|_| self.checked_in_line) {
+                crate::pace::checked(&pace.dir, host);
+                if load.give_way {
+                    return Err(crate::pace::Rested.into());
+                }
             }
             lock(&self.loads).push((host.to_owned(), self.via));
             lock(&self.vetted).push(load.vetted);
@@ -7778,6 +7920,148 @@ pub(crate) mod tests {
         assert_eq!(loads(&w).len(), 1);
         assert_eq!(*lock(&w.browser.fronted), [1]);
         assert_eq!(*lock(&w.browser.released), [1]);
+    }
+
+    /// ADR 0109: a check the user had to pass is in the answer and the log. Searches that name no
+    /// engine then use another, in every process that shares the pace folder, and Google's pages
+    /// load one at a time over them all.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_check_the_user_passed_searches_use_another_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(ssoxy_core::log::FILE);
+        ssoxy_core::log::record_waits_to(log.clone(), "mcp");
+        let pace = dir.path().join("pace");
+        let w = web_with(Via::User, captcha_then_results())
+            .attended(true)
+            .paced_in(pace.clone());
+        let got = w.search("x", None, 1).await.unwrap();
+        assert_eq!(got.engine, "google");
+        let warnings = got.warnings.join("\n");
+        let prefer = "prefer another engine (`engine`: `bing`, `duckduckgo`)";
+        assert!(
+            warnings.contains("was asked to pass a bot check") && warnings.contains(prefer),
+            "{warnings}"
+        );
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.contains(r#"{"event":"check","at":"#)
+                && logged.contains(r#""host":"www.google.com""#),
+            "{logged}"
+        );
+
+        // Another process of the same user.
+        let results = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let fake = Fake {
+            pages: [
+                ("www.google.com", results),
+                ("www.bing.com", fixture("bing.html", "about:blank")),
+            ]
+            .into(),
+            ..Fake::default()
+        };
+        let other = web_with(Via::User, fake).paced_in(pace);
+        let got = other.search("x", None, 1).await.unwrap();
+        assert_eq!(got.engine, "bing");
+        let [skipped] = &got.skipped[..] else {
+            panic!("{:?}", got.skipped)
+        };
+        assert_eq!(skipped.site, "google");
+        assert_eq!(skipped.error.code, Code::RateLimited);
+        assert!(skipped.error.retry_after_s.unwrap() > 1_700);
+        // Named, it is searched all the same.
+        let got = other.search("x", Some("google"), 1).await.unwrap();
+        assert!(
+            got.warnings.join("\n").contains(prefer),
+            "{:?}",
+            got.warnings
+        );
+    }
+
+    /// A check met while a search waited for its turn sends it on, as one met before would.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_waiting_for_its_turn_gives_way_to_a_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let google = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let fake = Fake {
+            pages: [
+                ("www.google.com", google),
+                ("www.bing.com", fixture("bing.html", "about:blank")),
+            ]
+            .into(),
+            checked_in_line: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).paced_in(dir.path().to_owned());
+        let got = w.search("x", None, 1).await.unwrap();
+        assert_eq!(got.engine, "bing");
+        assert_eq!(got.skipped[0].site, "google");
+        let got = w.search("x", Some("google"), 1).await.unwrap();
+        assert_eq!(got.engine, "google", "a named engine never gives way");
+        // Google's gap reached the browser, and Bing has none.
+        let gap = Some(Duration::from_secs(10));
+        assert_eq!(*lock(&w.browser.paces), [gap, None, gap]);
+    }
+
+    /// Only a call's first load gives way: the page a redirect goes on to is the call's own.
+    #[tokio::test(start_paused = true)]
+    async fn a_redirect_hop_does_not_give_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let google = fixture("google-search.html", "https://www.google.com/search?q=x");
+        // A site outside the catalog, whose tab goes on to Google.
+        let fake = Fake {
+            pages: [
+                ("start.example", google.clone()),
+                ("www.google.com", google),
+            ]
+            .into(),
+            stops: true,
+            checked_in_line: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).paced_in(dir.path().to_owned());
+        let url = Url::parse("https://start.example/").unwrap();
+        let load = Load {
+            give_way: true,
+            ..Load::default()
+        };
+        let got = w.visit(&url, load, Backend::Auto, |_| ((), Ok(true))).await;
+        assert!(got.is_ok(), "{:?}", got.err());
+        let gap = Some(Duration::from_secs(10));
+        assert_eq!(*lock(&w.browser.paces), [None, gap]);
+    }
+
+    /// With every default engine resting, a search that names none still searches the first, one
+    /// check more or not.
+    #[tokio::test(start_paused = true)]
+    async fn with_every_engine_resting_the_first_is_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let google = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let fake = Fake {
+            pages: [("www.google.com", google)].into(),
+            checked_in_line: true,
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).paced_in(dir.path().to_owned());
+        for engine in w.sites.of(Kind::Search) {
+            crate::pace::checked(dir.path(), &engine.host().unwrap());
+        }
+        let got = w.search("x", None, 1).await.unwrap();
+        assert_eq!(got.engine, "google");
+        assert!(got.skipped.is_empty());
+    }
+
+    /// A call told to run again for the tab it left open gets the engine that holds it.
+    #[tokio::test(start_paused = true)]
+    async fn an_engine_with_a_tab_left_for_the_user_is_not_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = web_with(Via::User, captcha_answered_late())
+            .attended(true)
+            .paced_in(dir.path().to_owned());
+        let search = || CALL.scope(a_call(), w.search("x", None, 1));
+        let f = Failure::of(&search().await.err().unwrap());
+        assert!(f.message.contains("left the tab open"), "{f}");
+        let got = search().await.unwrap();
+        assert_eq!(got.engine, "google", "{:?}", got.skipped);
     }
 
     /// The page read once the user has answered a check has its private blocks left out too.

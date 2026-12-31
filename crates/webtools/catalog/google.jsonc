@@ -41,7 +41,11 @@
       // from it: ssoxy's own browser loads it at once (ADR 0081).
       "render": true,
       // Its result links, which forward to any site: never followed with the session.
-      "redirects": ["/goto", "/url"]
+      "redirects": ["/goto", "/url"],
+      // Google asks a browser that searches too much to prove it is not a bot (issue 485). It
+      // documents no threshold, so 10 seconds is a judgment (ADR 0109). It paces every page under
+      // `session_paths`, Google Shopping's too, not Flights or Hotels.
+      "pace": 10
     }
   ]
 }

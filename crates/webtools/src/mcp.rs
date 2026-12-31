@@ -76,8 +76,9 @@ impl<B: Acts + 'static> Clone for Server<B> {
 pub struct SearchArgs {
     /// What to search for, as you would type it into the engine.
     pub query: String,
-    /// An engine's id, from this tool's description. Leave it out to try the default engines in
-    /// turn until one answers.
+    /// An engine's id, from this tool's description. Leave it out for the first default engine
+    /// ssoxy can use now; `skipped` says which it left out, such as one whose bot check reached
+    /// the user lately.
     pub engine: Option<String>,
     /// The results page, from 1.
     #[serde(default = "one")]

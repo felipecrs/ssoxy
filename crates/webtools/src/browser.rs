@@ -325,6 +325,20 @@ pub struct Load {
     /// The blocks to leave out of the page and of its picture, none with `show_private`
     /// (ADR 0105).
     pub private: Arc<crate::page::Private>,
+    /// A search that named no engine: when a bot check rested the host while this load waited for
+    /// its turn, load nothing and fail, so the call picks another engine (ADR 0109). Only a page's
+    /// first load: a later one is the call's own retry.
+    pub give_way: bool,
+    /// For a page of a site that sets a `pace`: what the load waits for (ADR 0109).
+    pub pace: Option<Box<Pace>>,
+}
+
+/// What a load of a paced page waits for: a turn at its host, over every ssoxy process that
+/// shares `dir`, `gap` after the last one ended.
+#[derive(Clone, Debug)]
+pub struct Pace {
+    pub dir: PathBuf,
+    pub gap: Duration,
 }
 
 /// What a picture is of, and its size: [`Load::shoot`]. ssoxy's own browser lays the page out in a
@@ -1040,12 +1054,44 @@ impl Browser {
             .context("ssoxy no longer holds that tab")
     }
 
+    /// A tab's slot for `load` of a page of `host`, with the host's turn when it is paced. Neither
+    /// is waited for while the other is held: a process with no free tab holds up no other
+    /// process, and a load waiting for its turn takes no tab.
+    async fn slot(&self, host: &str, load: &Load) -> Result<Slot> {
+        loop {
+            let tab = Arc::clone(&self.tabs).acquire_owned().await?;
+            let Some(pace) = &load.pace else {
+                return Ok(Slot {
+                    turn: None,
+                    _tab: tab,
+                });
+            };
+            match crate::pace::turn(&pace.dir, host, pace.gap) {
+                Ok(turn) => {
+                    // The check may have come while this waited.
+                    if load.give_way && crate::pace::resting(&pace.dir, host).is_some() {
+                        if let Some(turn) = &turn {
+                            turn.unused();
+                        }
+                        return Err(crate::pace::Rested.into());
+                    }
+                    return Ok(Slot { turn, _tab: tab });
+                }
+                Err(wait) => {
+                    drop(tab);
+                    tokio::time::sleep(wait).await;
+                }
+            }
+        }
+    }
+
     /// [`Browse::open`] once: an [`Escaped`] error when the page left the session's hosts.
     async fn open_once(&self, url: &Url, load: &Load) -> Result<Page> {
-        self.pace(url.host_str().unwrap_or_default()).await;
+        let host = url.host_str().unwrap_or_default();
+        self.pace(host).await;
         // Held by the extension's read too: it loads its tab to the end even when this load is no
-        // longer waited for, and the slot stays taken until then.
-        let tab = Arc::new(Arc::clone(&self.tabs).acquire_owned().await?);
+        // longer waited for, and the slot and the turn stay taken until then.
+        let tab = Arc::new(self.slot(host, load).await?);
         *lock(&self.last_use) = Instant::now();
         let page = match self.via {
             // Nothing to ask the extension: a page with no session, or nothing (ADR 0106).
@@ -1091,6 +1137,7 @@ impl Browser {
                 self.in_own(url, load).await
             }
         };
+        tab.done(&page);
         *lock(&self.last_use) = Instant::now();
         page
     }
@@ -1221,12 +1268,7 @@ impl Browser {
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
     /// it keeps only for a page at one of the marks' stop paths.
-    async fn through_extension(
-        &self,
-        url: &Url,
-        load: &Load,
-        tab: &Arc<OwnedSemaphorePermit>,
-    ) -> Result<Page> {
+    async fn through_extension(&self, url: &Url, load: &Load, tab: &Arc<Slot>) -> Result<Page> {
         let mut extra = json!({ "keep": load.hold });
         if load.anonymous {
             // A page that may load with no session is tried first, and nobody waits for the
@@ -1290,6 +1332,30 @@ impl Browser {
             }
         }
         Ok(page)
+    }
+}
+
+/// A tab's slot and, for a paced page, its host's turn over every ssoxy process (ADR 0109). The
+/// extension's read keeps both until it ends, however long ssoxy waits for it.
+struct Slot {
+    // Declared first, so it ends before the tab is free.
+    turn: Option<crate::pace::Turn>,
+    _tab: OwnedSemaphorePermit,
+}
+
+impl Slot {
+    /// A look the extension refused loaded nothing, so it adds no gap: the call looks again every
+    /// few seconds while the user allows the site. An [`Unread`] one did load: the page was asked
+    /// for with no session.
+    fn done<T>(&self, got: &Result<T>) {
+        let looked_only = |e: &anyhow::Error| {
+            e.downcast_ref::<Unread>().is_none() && Failure::of(e).code == Code::SiteNotAllowed
+        };
+        if let Some(turn) = &self.turn
+            && got.as_ref().is_err_and(looked_only)
+        {
+            turn.unused();
+        }
     }
 }
 
@@ -1574,6 +1640,8 @@ impl Browse for Browser {
                 let load = Load {
                     isolated: true,
                     hold: false,
+                    // The first host's, not the target's.
+                    pace: None,
                     ..load
                 };
                 self.open_once(&to, &load).await
@@ -3133,6 +3201,90 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// A load of a page whose site sets a `pace` of `gap`, shared through `dir`.
+    fn paced(dir: &Path, gap: Duration) -> Load {
+        let pace = Pace {
+            dir: dir.to_owned(),
+            gap,
+        };
+        Load {
+            pace: Some(Box::new(pace)),
+            ..Load::default()
+        }
+    }
+
+    /// ADR 0109: a process waits for its tab and for its turn at a paced host one at a time, both
+    /// stay taken until the read ends, and a check met meanwhile sends a search elsewhere.
+    #[tokio::test]
+    async fn a_turn_and_a_tab_are_not_waited_for_while_the_other_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        let gap = Duration::from_secs(1);
+        let load = paced(dir.path(), gap);
+        // As another process of the user would take it.
+        let theirs = || crate::pace::turn(dir.path(), "a.example", gap);
+        let soon = Duration::from_millis(100);
+
+        // No free tab: this process holds no turn.
+        let busy = b.tabs.clone().acquire_many_owned(TABS as u32).await;
+        let mut ours = Box::pin(b.slot("a.example", &load));
+        assert!(tokio::time::timeout(soon, &mut ours).await.is_err());
+        let turn = theirs().unwrap().unwrap();
+        drop(busy);
+        // Their load is on: this one holds no tab while it waits.
+        assert!(tokio::time::timeout(soon, &mut ours).await.is_err());
+        assert_eq!(b.tabs.available_permits(), TABS);
+        turn.unused();
+        drop(turn);
+        let slot = Arc::new(ours.await.unwrap());
+        assert!(theirs().is_err(), "the turn is this load's");
+
+        // A read no longer waited for keeps both, as the extension's tab still loads.
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let read = holding(slot, move || wait.recv());
+        assert!(tokio::time::timeout(soon, read).await.is_err());
+        assert_eq!(b.tabs.available_permits(), TABS - 1);
+        assert!(theirs().is_err(), "the tab still loads");
+        done.send(()).unwrap();
+        let all = b.tabs.acquire_many(TABS as u32).await.unwrap();
+        assert!(
+            theirs().is_err_and(|left| left > gap / 2),
+            "it left its gap"
+        );
+        drop(all);
+
+        crate::pace::checked(dir.path(), "a.example");
+        let gives_way = Load {
+            give_way: true,
+            ..load.clone()
+        };
+        let got = b.slot("a.example", &gives_way).await;
+        assert!(got.err().is_some_and(|e| e.is::<crate::pace::Rested>()));
+        assert!(theirs().unwrap().is_some(), "it loaded nothing");
+    }
+
+    #[tokio::test]
+    async fn only_a_look_that_loaded_nothing_adds_no_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        let gap = Duration::from_secs(60);
+        let load = paced(dir.path(), gap);
+        let refused = || Failure::new(Code::SiteNotAllowed, "not allowed");
+        let unread = Unread(refused(), "a bot check".to_owned());
+        let cases: [(&str, Result<()>, bool); 3] = [
+            ("a.example", Err(refused().into()), false),
+            ("b.example", Err(unread.into()), true),
+            ("c.example", Ok(()), true),
+        ];
+        for (host, got, gap_kept) in cases {
+            let slot = b.slot(host, &load).await.unwrap();
+            slot.done(&got);
+            drop(slot);
+            let next = crate::pace::turn(dir.path(), host, gap);
+            assert_eq!(next.is_err(), gap_kept, "{host}");
+        }
+    }
+
     #[test]
     fn the_extension_is_asked_for_the_pages_own_request() {
         let load = Load {

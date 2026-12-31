@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use url::Url;
 
 /// The schema editors check a catalog file against (ADR 0039), published with the docs from
@@ -164,6 +165,12 @@ pub struct Site {
     /// like them, and not all.
     #[serde(default)]
     pub render: bool,
+    /// The least seconds between two loads of the site's pages, over every ssoxy process of the
+    /// user, which then load them one at a time: its `session` hosts and, where it lists any, its
+    /// `session_paths`. For a site that asks who loads too much to prove they are not a bot.
+    /// Default: none, and each process leaves 1.5 s between the loads of a host.
+    #[serde(default)]
+    pub pace: Option<u16>,
     /// Searched when the agent names no site of this kind.
     #[serde(default = "yes")]
     pub default: bool,
@@ -1453,6 +1460,19 @@ impl Sites {
             .flat_map(|s| &s.session_paths)
             .peekable();
         listed.peek().is_none() || listed.any(|p| crate::page::under_path(p, url.path()))
+    }
+
+    /// The least time between two loads of `url`'s page over every ssoxy process (ADR 0109): the
+    /// longest `pace` of the sites whose pages it is, by `session` host and `session_paths`.
+    pub fn pace(&self, url: &Url) -> Option<Duration> {
+        let host = url.host_str()?;
+        let has = |s: &&Site| {
+            s.session().iter().any(|p| browser::matches(p, host))
+                && (s.session_paths.is_empty()
+                    || (s.session_paths.iter()).any(|p| crate::page::under_path(p, url.path())))
+        };
+        let secs = self.0.iter().filter(has).filter_map(|s| s.pace).max()?;
+        Some(Duration::from_secs(secs.into()))
     }
 
     /// The site `url` is a product page of.

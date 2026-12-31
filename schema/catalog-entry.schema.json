@@ -1293,6 +1293,17 @@
           ],
           "description": "The official route to the same service, when there is one: said on the catalog page and in the description of each tool."
         },
+        "pace": {
+          "default": null,
+          "description": "The least seconds between two loads of the site's pages, over every ssoxy process of the user, which then load them one at a time: its `session` hosts and, where it lists any, its `session_paths`. For a site that asks who loads too much to prove they are not a bot. Default: none, and each process leaves 1.5 s between the loads of a host.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "page": {
           "additionalProperties": {
             "$ref": "#/definitions/Rules"
