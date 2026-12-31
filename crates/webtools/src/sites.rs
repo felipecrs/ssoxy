@@ -2337,12 +2337,17 @@ pub fn described(page: &Page) -> (Vec<Item>, Vec<Item>) {
             .or_insert_with(|| page.url.to_string());
         item
     };
-    let products = schema::products(&doc);
+    let mut products: Vec<Item> = schema::products(&doc).iter().map(product).collect();
+    // Past what is kept, each product's first row goes first, so no variant of one takes the
+    // place of another.
+    if products.len() > crate::items::ITEMS_MAX {
+        let mut seen = std::collections::HashSet::new();
+        products.sort_by_cached_key(|p| {
+            !(p.contains_key("title") && seen.insert((p.get("url").cloned(), p["title"].clone())))
+        });
+    }
     let listed = schema::listed(&doc);
-    (
-        products.iter().map(product).collect(),
-        listed.iter().map(|v| read(v, ARTICLE)).collect(),
-    )
+    (products, listed.iter().map(|v| read(v, ARTICLE)).collect())
 }
 
 /// The fields of schema.org item `v` at their usual places.

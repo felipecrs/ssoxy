@@ -156,6 +156,10 @@ fn a_store_link_keeps_what_opens() {
             "/kit/p/MLB1#wid=MLB9",
         ),
         ("/kit/p/MLB1#reco_backend=x", "/kit/p/MLB1"),
+        (
+            "/p/MLB1?tracking_id=a&ad_click_id=b&ad_domain=c&ad_position=1&item_id=MLB2#position=2&search_layout=stack&wid=MLB3",
+            "/p/MLB1?item_id=MLB2#wid=MLB3",
+        ),
         // The postal code is the user's own, so it goes though the map then opens without it.
         (
             "/p/MLB1?zip_code=00000000&device_id_variant=y&item_id=MLB2",
@@ -257,10 +261,11 @@ fn a_products_offers_that_say_which_they_are_are_each_a_product() {
     );
     assert!(got.iter().all(|p| p.currency.as_deref() == Some("BRL")));
     // Offers that don't say what tells them apart, as two prices of one product, are one product.
-    // A `sku` alone says nothing either.
+    // A `sku` or `url` alone says nothing either.
     for offers in [
         r#"[{"price": 10}, {"price": 12}]"#,
         r#"[{"sku": "1", "price": 10}, {"sku": "2", "price": 12}]"#,
+        r#"[{"url": "/a", "price": 10}, {"url": "/b", "price": 12}]"#,
     ] {
         assert_eq!(variants(&listed(offers)), [(None, Some(10.0), None, url)]);
     }
@@ -311,6 +316,93 @@ fn the_shown_variant_described_again_is_listed_once() {
     );
     let labels: Vec<_> = got.iter().map(|p| p.variant.as_deref()).collect();
     assert_eq!(labels, [Some("S"), Some("M")]);
+}
+
+#[test]
+fn a_microdata_groups_variants_are_each_a_product() {
+    let variant = |size: &str, price: &str| {
+        format!(
+            r#"<div itemprop="hasVariant" itemscope itemtype="https://schema.org/Product">
+                 <meta itemprop="size" content="{size}"><meta itemprop="color" content="Red">
+                 <div itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+                   <meta itemprop="price" content="{price}"></div></div>"#
+        )
+    };
+    let html = format!(
+        r#"<div itemscope itemtype="https://schema.org/ProductGroup">
+             <h1 itemprop="name">Coat</h1>
+             <link itemprop="variesBy" href="https://schema.org/size">
+             <link itemprop="variesBy" href="https://schema.org/color">{}{}{}</div>"#,
+        variant("S", "10"),
+        variant("M", "11"),
+        variant("L", "12")
+    );
+    let (found, _) = sites::described(&Page::from_html("https://store.example/coat", html));
+    let got = items::products(found, "store", Default::default()).0;
+    let labels: Vec<_> = got.iter().filter_map(|p| p.variant.as_deref()).collect();
+    assert_eq!(labels, ["S, Red", "M, Red", "L, Red"]);
+}
+
+#[test]
+fn a_group_written_inside_or_beside_its_variant() {
+    let labels = |json: &str| {
+        let got = read(json);
+        got.iter()
+            .map(|p| (p.variant.clone().unwrap_or_default(), p.price))
+            .collect::<Vec<_>>()
+    };
+    let row = |label: &str, price: f64| (label.to_owned(), Some(price));
+    // The shown product holds its group, and the group the other variants.
+    assert_eq!(
+        labels(
+            r#"{"@type": "Product", "name": "Coat", "size": "S", "offers": {"price": 10},
+                "isVariantOf": {"@type": "ProductGroup", "variesBy": "size", "hasVariant": [
+                  {"@type": "Product", "name": "Coat", "size": "M", "offers": {"price": 11}},
+                  {"@type": "Product", "name": "Coat", "size": "L", "offers": {"price": 12}}]}}"#
+        ),
+        [row("S", 10.0), row("M", 11.0), row("L", 12.0)]
+    );
+    // The group is named by `@id`, and varies by a property of its own.
+    assert_eq!(
+        labels(
+            r##"[{"@type": "ProductGroup", "@id": "#g", "name": "Plug", "variesBy": "plug"},
+                 {"@type": "Product", "isVariantOf": {"@id": "#g"}, "offers": {"price": 10},
+                  "additionalProperty": [{"name": "plug", "value": "EU"}]},
+                 {"@type": "Product", "isVariantOf": {"@id": "#g"}, "offers": {"price": 12},
+                  "additionalProperty": {"name": "plug", "value": "UK"}}]"##
+        ),
+        [row("EU", 10.0), row("UK", 12.0)]
+    );
+}
+
+#[test]
+fn splitting_loses_no_product() {
+    let titles = |json: &str| {
+        let got = read(json);
+        got.into_iter().map(|p| p.title).collect::<Vec<_>>()
+    };
+    // Beside a warranty or an accessory that splits, at the same address.
+    let warranty = r#"{"@type": "Product", "name": "Warranty", "offers": [
+        {"name": "1 year", "price": 5}, {"name": "2 years", "price": 8}]}"#;
+    let accessory = r#"{"@type": "ProductGroup", "name": "Stand", "variesBy": "color",
+        "hasVariant": [{"@type": "Product", "color": "Black", "offers": {"price": 3}}]}"#;
+    let main = r#"{"@type": "Product", "name": "TV", "offers": {"price": 900}}"#;
+    for (other, name) in [(warranty, "Warranty"), (accessory, "Stand")] {
+        let got = titles(&format!("[{other}, {main}]"));
+        assert!(got.contains(&"TV".to_owned()), "{got:?}");
+        assert!(got.contains(&name.to_owned()), "{got:?}");
+    }
+    // More variants than are kept leave room for the other products.
+    let offers: Vec<_> = (0..150)
+        .map(|i| format!(r#"{{"name": "{i}", "price": 10}}"#))
+        .collect();
+    let many = format!(
+        r#"{{"@type": "Product", "name": "Cable", "offers": [{}]}}"#,
+        offers.join(",")
+    );
+    let got = titles(&format!("[{many}, {main}]"));
+    assert_eq!(got.len(), items::ITEMS_MAX);
+    assert_eq!(got[..2], ["Cable", "TV"]);
 }
 
 /// What a hostile page repeats thousands of times is read without copying it all for each.

@@ -48,16 +48,37 @@ pub fn products(doc: &Document) -> Vec<Value> {
         .filter_map(|(g, said)| Some((g.get("hasVariant")?, said)))
         .flat_map(|(all, said)| list(all).iter().map(move |v| (v.to_string(), said)))
         .collect();
-    objects(doc, "Product")
-        .into_iter()
+    // A variant may name its group by `@id` alone.
+    let by_id: HashMap<&str, &Group> = groups
+        .iter()
+        .zip(&said)
+        .filter_map(|(g, said)| Some((g.get("@id")?.as_str()?, said)))
+        .collect();
+    let found = objects(doc, "Product");
+    // The variants written only in the group a product holds in `isVariantOf`, which the walk
+    // stops short of.
+    let beside: Vec<Value> = (found.iter())
+        .filter_map(|p| p.get("isVariantOf")?.get("hasVariant"))
+        .flat_map(list)
+        .filter(|v| v.get("offers").is_some())
+        .cloned()
+        .collect();
+    (found.into_iter().chain(beside))
         .map(|mut p| {
             if let Some(group) = group_of.get(&p.to_string()) {
                 return variant(p, group);
             }
             // A variant written apart from its group names it in `isVariantOf`.
-            match p.as_object_mut().and_then(|o| o.remove("isVariantOf")) {
-                Some(group) => variant(p, &Group::new(&group)),
-                None => p,
+            let Some(of) = p.as_object_mut().and_then(|o| o.remove("isVariantOf")) else {
+                return p;
+            };
+            match of
+                .get("@id")
+                .and_then(Value::as_str)
+                .and_then(|id| by_id.get(id))
+            {
+                Some(group) => variant(p, group),
+                None => variant(p, &Group::new(&of)),
             }
         })
         .flat_map(apart)
@@ -75,7 +96,6 @@ struct Group {
 
 impl Group {
     fn new(group: &Value) -> Self {
-        let cut = |s: &str| s.chars().take(TAKEN).collect::<String>();
         let by = match group.get("variesBy") {
             Some(by) => strings(by)
                 .take(8)
@@ -90,19 +110,33 @@ impl Group {
         if let Some(name) = group.get("name").and_then(Value::as_str) {
             said.insert("name".into(), cut(name).into());
         }
-        if let Some(rating) = group.get("aggregateRating").and_then(|r| list(r).first()) {
-            let read = ["ratingValue", "ratingCount", "reviewCount"]
-                .into_iter()
-                .filter_map(|k| match rating.get(k)? {
-                    Value::String(s) => Some((k.to_owned(), cut(s).into())),
-                    v @ Value::Number(_) => Some((k.to_owned(), v.clone())),
-                    _ => None,
-                })
-                .collect::<Map<_, _>>();
-            said.insert("aggregateRating".into(), read.into());
+        if let Some(v) = group.get("aggregateRating") {
+            said.insert("aggregateRating".into(), rating(v));
         }
         Self { by, said }
     }
+}
+
+fn cut(s: &str) -> String {
+    s.chars().take(TAKEN).collect()
+}
+
+/// What is read of an `aggregateRating`, cut short, as a copy per offer or variant takes it.
+fn rating(v: &Value) -> Value {
+    let read = ["ratingValue", "ratingCount", "reviewCount"]
+        .into_iter()
+        .filter_map(|k| match list(v).first()?.get(k)? {
+            Value::String(s) => Some((k.to_owned(), cut(s).into())),
+            v @ Value::Number(_) => Some((k.to_owned(), v.clone())),
+            _ => None,
+        })
+        .collect::<Map<_, _>>();
+    read.into()
+}
+
+/// A number, or a text short enough for each offer to take a copy.
+fn small(v: &Value) -> bool {
+    v.is_number() || v.as_str().is_some_and(|s| s.len() <= TAKEN)
 }
 
 /// `p`, a variant of `group`: with the group's name and rating where it sells something and has
@@ -116,7 +150,7 @@ fn variant(mut p: Value, group: &Group) -> Value {
         }
     }
     let options: Vec<_> = (group.by.iter())
-        .filter_map(|k| name_of(o.get(k)?))
+        .filter_map(|k| name_of(o.get(k).or_else(|| additional(o, k))?))
         .collect();
     if !options.is_empty() {
         o.insert(VARIANT.into(), options.join(", ").into());
@@ -125,8 +159,16 @@ fn variant(mut p: Value, group: &Group) -> Value {
     p
 }
 
-/// `p`, or one product per offer when its `offers` lists several that each say which they are, by
-/// a `name` or `url` of its own. A `sku` alone says nothing to a reader.
+/// A property schema.org has no name for, written under `additionalProperty`.
+fn additional<'a>(o: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+    list(o.get("additionalProperty")?)
+        .iter()
+        .find(|p| p.get("name").and_then(Value::as_str) == Some(name))?
+        .get("value")
+}
+
+/// `p`, or one product per offer when its `offers` lists several, each under a `name` of its own.
+/// A `sku` or `url` alone says nothing to a reader.
 fn apart(mut p: Value) -> Vec<Value> {
     let offers = match p.get("offers") {
         Some(Value::Array(all)) => all,
@@ -137,22 +179,36 @@ fn apart(mut p: Value) -> Vec<Value> {
         },
         None => return vec![p],
     };
-    let own = |key: &str| {
-        let values: HashSet<_> = offers.iter().filter_map(|o| o.get(key)?.as_str()).collect();
-        values.len() == offers.len()
-    };
-    if offers.len() < 2 || !["name", "url"].into_iter().any(own) {
+    let names: HashSet<_> = offers
+        .iter()
+        .filter_map(|o| o.get("name")?.as_str())
+        .collect();
+    // What each offer's copy of the product takes of it: any other shape stays one product.
+    const READ: [&str; 5] = ["@id", "name", "sku", "url", VARIANT];
+    if offers.len() < 2
+        || names.len() < offers.len()
+        || !READ.iter().all(|&k| p.get(k).is_none_or(small))
+    {
         return vec![p];
     }
     // Taken out, so that each copy of the product holds only its own offer.
     let Some(mut said) = p.as_object_mut().and_then(|o| o.remove("offers")) else {
         return vec![p];
     };
-    let currency = said.get("priceCurrency").cloned();
+    let currency = said.get("priceCurrency").filter(|c| small(c)).cloned();
     let offers = said.get_mut("offers").map(Value::take).unwrap_or(said);
     let Value::Array(offers) = offers else {
         return vec![p];
     };
+    if let Some(o) = p.as_object_mut() {
+        o.retain(|k, v| match k.as_str() {
+            "aggregateRating" => {
+                *v = rating(v);
+                true
+            }
+            k => READ.contains(&k),
+        });
+    }
     let one = |mut offer: Value| {
         if let (Some(o), Some(currency)) = (offer.as_object_mut(), &currency) {
             o.entry("priceCurrency").or_insert_with(|| currency.clone());
@@ -175,8 +231,7 @@ fn apart(mut p: Value) -> Vec<Value> {
         }
         p
     };
-    // shortcut: past `OFFERS` they go uncounted, and each copy holds the whole product: keep only
-    // what is read, should a page ever make that too much.
+    // shortcut: past `OFFERS` they go uncounted.
     offers.into_iter().take(OFFERS).map(one).collect()
 }
 
@@ -261,7 +316,8 @@ fn is_microdata(node: &NodeRef, ty: &str) -> bool {
 }
 
 /// A microdata item as JSON-LD would write it: each `itemprop` under it (and not under a nested
-/// item) as a key, nested items as objects. The first value of a repeated property wins.
+/// item) as a key, nested items as objects. The first value of a repeated property wins, but a
+/// group's `hasVariant` and `variesBy` are lists.
 fn microdata(item: &NodeRef) -> Value {
     let mut o = Map::new();
     if let Some(t) = item.attr("itemtype") {
@@ -295,7 +351,13 @@ fn microdata(item: &NodeRef) -> Value {
             Value::String(v)
         };
         for name in names.split_whitespace() {
-            o.entry(name).or_insert_with(|| value.clone());
+            if !matches!(name, "hasVariant" | "variesBy") {
+                o.entry(name).or_insert_with(|| value.clone());
+            } else if let Value::Array(all) =
+                o.entry(name).or_insert_with(|| Value::Array(Vec::new()))
+            {
+                all.push(value.clone());
+            }
         }
     }
     Value::Object(o)
@@ -335,6 +397,21 @@ mod tests {
         let got = listed(&doc);
         assert_eq!(got[0]["name"], "A");
         assert_eq!(got[1]["headline"], "B");
+    }
+
+    #[test]
+    fn an_offers_copy_of_its_product_holds_only_what_is_read() {
+        let doc = Document::from(
+            r#"<script type="application/ld+json">{"@type": "Product", "name": "A",
+                 "description": "long", "review": [{"name": "r"}],
+                 "offers": [{"name": "x", "price": 1}, {"name": "y", "price": 2}]}</script>"#,
+        );
+        let got = products(&doc);
+        assert_eq!(got.len(), 2);
+        assert!(
+            got.iter()
+                .all(|p| p.get("description").is_none() && p.get("review").is_none())
+        );
     }
 
     #[test]

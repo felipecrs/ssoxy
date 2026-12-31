@@ -478,11 +478,12 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
 /// where the listing is.
 pub fn products(mut items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
     // A page may describe the variant it shows again, as a product of its own: the variant (with
-    // an `id`) is the one kept.
-    let variants: HashSet<String> = (items.iter().filter(|i| i.contains_key("id")))
-        .filter_map(|i| i.get("url").cloned())
+    // an `id`) is kept, where both URL and title say it is the same.
+    let said = |i: &Item| Some((i.get("url")?.clone(), i.get("title")?.clone()));
+    let variants: HashSet<_> = (items.iter().filter(|i| i.contains_key("id")))
+        .filter_map(said)
         .collect();
-    items.retain(|i| i.contains_key("id") || !i.get("url").is_some_and(|u| variants.contains(u)));
+    items.retain(|i| i.contains_key("id") || !said(i).is_some_and(|s| variants.contains(&s)));
     once(items, |i| product(i, store, how), |p| p.sponsored)
 }
 
