@@ -157,8 +157,8 @@ for one person's use. Respect each site's terms; this is not a crawler. A site w
 [`pace`](/web/sites/) is slower: all your ssoxy processes together load its pages one at a time,
 that many seconds apart, as with Google's search pages (10).
 
-When a bot check reaches you, the answer says so in its `warnings` and [the log](/reference/log/)
-has a `check` line. For the next 30 minutes, a search that names no engine leaves out an engine on
+When a bot check reaches you, [the log](/reference/log/) has a `check` line, and once you pass it
+the answer says so in its `warnings`. For the next 30 minutes, a search that names no engine leaves out an engine on
 that host and uses the next one, and says why in `skipped` (`rate_limited`), in every ssoxy process
 of yours. Naming the engine still searches it, with a warning. When every engine would be left out,
 none is, and neither is one holding a tab ssoxy left open for you, so that calling again takes it
