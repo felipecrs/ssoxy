@@ -118,6 +118,9 @@ buying options"); else `not_read`: ssoxy found no price, and `fetch` on its `url
 `id` (or else URL) are one, and an ad for a listing the results also show on their own gives way to
 that listing, unsponsored, where the listing is: an ad's place on the page is paid for.
 
+A schema.org product's `reviews` is its `ratingCount`, else its `reviewCount`: every rating, not
+only the written ones.
+
 A store that shows two prices now, one paid at once by PIX and one by card or in installments,
 gets both: `price` reads the lower (the PIX price) and `card_price` the other. When a definition
 reads them the other way round, the lower one is still the `price`, and that is the one

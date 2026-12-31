@@ -2306,11 +2306,12 @@ pub(crate) const PRODUCT: &[(&str, &[&str])] = &[
     ("currency", &["/offers/priceCurrency"]),
     ("availability", &["/offers/availability"]),
     ("rating", &["/aggregateRating/ratingValue"]),
+    // Ratings, which every rating is, before the written reviews among them.
     (
         "reviews",
         &[
-            "/aggregateRating/reviewCount",
             "/aggregateRating/ratingCount",
+            "/aggregateRating/reviewCount",
         ],
     ),
     ("seller", &["/offers/seller/name"]),
