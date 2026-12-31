@@ -857,7 +857,7 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     #[tool(
-        description = "A picture of a page, or of one element of it, taken in a browser of ssoxy's own, which has the user's session only once a page of a host in `allow` asked it to sign in (under the `extension` method with no `render`, `warnings` says when the picture has none): to see what the user sees, or to take a chart or a panel. About 1,400 tokens at the default size: read the page with `fetch` when text will do. `format: svg` gives an `<svg>` element as SVG, to restyle or put in a document. Needs a Chromium-based browser installed.",
+        description = "A picture of a page, or of one element of it, taken in a browser of ssoxy's own, which has the user's session only once a page of a host in `allow` asked it to sign in or answered 401 or 403 (under the `extension` method with no `render`, `warnings` says when the picture has none): to see what the user sees, or to take a chart or a panel. About 1,400 tokens at the default size: read the page with `fetch` when text will do. `format: svg` gives an `<svg>` element as SVG, to restyle or put in a document. Needs a Chromium-based browser installed.",
         annotations(
             title = "Screenshot a page",
             read_only_hint = true,
