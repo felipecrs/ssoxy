@@ -107,6 +107,27 @@ const action = (opens = () => true) => {
   });
 };
 
+// A wait ssoxy tells the user of brings the browser forward before the popup is tried, which the
+// browser opens only in its active window (ADR 0103). Never without `prompt`, and no more often
+// than the popup.
+{
+  const s = area();
+  const a = action();
+  const seen = [];
+  a.openPopup = async () => void seen.push("popup");
+  const forward = async () => void seen.push("forward");
+  await W.ask(s, "a.example", "a.example", T);
+  await W.nudge(s, a, false, T, forward);
+  assert.deepEqual(seen, [], "no popup, no focus");
+  await W.nudge(s, a, true, T, forward);
+  assert.deepEqual(seen, ["forward", "popup"]);
+  await W.nudge(s, a, true, T + 1000, forward);
+  assert.equal(seen.length, 2, "one opened less than five minutes ago: the focus stays where it is");
+  // A browser with no window to bring forward still tries the popup.
+  await W.nudge(s, a, true, T + W.POPUP_GAP, async () => { throw new Error("No last-focused window"); });
+  assert.equal(seen.at(-1), "popup");
+}
+
 // The badge counts the requests and goes with the last one, for every refusal; a title says it too.
 {
   const s = area();
@@ -281,12 +302,14 @@ const action = (opens = () => true) => {
   // What the worker posts to the host.
   const sent = [];
   const port = stub({ postMessage: (m) => sent.push(m) });
-  // The patterns the user allowed.
+  // The patterns the user allowed, and the windows brought forward.
   let granted = [];
+  const focused = [];
   const chrome = stub({
     runtime: stub({ getURL: (p) => `chrome-extension://x/${p}`, getManifest: () => ({ version: "0.0.1" }), connectNative: () => port }),
     storage: stub({ session, local: area() }),
     permissions: stub({ contains: async () => granted.length > 0, getAll: async () => ({ origins: granted }) }),
+    windows: stub({ getLastFocused: async () => ({ id: 3 }), update: async (id, o) => void focused.push([id, o.focused]) }),
     declarativeNetRequest: stub({ getSessionRules: async () => [], updateSessionRules: async () => {} }),
     tabs: stub({ TAB_ID_NONE: -1, get: async (id) => ({ id, groupId: -1 }), query: async () => [] }),
     // What the click's scripts answer in the page: the link is there, and it opens LINK.
@@ -369,5 +392,15 @@ const action = (opens = () => true) => {
   assert.deepEqual(await hostAfter({ update_extension: "0.13.0" }), { protocol: 2, version: "0.13.0", update: "0.13.0" });
   assert.deepEqual(await hostAfter({}), { protocol: 2, version: "0.13.0", update: null });
   assert.deepEqual(await hostAfter({ update_extension: 5 }), { protocol: 2, version: "0.13.0", update: null });
+
+  // `front` on a refused request brings the browser forward; without it the popup alone is tried.
+  const asked = async (msg) => {
+    await session.remove(W.POPUP);
+    await ctx.request({ type: "cookies", url: "http://c.a.test/", prompt: true, ...msg });
+    await new Promise((r) => setTimeout(r, 20));
+    return focused.splice(0);
+  };
+  assert.deepEqual(await asked({}), []);
+  assert.deepEqual(await asked({ front: true }), [[3, true]]);
 }
 console.log("ok");

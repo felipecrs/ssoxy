@@ -1,7 +1,9 @@
 # ADR 0061: The extension opens its popup when ssoxy waits for an Allow
 
 Status: accepted (2026-12-12). The badge, the click and the popup opening by itself were tried in
-Brave; Chrome and Edge were not, see "Tried in Brave" and "Not measured". Builds on [ADR 0049](0049-wait-for-the-allow.md), which left
+Brave; Chrome and Edge were not, see "Tried in Brave" and "Not measured". Amended by
+[ADR 0103](0103-two-clicks-to-allow.md) (2026-12-31): a wait that tells the user brings the browser
+forward for the popup. Builds on [ADR 0049](0049-wait-for-the-allow.md), which left
 `chrome.action.openPopup()` out "until someone measures it", on
 [ADR 0030](0030-extension-loads-every-page.md) and [ADR 0040](0040-one-allow-list.md) (the
 extension's per-site permission is the gate no agent can open), on

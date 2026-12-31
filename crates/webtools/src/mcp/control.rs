@@ -22,6 +22,7 @@ use ssoxy_core::ask::Answer;
 use ssoxy_core::limits::Limits;
 use ssoxy_core::log::view::{self, Entries, Filter};
 use ssoxy_core::settings::{Config, Method};
+use ssoxy_extension::Tell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -48,7 +49,7 @@ pub trait Machine: Send + Sync + 'static {
     /// The browsers whose ssoxy extension answers. Blocking.
     fn extensions(&self) -> Vec<ExtensionAt>;
     /// [`ssoxy_extension::may_read`]. Blocking.
-    fn may_read(&self, url: &Url, prompt: bool) -> Result<Option<usize>>;
+    fn may_read(&self, url: &Url, tell: Tell) -> Result<Option<usize>>;
     /// [`ssoxy_extension::permitted`]: the same answer, listing nothing in the popup. Blocking.
     fn permitted(&self, url: &Url) -> Result<bool>;
     /// The user's answer in ssoxy's own dialog, which closes after `wait`; `None` when none can
@@ -71,8 +72,8 @@ impl Machine for Desktop {
             .collect()
     }
 
-    fn may_read(&self, url: &Url, prompt: bool) -> Result<Option<usize>> {
-        ssoxy_extension::may_read(url, prompt)
+    fn may_read(&self, url: &Url, tell: Tell) -> Result<Option<usize>> {
+        ssoxy_extension::may_read(url, tell)
     }
 
     fn permitted(&self, url: &Url) -> Result<bool> {
@@ -592,7 +593,7 @@ impl<B: Acts + 'static> Server<B> {
         // every site before the look that opens it.
         let mut pending = Vec::new();
         for (url, host) in sites {
-            if may_read(control, url, false).await?.is_none() {
+            if may_read(control, url, Tell::Badge).await?.is_none() {
                 pending.push((url.clone(), host.clone()));
             }
         }
@@ -617,8 +618,12 @@ impl<B: Acts + 'static> Server<B> {
             ))
             .into()
         };
-        may_read(control, &first, true).await?;
-        if !control.attended && ASK.try_with(|_| ()).is_err() {
+        // The popup opens by itself, with the browser brought forward for somebody who is there to
+        // click (ADR 0103).
+        let here = control.attended || ASK.try_with(|_| ()).is_ok();
+        let tell = if here { Tell::Front } else { Tell::Popup };
+        may_read(control, &first, tell).await?;
+        if !here {
             return Err(cant(
                 "isn't allowed there, and nobody is here to click",
                 &pending,
@@ -639,7 +644,7 @@ impl<B: Acts + 'static> Server<B> {
             tokio::time::sleep(POLL).await;
             let mut left = Vec::new();
             for (url, host) in pending {
-                if may_read(control, &url, false).await?.is_none() {
+                if may_read(control, &url, Tell::Badge).await?.is_none() {
                     left.push((url, host));
                 }
             }
@@ -682,9 +687,9 @@ fn unanswered(hosts: &[String]) -> anyhow::Error {
 }
 
 /// [`Machine::may_read`] off the async runtime.
-async fn may_read(control: &Arc<Control>, url: &Url, prompt: bool) -> Result<Option<usize>> {
+async fn may_read(control: &Arc<Control>, url: &Url, tell: Tell) -> Result<Option<usize>> {
     let (machine, url) = (control.machine.clone(), url.clone());
-    in_time(move || machine.may_read(&url, prompt)).await
+    in_time(move || machine.may_read(&url, tell)).await
 }
 
 /// How long an exchange with the extension that starts as the call's time ends may still take.
@@ -788,7 +793,7 @@ fn report(
         if extension && extensions.as_ref().is_some_and(|e| !e.is_empty()) {
             asked = control.machine.permitted(&url).and_then(|may| {
                 let cookies = match may {
-                    true => control.machine.may_read(&url, false)?,
+                    true => control.machine.may_read(&url, Tell::Badge)?,
                     false => None,
                 };
                 Ok((Some(may), cookies))
@@ -867,7 +872,7 @@ pub(super) mod tests {
     struct Browser {
         clicks: bool,
         clicked: AtomicBool,
-        looks: Mutex<Vec<bool>>,
+        looks: Mutex<Vec<Tell>>,
         /// What its dialog answers; `None`: no dialog can show.
         dialog: Option<Answer>,
     }
@@ -881,10 +886,10 @@ pub(super) mod tests {
             }]
         }
 
-        fn may_read(&self, _: &Url, prompt: bool) -> Result<Option<usize>> {
-            self.looks.lock().unwrap().push(prompt);
+        fn may_read(&self, _: &Url, tell: Tell) -> Result<Option<usize>> {
+            self.looks.lock().unwrap().push(tell);
             let found = self.clicked.load(Ordering::SeqCst).then_some(2);
-            if prompt && self.clicks {
+            if tell != Tell::Badge && self.clicks {
                 self.clicked.store(true, Ordering::SeqCst);
             }
             Ok(found)
@@ -1056,8 +1061,10 @@ pub(super) mod tests {
             json!({ "hosts": ["a.test"], "added": [] }),
             "{got}"
         );
-        // A look that lists the site, the one that may open the popup, then quiet ones.
-        assert_eq!(*browser.looks.lock().unwrap(), [false, true, false]);
+        // A look that lists the site, the one that brings the browser forward with its popup, then
+        // quiet ones.
+        let looks = [Tell::Badge, Tell::Front, Tell::Badge];
+        assert_eq!(*browser.looks.lock().unwrap(), looks);
     }
 
     /// A page load goes by the extension's permission, so `status` says what it is for a host that
