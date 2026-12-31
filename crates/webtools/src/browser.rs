@@ -4923,6 +4923,7 @@ pub(crate) mod tests {
                 code: code.into(),
                 message: message.into(),
                 what: "read the page".into(),
+                computer: None,
             })
         };
         // Any wording: the code decides.

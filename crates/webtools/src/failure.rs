@@ -2,6 +2,7 @@
 //! branch on, what the agent can do now, and what to ask the user.
 use crate::page::Refusal;
 use serde::Serialize;
+use ssoxy_extension::Computer;
 
 /// A failure, as every tool reports it: the `error` of a tool's answer, and of a store in
 /// `search_products`.
@@ -104,6 +105,29 @@ impl Failure {
                  once, or use another source.",
             )
         }
+    }
+
+    /// With what ssoxy saw of the computer (ADR 0107), when something stands out. A locked
+    /// session or a display off means nobody is looking: a page load that timed out is then the
+    /// user's to wait for, not to try again.
+    pub fn seeing(mut self, computer: Option<Computer>) -> Failure {
+        let Some((computer, said)) = computer.and_then(|c| Some((c, c.notable()?))) else {
+            return self;
+        };
+        self.message = format!("{} What ssoxy sees: {said}.", stop(&self.message));
+        if self.code == Code::TimedOut && computer.away() {
+            self.retry_after_s = None;
+            self.agent = Some(format!(
+                "{SEE_USER}, then call again. Don't try again or switch sources before they \
+                 answer: nobody seems to be at the computer."
+            ));
+            self.user = Some(
+                "a page didn't load in time, and nobody seemed to be at your computer: unlock it \
+                 or wake its screen, then ask again."
+                    .to_owned(),
+            );
+        }
+        self
     }
 
     /// Marks the refusal as one for a site `host` sent the browser on to.
@@ -308,7 +332,7 @@ fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
         )
         .agent("Ask the user (see `user`) to check the browser, then call again.")
         .user("is your browser still open and responding, with the ssoxy extension on?");
-        return Some(f);
+        return Some(f.seeing(lost.computer));
     }
     // `no_answer` also covers a host that died or hung up (`ssoxy_extension`'s `lost`): only the
     // words of a timeout say "did not answer".
@@ -316,7 +340,7 @@ fn no_answer(cause: &(dyn std::error::Error + 'static)) -> Option<Failure> {
     let stalled =
         lost.code == "read_failed" && TAB_STALLED.iter().any(|said| lost.message.contains(said));
     (lost.what == "read the page" && (late || stalled))
-        .then(|| Failure::timed_out(lost.to_string()))
+        .then(|| Failure::timed_out(lost.to_string()).seeing(lost.computer))
 }
 
 /// How `agent` points at `user` in the structured answer, which plain text says in place.
@@ -556,6 +580,33 @@ mod tests {
         assert_eq!(serde_json::to_value(&hop).unwrap()["hop"], true);
         let e = anyhow::Error::from(crate::browser::Hop(hop)).context("loading");
         assert!(Failure::of(&e).hop);
+    }
+
+    /// A timed-out read says what ssoxy saw, and waits for the user when nobody is there: not
+    /// for a busy computer alone, and not at all when nothing stands out.
+    #[test]
+    fn a_timed_out_read_says_what_was_seen_and_waits_for_an_absent_user() {
+        let plain = Failure::timed_out("late");
+        let seeing = |computer| Failure::timed_out("late").seeing(Some(computer));
+        assert_eq!(Failure::timed_out("late").seeing(None), plain);
+        assert_eq!(seeing(Computer::default()), plain);
+        let busy = seeing(Computer {
+            cpu_percent: Some(100),
+            ..Computer::default()
+        });
+        assert_eq!(busy.message, "late. What ssoxy sees: the CPU 100% busy.");
+        assert_eq!((busy.retry_after_s, &busy.agent), (Some(10), &plain.agent));
+        let locked = seeing(Computer {
+            locked: Some(true),
+            ..Computer::default()
+        });
+        assert_eq!(locked.retry_after_s, None);
+        let text = locked.to_string();
+        assert!(
+            text.starts_with("late. What ssoxy sees: the session is locked. Ask the user: ")
+                && text.contains("Then call again. Don't try again or switch sources"),
+            "{text}"
+        );
     }
 
     #[test]

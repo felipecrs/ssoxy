@@ -1627,7 +1627,7 @@ impl<B: Browse> Web<B> {
         let got = loop {
             let host = granted.as_ref().map(|g: &Granted| g.host.as_str());
             let got = boxed(|| self.visit_as(&at, load.clone(), backend, &read, own.clone(), host));
-            let got = in_time(at.as_str(), got).await;
+            let got = in_time(at.as_str(), Duration::ZERO, got).await;
             // The user's browser went on to another site: its target loads as a page of its own,
             // which needs the user's permission of its own (ADR 0030).
             let went = (got.as_ref().err())
@@ -3211,7 +3211,8 @@ impl<B: Browse> Web<B> {
         // The call that loads it may have more time than this one, or none set.
         // shortcut: one that joined late gets the loader's `timed_out` with time of its own left;
         // it loads anew when called again.
-        in_time(&key.0, async { got.await.clone().map_err(Into::into) }).await
+        let got = async { got.await.clone().map_err(Into::into) };
+        in_time(&key.0, SHARED_GRACE, got).await
     }
 
     async fn rendered(
@@ -4506,9 +4507,20 @@ fn goes_on(once: &str, left: Duration) -> String {
     }
 }
 
-/// `load`, of the page at `url`, given up when the running call has to answer (ADR 0091):
-/// `timed_out` then, so a search of many keeps what did load. A task and a command have no limit.
-async fn in_time<T>(url: &str, load: impl Future<Output = Result<T>>) -> Result<T> {
+/// How much later than a page load's own limit a call gives up on a load it may share
+/// ([`Web::page`]). Its own page loads end at the limit, and then say the host they were on and
+/// how they loaded (`via`), for which they look at the browser: this limit must not end first and
+/// say less. Well within the margin of `READ_WITHIN`.
+const SHARED_GRACE: Duration = Duration::from_secs(3);
+
+/// `load`, of the page at `url`, given up when the running call has to answer (ADR 0091), `grace`
+/// after that: `timed_out` then, so a search of many keeps what did load. A task and a command have
+/// no limit.
+async fn in_time<T>(
+    url: &str,
+    grace: Duration,
+    load: impl Future<Output = Result<T>>,
+) -> Result<T> {
     let Ok(call) = CALL.try_with(Arc::clone) else {
         return load.await;
     };
@@ -4516,7 +4528,7 @@ async fn in_time<T>(url: &str, load: impl Future<Output = Result<T>>) -> Result<
         return load.await;
     };
     let mut load = std::pin::pin!(load);
-    if let Ok(got) = tokio::time::timeout_at(by, load.as_mut()).await {
+    if let Ok(got) = tokio::time::timeout_at(by + grace, load.as_mut()).await {
         return got;
     }
     if (call.is_task)() {
@@ -4931,6 +4943,8 @@ pub(crate) mod tests {
         /// The extension gives each read in the user's browser this answer, an error of its own
         /// `(code, text)`, as when it hangs or a tab stalls.
         says: Option<(&'static str, &'static str)>,
+        /// The host of the extension that `says` that sees the session locked (ADR 0107).
+        locked: bool,
         /// The user's browser fails to load anything.
         broken: bool,
         /// The user's browser fails with this, as when neither the extension nor DevTools can
@@ -5123,7 +5137,11 @@ pub(crate) mod tests {
                 return Err(f.into());
             }
             if let Some((code, error)) = self.says.filter(|_| theirs) {
-                let reply = serde_json::json!({ "type": "error", "code": code, "error": error });
+                let mut reply =
+                    serde_json::json!({ "type": "error", "code": code, "error": error });
+                if self.locked {
+                    reply["computer"] = serde_json::json!({ "locked": true });
+                }
                 ssoxy_extension::answered(reply, "read the page")?;
             }
             let theirs = match self.via {
@@ -5162,6 +5180,8 @@ pub(crate) mod tests {
         }
 
         async fn browser(&self) -> Option<String> {
+            // The real one looks at the extension's endpoint again after a few seconds.
+            tokio::task::yield_now().await;
             Some("chrome".into())
         }
 
@@ -9362,6 +9382,24 @@ pub(crate) mod tests {
         assert_eq!(f.host.as_deref(), Some("slow.example"));
         assert_eq!(f.retry_after_s, Some(10));
         assert!(f.message.contains("hadn't loaded 100 seconds"), "{f}");
+        // Its own load's answer, not the shared one's, which says no more than the host.
+        assert!(f.via.is_some(), "{f:?}");
+        // A redirect that stalls is the hop's failure.
+        let moved = Fake {
+            pages: [(
+                "start.example",
+                Page::from_html("https://hop.example/", "<p>moved</p>"),
+            )]
+            .into(),
+            stops: true,
+            hangs: vec!["hop.example"],
+            ..Fake::default()
+        };
+        let w2 = web_with(Via::User, moved);
+        let (f, took) = cut(w2.fetch("https://start.example/", Extract::Auto, 0, 100)).await;
+        assert_eq!((f.code, took), (Code::TimedOut, READ_WITHIN), "{f}");
+        assert_eq!(f.host.as_deref(), Some("hop.example"), "{f}");
+        assert!(f.via.is_some(), "{f:?}");
         // The first of these two has no limit, as a task has none.
         let w = web_with(Via::User, fake());
         let fetch = || w.fetch("https://slow.example/", Extract::Auto, 0, 100);
@@ -9373,7 +9411,8 @@ pub(crate) mod tests {
             _ = fetch() => unreachable!("it never loads"),
             got = second => got,
         };
-        assert_eq!((f.code, took), (Code::TimedOut, READ_WITHIN), "{f}");
+        let shared = READ_WITHIN + SHARED_GRACE;
+        assert_eq!((f.code, took), (Code::TimedOut, shared), "{f}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -10419,6 +10458,18 @@ pub(crate) mod tests {
         let w = new(hung, HashMap::new());
         let e = w.fetch(url, Extract::Auto, 0, 1000).await.err().unwrap();
         assert_eq!(Failure::of(&e).code, Code::TimedOut, "{e:#}");
+        // With what its host saw, and the advice that follows from it (ADR 0107).
+        let locked = Fake {
+            says: Some(hung),
+            locked: true,
+            ..Fake::default()
+        };
+        let e = web_with(Via::User, locked)
+            .fetch(url, Extract::Auto, 0, 1000)
+            .await;
+        let f = Failure::of(&e.err().unwrap());
+        assert_eq!((f.code, f.retry_after_s), (Code::TimedOut, None), "{f}");
+        assert!(f.message.contains("the session is locked"), "{f}");
         // A tab that stalled is one page's trouble in a browser that answers: not read elsewhere.
         let stalled = (
             "read_failed",

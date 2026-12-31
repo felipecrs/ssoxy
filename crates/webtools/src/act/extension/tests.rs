@@ -302,6 +302,7 @@ async fn the_extensions_error_is_the_error() {
         code: "tab_handed".to_owned(),
         message: "in other words".to_owned(),
         what: "act".to_owned(),
+        computer: None,
     });
     assert!(
         ended(handed)
@@ -353,6 +354,7 @@ fn a_lost_answer_is_not_a_missing_extension_unless_it_was_an_action() {
             code: "no_answer".to_owned(),
             message: "the browser extension did not answer in time".to_owned(),
             what: what.to_owned(),
+            computer: None,
         })
     };
     let f = crate::failure::Failure::of(&lost("act"));
@@ -366,6 +368,7 @@ fn a_lost_answer_is_not_a_missing_extension_unless_it_was_an_action() {
         code: "no_answer".to_owned(),
         message: "the ssoxy native host closed the connection without answering".to_owned(),
         what: "read the page".to_owned(),
+        computer: None,
     });
     let f = crate::failure::Failure::of(&gone);
     assert_eq!(f.code, ssoxy_core::code::Code::Other, "{f}");
@@ -380,6 +383,7 @@ fn a_stalled_tab_is_timed_out_and_another_failed_read_is_not() {
             code: "read_failed".to_owned(),
             message: message.to_owned(),
             what: "read the page".to_owned(),
+            computer: None,
         }))
     };
     let shipped = std::fs::read_to_string(concat!(
