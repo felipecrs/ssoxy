@@ -269,3 +269,25 @@ so an app that scrolls a box of its own gave the window, and what loads only whe
 `crates/webtools/tests/screenshot.rs` covers each case in Chrome 159 on Windows 11: pictures with
 `full_page` of its local pages took 3.0 to 5.5 seconds, where the window's took 2.6 to 3.7. Not
 verified: a real app, and a pane inside a frame or a shadow root, which is not looked for.
+
+## Addendum (2026-12-31): no copy before a page asks, and the answer says so
+
+[#467](https://github.com/felipecrs/ssoxy/issues/467): `fetch` of a store page showed the account's
+name, and a picture of another page of it two minutes later said "sign in"; a second store showed one
+import tax in `fetch` and another in `screenshot` at the same price. Under `extension` with no
+`render`, `fetch` reads in the user's browser, which is signed in, while the picture's browser copies
+the session only at a sign-in page. A page that shows a signed-out visitor another price asks nobody
+to sign in, so it was pictured signed out without a word.
+
+Copying the session before every load was written and then dropped in review
+([#474](https://github.com/felipecrs/ssoxy/pull/474)): a site that rotates its session token, as
+Grafana does (see the recipe's "Session token rotation"), can sign the user's browser out when a
+second browser uses the same session, and Google rejects a copied one (above). A picture is not worth
+signing the user out. So the sign-in page stays the only thing that copies it, and a picture taken
+with no copy says so in `warnings`, with why: the site's `session_paths`, a redirect link, another
+host than the one asked for, or no sign-in page of a host in `allow`. A copy made for an
+earlier call stays in ssoxy's browser for the run, and a picture of a page its cookies reach carries
+no warning, though the copy may be out of date.
+
+So `screenshot` of a signed-out-looking store page still looks signed out: the answer now says it may
+differ from `fetch`, and `fetch` is where to read the user's price.
