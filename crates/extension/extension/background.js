@@ -181,7 +181,12 @@ const MAX_ANSWER = 20_000_000;
 // Sends the answer to request `id`, typed as the request was; an error as `error`.
 function reply(id, answer, type) {
   let msg = answer.error === undefined ? { ...answer, type, id } : { type: "error", id, code: answer.code ?? "failed", error: answer.error };
-  const size = JSON.stringify(msg).length;
+  let size = JSON.stringify(msg).length;
+  // A read that fits without the body still answers: ssoxy then reads the DOM.
+  if (size > MAX_ANSWER && msg.page?.body != null) {
+    msg.page.body = null;
+    size = JSON.stringify(msg).length;
+  }
   if (size > MAX_ANSWER) {
     msg = { type: "error", id, code: "too_large", error: `the answer is ${size} characters, more than the ${MAX_ANSWER} that ssoxy takes` };
   }
@@ -592,7 +597,7 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
       probed = await probeOf(tabId, typeof read.probe_request === "string" ? read.probe_request : null, left);
     }
     const ms = left();
-    const page = await run(tabId, snapshot, [read.linked ?? null, ms / 2], ms);
+    const page = await run(tabId, snapshot, [read.linked ?? null, ms / 2, read.body === true], ms);
     if (probed) page.probe = probed;
     if (replayed) Object.assign(page, replayed.text === undefined ? { data_error: replayed.error ?? "no answer" } : { data: replayed.text });
     // The tab may have left the scope while the snapshot ran: the guard closed it then, and the
@@ -996,7 +1001,7 @@ async function probeOf(tabId, path, left) {
   }
 }
 
-async function snapshot(linked, ms) {
+async function snapshot(linked, ms, asSent) {
   // The page as it was, with what each displayed open shadow root shows added after its host's
   // own children, unless the shadow tree stands in for them. Only additions: `outerHTML` when
   // there is no shadow root. `COMPOSED` in crates/webtools/src/browser.rs is the same.
@@ -1052,14 +1057,33 @@ async function snapshot(linked, ms) {
       if (r.ok) text = await r.text();
     } catch {}
   }
-  return {
-    url: location.href,
-    title: document.title,
-    html: composed(),
-    status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
-    type: document.contentType,
-    linked: text,
-  };
+  const html = composed();
+  const status = globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0;
+  const type = document.contentType;
+  // A response that is no web page (JSON, XML, text), as it was sent, when `asSent` (a page read
+  // for its text) and something redrew it: a JSON viewer extension of the user's, or Chrome's XML
+  // tree. The browser's own view is one `pre`, which ssoxy reads (`plain_view` in
+  // crates/webtools/src/browser.rs, on this same `html`). Asked for once more (ADR 0104), past the
+  // cache: what a tab moved with `tabs.update` loaded isn't there for the page's `fetch`, which
+  // would find an older copy or none. Not after an error, and only an answer like the one the page
+  // shows counts: the same status and type, and no redirect, which would take the cookies to an
+  // address no rule guards.
+  let body = null;
+  const ok = !status || (status >= 200 && status < 300);
+  if (asSent && ok && !type.includes("html") && type !== "text/event-stream" && /^text\/|json$|xml$/.test(type)) {
+    try {
+      const [pre, ...rest] = [...new DOMParser().parseFromString(html, "text/html").body.children]
+        .filter((e) => e.localName !== "style" && e.localName !== "script");
+      if (pre?.localName !== "pre" || rest.some((e) => e.textContent.trim())) {
+        const r = await fetch(location.href, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(Math.min(ms, 5000)) });
+        const sentType = r.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+        if (r.status === (status || 200) && sentType === type) {
+          body = new TextDecoder(document.characterSet).decode(await r.arrayBuffer());
+        }
+      }
+    } catch {}
+  }
+  return { url: location.href, title: document.title, html, status, type, linked: text, body };
 }
 
 // The listeners make the browser start this service worker when the profile opens.

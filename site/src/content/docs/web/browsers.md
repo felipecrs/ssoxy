@@ -110,8 +110,10 @@ When ssoxy clicks, running an [action](/web/actions/):
 
 ssoxy never types into a page. Reading one changes nothing in it, but a [site's entry](/web/sites/)
 can have ssoxy scroll, which moved the test page without giving it a `scroll` event, or ask for the
-page's data once more, and `search_website` can fetch the search description the page links. The
-site's server sees those requests. ssoxy doesn't move a pointer like a person
+page's data once more, and `search_website` can fetch the search description the page links. When
+`fetch`, or `search_website` on a site with no definition, gets a JSON, XML or text response that a
+viewer redrew (an extension of yours, or Chrome's XML tree), the extension asks for it once more:
+that address is requested twice. The site's server sees those requests. ssoxy doesn't move a pointer like a person
 would, or work around a check
 ([ADR 0026](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0026-own-browser-looks-regular.md)).
 
@@ -351,11 +353,16 @@ nothing:
   nowhere ([ADR 0094](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0094-pages-that-need-no-session-never-ask.md)).
   The proxy only tunnels HTTPS, so a plain `http` page that needs scripts isn't read this way. The
   guard is by range, so a service on this machine's own global IPv6 address is not covered.
-- It is the answer only when nothing questions it: the site served it (a 2xx status, so not a 404,
-  which a private page answers to a visitor with no session), it shows text of its own and asks for
-  no password, and no mark takes it for a captcha, a bot check, a sign-in, a consent page or a block. A check is never loaded
-  another way. The same page may look different with your session, so the answer carries a warning,
-  with the way to your version, and ssoxy doesn't keep the page for ten minutes as it does others.
+- It is the answer only when nothing questions it: the site served it (a 2xx status), it shows text
+  of its own and asks for no password, and no mark takes it for a captcha, a bot check, a sign-in, a
+  consent page or a block. A check is never loaded another way. The same page may look different with
+  your session, so the answer carries a warning, with the way to your version, and ssoxy doesn't keep
+  the page for ten minutes as it does others.
+- A 404 or 410 is an answer too: the call (`fetch`, a search, a stay's page) fails as
+  `http_status`, saying it was read without your session, and nothing is asked of you to learn that a
+  page isn't there. Some sites, such as GitHub
+  for a private repository, answer a 404 to anyone signed out, so the answer says to ask you to
+  allow the site if the page should exist.
 - Otherwise the call asks you to allow the site in the extension, and says why the page couldn't be
   read without your session. [`ssoxy log`](/reference/log/) lists those as `unread`, and the
   popup's "Requested by ssoxy" lists only them.

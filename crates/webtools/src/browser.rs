@@ -255,6 +255,11 @@ pub struct Load {
     /// A `Box<str>`, so that [`Load`] stays small: a debug test's stack is close to its limit
     /// (ADR 0069).
     pub probe_request: Option<Box<str>>,
+    /// `fetch` answers a response that is no web page (JSON, XML, text) with its body, so the
+    /// extension may ask the site for a redrawn one once more, with the user's cookies, for
+    /// [`Page::body`] (ADR 0104). Set only for a page read for its text, by `fetch` or by
+    /// `search_website` on a site with no definition: the second request can do something twice.
+    pub body: bool,
     /// In the user's browser, leave the tab open when the page needs them (as `marks` tell): the
     /// page comes back with [`Page::held`] set, for [`Browse::front`] and [`Browse::peek`].
     pub hold: bool,
@@ -1262,8 +1267,10 @@ fn refusal(e: &anyhow::Error) -> Option<&ssoxy_extension::NotAllowed> {
 
 /// Why a page read with no session is no answer: a mark takes it for a check, a sign-in, a consent
 /// page or a block, it asks for a password, it shows no text, or the site refused it or failed to
-/// serve it. Each could differ with the user's session, and is theirs to allow (ADR 0066): a 404
-/// too, which a private page answers to a visitor with no session. `None` for an answer.
+/// serve it. Each could differ with the user's session, and is theirs to allow (ADR 0066). A 404
+/// or 410 is an answer: most such pages are just not there, and asking for the site to learn that
+/// is a click for nothing. A private page answers so too, which the failure says (ADR 0094).
+/// `None` for an answer.
 fn questioned(page: &Page, marks: &Marks) -> Option<String> {
     if let Err(refused) = marks.check(page, false) {
         return Some(refused.what().to_owned());
@@ -1272,6 +1279,9 @@ fn questioned(page: &Page, marks: &Marks) -> Option<String> {
     // the site's.
     if !matches!(page.url.scheme(), "http" | "https") {
         return Some("the browser's error page".to_owned());
+    }
+    if matches!(page.status, 404 | 410) {
+        return None;
     }
     // A browser that did not say the status (0) read the page all the same.
     let served =
@@ -1674,6 +1684,7 @@ fn read_args(load: &Load, extra: Value) -> Value {
         "request": load.page_request,
         "probe": load.probe,
         "probe_request": load.probe_request,
+        "body": load.body,
         "stop": load.marks.stops(),
         // Where the tab may be when it is read; the extension reads nothing elsewhere.
         "scope": load.scope.patterns(),
@@ -1753,9 +1764,29 @@ fn hidden_hop(url: &Url, load: &Load, landing: Option<Landing>) -> anyhow::Error
     }
 }
 
-/// The [`Page`] a tab read, as `{url, title, html, status, type, linked, data, data_error, probe}`.
+/// The text of the browser's own view of a response that is no web page: one `pre`, with nothing
+/// showing beside it (Chrome adds an empty `div`; a `style` or `script` shows nothing). `None` when
+/// something redrew it: a JSON viewer extension, or Chrome's XML tree. `snapshot` in
+/// `background.js` asks for the response again only then.
+fn plain_view(html: &str) -> Option<String> {
+    let doc = dom_query::Document::from(html);
+    let children = doc.select("body").nodes().first()?.element_children();
+    let mut shown = (children.iter()).filter(|n| !n.has_name("style") && !n.has_name("script"));
+    let pre = shown.next()?;
+    (pre.has_name("pre") && shown.all(|n| n.text().trim().is_empty()))
+        .then(|| pre.text().to_string())
+}
+
+/// The [`Page`] a tab read, as `{url, title, html, status, type, body, linked, data, data_error,
+/// probe}`.
 fn page_from(v: &Value, asked: &Url) -> Page {
+    let content_type = v["type"].as_str().unwrap_or("text/html").to_owned();
+    let html = v["html"].as_str().unwrap_or_default().to_owned();
+    let body = (crate::page::is_text(&content_type))
+        .then(|| (v["body"].as_str().map(str::to_owned)).or_else(|| plain_view(&html)))
+        .flatten();
     Page {
+        body,
         linked: v["linked"].as_str().map(str::to_owned),
         request: match (v["data"].as_str(), v["data_error"].as_str()) {
             (Some(body), _) => Some(Ok(body.to_owned())),
@@ -1769,8 +1800,8 @@ fn page_from(v: &Value, asked: &Url) -> Page {
             .unwrap_or_else(|| asked.clone()),
         status: v["status"].as_u64().unwrap_or_default() as u16,
         title: v["title"].as_str().unwrap_or_default().to_owned(),
-        content_type: v["type"].as_str().unwrap_or("text/html").to_owned(),
-        html: v["html"].as_str().unwrap_or_default().to_owned(),
+        content_type,
+        html,
         held: None,
         state: v["state"].as_str().unwrap_or_default().to_owned(),
         tier: Tier::Browser,
@@ -1801,12 +1832,17 @@ fn stored(c: &Value) -> Cookie {
 /// host, so it is no one's; a host-only one is set by URL (`localhost`, `wiki`, `127.0.0.1`,
 /// `[::1]`, as Chrome stores them) and can't widen.
 pub(crate) fn belongs(c: &Cookie, host: &str) -> bool {
-    let domain = c.domain.trim_start_matches('.');
-    let applies = match c.domain.starts_with('.') {
+    sent_to(&c.domain, host)
+}
+
+/// Whether a browser sends a cookie of `cookie_domain` to `host`.
+pub(crate) fn sent_to(cookie_domain: &str, host: &str) -> bool {
+    let domain = cookie_domain.trim_start_matches('.');
+    let applies = match cookie_domain.starts_with('.') {
         true => host == domain || host.ends_with(&format!(".{domain}")),
         false => host == domain,
     };
-    applies && !(c.domain.starts_with('.') && !domain.contains('.'))
+    applies && !(cookie_domain.starts_with('.') && !domain.contains('.'))
 }
 
 /// Whether the quiet tier can load a page as `load` says: not one the site says needs a rendered
@@ -3029,6 +3065,13 @@ pub(crate) mod tests {
         let args = read_args(&Load::default(), json!({}));
         assert_eq!(args["probe"], false);
         assert!(args["probe_request"].is_null());
+        // Nor is a redrawn response asked for again.
+        assert_eq!(args["body"], false);
+        let wanted = Load {
+            body: true,
+            ..Load::default()
+        };
+        assert_eq!(read_args(&wanted, json!({}))["body"], true);
         // What it answered is kept as it came: an object. Anything else is no answer.
         let asked = Url::parse("https://shop.test/search").unwrap();
         let probe = |v: Value| page_from(&v, &asked).probe;
@@ -3131,9 +3174,9 @@ pub(crate) mod tests {
             assert!(why.contains("needs a browser"), "{why}");
         }
         assert_eq!(hits.load(Ordering::Relaxed), 1);
-        // A private page says it isn't there to a visitor with no session: the user's to allow.
-        let why = b.anonymous(&at(gone), &may).await.unwrap_err();
-        assert_eq!(why.as_deref(), Some("the site answered HTTP 404"));
+        // A page that isn't there is an answer: nobody is asked for a session to learn it (#470).
+        let page = b.anonymous(&at(gone), &may).await.unwrap();
+        assert_eq!((page.status, page.anonymous), (404, true));
     }
 
     /// ADR 0094: a redirect of a read with no session is followed, and never to this machine or
@@ -3179,6 +3222,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_response_that_is_no_web_page_has_the_body_its_dom_or_the_extension_gives() {
+        let url = Url::parse("https://api.test/a").unwrap();
+        let body = |kind: &str, html: &str, sent: Option<&str>| {
+            page_from(&json!({ "type": kind, "html": html, "body": sent }), &url).body
+        };
+        // Chrome's own view of a JSON or text response, with its empty `div`.
+        let plain = "<html><head></head><body><pre>{\"a\":\"&lt;b&gt; &amp;\"}\n</pre>\
+            <div class=\"json-formatter-container\"></div></body></html>";
+        let text = "{\"a\":\"<b> &\"}\n";
+        assert_eq!(body("application/json", plain, None).as_deref(), Some(text));
+        // Styles and scripts beside it, or before it, show nothing.
+        let styled =
+            "<body><style>a{}</style><pre>y</pre><script>1</script><style>b{}</style></body>";
+        assert_eq!(body("text/plain", styled, None).as_deref(), Some("y"));
+        // A viewer extension redrew it: what was sent, when the extension gives it.
+        let tree = "<html><body><pre hidden>x</pre><div>a : \"b\"</div></body></html>";
+        assert_eq!(
+            body("application/json", tree, Some("x")).as_deref(),
+            Some("x")
+        );
+        assert_eq!(body("application/ld+json", tree, None), None);
+        // A web page with one `pre` is still a web page.
+        assert_eq!(body("text/html", plain, Some("x")), None);
+        assert_eq!(body("application/xhtml+xml", plain, None), None);
+    }
+
+    #[test]
     fn a_page_read_with_no_session_is_an_answer_only_when_nothing_questions_it() {
         let page = |status: u16, html: &str| Page {
             status,
@@ -3196,8 +3266,13 @@ pub(crate) mod tests {
             ..page(0, &text)
         };
         assert!(questioned(&error, &marks).is_some());
+        // Not there is not there: an answer, with a page that says nothing as much as with one.
+        for status in [404, 410] {
+            assert_eq!(questioned(&page(status, &text), &marks), None, "{status}");
+            assert_eq!(questioned(&page(status, ""), &marks), None, "{status}");
+        }
         // Another error status is what the site said to nobody: it may say another to the user.
-        for status in [301, 401, 403, 404, 410, 429, 500] {
+        for status in [301, 401, 403, 429, 500] {
             assert!(
                 questioned(&page(status, &text), &marks).is_some(),
                 "{status}"
@@ -3220,10 +3295,13 @@ pub(crate) mod tests {
             },
             ..Marks::default()
         };
-        assert_eq!(
-            questioned(&page(200, &text), &marks).unwrap(),
-            "a sign-in page"
-        );
+        for status in [200, 404] {
+            assert_eq!(
+                questioned(&page(status, &text), &marks).unwrap(),
+                "a sign-in page",
+                "{status}"
+            );
+        }
     }
 
     #[test]

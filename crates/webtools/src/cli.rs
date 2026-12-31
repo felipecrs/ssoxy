@@ -99,7 +99,7 @@ pub enum Command {
     },
     /// Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>`
     /// element of it as an SVG, taken in a browser that ssoxy starts without a window, with your
-    /// session where `fetch` would use it.
+    /// session only where a page of a host in `allow` asks you to sign in.
     Screenshot {
         url: String,
         /// Where to save it: a file that ends in `.png`, `.jpg`, or `.svg` for the `<svg>`

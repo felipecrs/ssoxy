@@ -800,7 +800,9 @@ impl<B: Acts + 'static> Server<B> {
 
     #[tool(
         description = "Read a web page as Markdown, loaded and rendered by a real browser, or the \
-                       text of a PDF, page by page. Long pages come in parts: call again with \
+                       text of a PDF, page by page. JSON and plain text come as their body, and an \
+                       address that acts on each request may be requested twice. Long pages come \
+                       in parts: call again with \
                        `start_index` set to the last answer's `next_start_index`. On a store's \
                        product page, `products` gives \
                        its price and availability, when the page describes them, each variant \
@@ -855,7 +857,7 @@ impl<B: Acts + 'static> Server<B> {
     }
 
     #[tool(
-        description = "A picture of a page, or of one element of it, taken in a real browser with the user's session where `fetch` has it: to see what the user sees, or to take a chart or a panel. About 1,400 tokens at the default size: read the page with `fetch` when text will do. `format: svg` gives an `<svg>` element as SVG, to restyle or put in a document. Needs a Chromium-based browser installed.",
+        description = "A picture of a page, or of one element of it, taken in a browser of ssoxy's own, which has the user's session only once a page of a host in `allow` asked it to sign in (under the `extension` method with no `render`, `warnings` says when the picture has none): to see what the user sees, or to take a chart or a panel. About 1,400 tokens at the default size: read the page with `fetch` when text will do. `format: svg` gives an `<svg>` element as SVG, to restyle or put in a document. Needs a Chromium-based browser installed.",
         annotations(
             title = "Screenshot a page",
             read_only_hint = true,

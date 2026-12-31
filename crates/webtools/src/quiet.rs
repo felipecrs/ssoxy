@@ -840,6 +840,7 @@ pub(crate) async fn page(response: wreq::Response, url: Url) -> Result<Page> {
         title,
         content_type,
         html: text,
+        body: None,
         linked: None,
         request: None,
         probe: None,

@@ -1,6 +1,6 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via};
+use crate::browser::{Browse, Escaped, Gone, Load, Peek, Scope, Via, belongs, sent_to};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
@@ -413,9 +413,12 @@ impl Rendered {
     /// ellipsis of a page that hasn't built itself is no content. Kept by no cache, so the next
     /// read looks again.
     fn is_blank(&self) -> bool {
+        // A response body of `[]` or `{}` is an answer too.
+        let text = crate::page::is_text(&self.content_type);
         self.listed.0.is_empty()
             && self.products.0.is_empty()
-            && !self.doc.markdown.chars().any(char::is_alphanumeric)
+            && !(self.doc.markdown.chars())
+                .any(|c| c.is_alphanumeric() || text && !c.is_whitespace())
     }
 }
 
@@ -763,6 +766,10 @@ pub struct Web<B> {
     /// Under the user's browser, the tools over ssoxy's own, for the one tool that can't use theirs:
     /// `screenshot` (ADR 0069).
     pictures: Option<Arc<Web<B>>>,
+    /// Set on those tools: they stand in for the user's browser, where `fetch` reads pages.
+    for_user: bool,
+    /// The domains of the cookies this run copied into ssoxy's browser.
+    copied: Mutex<HashSet<String>>,
 }
 
 /// How a tool's pages were loaded, on every answer: so an agent can say which browser read them.
@@ -868,7 +875,8 @@ pub struct Fetched {
     /// Where the page ended up, after redirects.
     pub url: String,
     pub title: String,
-    /// This part of the page as Markdown.
+    /// This part of the page as Markdown. JSON and plain text come as their body instead, and an
+    /// address that acts on each request may be requested twice.
     pub content: String,
     /// The character where this part starts.
     pub start_index: usize,
@@ -1101,6 +1109,8 @@ impl<B: Browse> Web<B> {
             points_value: BTreeMap::new(),
             limits: Default::default(),
             pictures: None,
+            for_user: false,
+            copied: Default::default(),
         }
     }
 
@@ -1110,6 +1120,7 @@ impl<B: Browse> Web<B> {
     pub fn with_pictures(mut self, mut own: Web<B>) -> Self {
         // A no to `request_access` here is a no on a picture's card too.
         own.not_allowed = self.not_allowed.clone();
+        own.for_user = true;
         self.pictures = Some(Arc::new(own));
         self
     }
@@ -1633,8 +1644,9 @@ impl<B: Browse> Web<B> {
             self.limits.check("GET", url)?;
         }
         let mut load = load;
-        // What a page fetches for ssoxy, its own request again or a linked file, can't be held to
-        // `paths`: it isn't asked to. A site's `page_request` then reads the page's HTML instead.
+        // What a page fetches for ssoxy, its own request again, a linked file or a redrawn
+        // response, can't be held to `paths`: it isn't asked to. A site's `page_request` then reads
+        // the page's HTML instead.
         if carries && self.limits.path_scoped(host) {
             if load.probe_request.is_some() {
                 let why = "a probe's `request` could read outside its `paths`".to_owned();
@@ -1642,6 +1654,7 @@ impl<B: Browse> Web<B> {
             }
             load.page_request = None;
             load.linked = None;
+            load.body = false;
         }
         let scope = match (via, isolated) {
             (Via::User, true) => Scope::site(url),
@@ -1714,6 +1727,8 @@ impl<B: Browse> Web<B> {
             // Looked at, where it had to be, before this load's tab: not before each one after it.
             let next = load.clone();
             load.vetted = true;
+            // What ssoxy's browser holds before this load: another call's copy may land during it.
+            let held = lock(&self.copied).clone();
             let mut page = match self.browser.open(url, next).await {
                 Ok(page) => {
                     // The user allowed it meanwhile: the loads waiting beside this one go on too.
@@ -1843,6 +1858,30 @@ impl<B: Browse> Web<B> {
             if found != Ok(true) || verdict.is_err() {
                 dump(&page, via, found == Ok(true), &verdict);
             }
+            // Read with no session, a page that isn't there is every tool's answer: a reader of
+            // results would make none of it, and say nothing (#470).
+            if page.anonymous && matches!(page.status, 404 | 410) {
+                // A redirect of that read may have moved on: the extension refused this host.
+                let f = Failure {
+                    status: Some(page.status),
+                    ..Failure::new(
+                        Code::HttpStatus,
+                        format!(
+                            "{} does not exist (HTTP {}) to a visitor without the user's session",
+                            crate::page::short(given.as_str()),
+                            page.status
+                        ),
+                    )
+                    .host(host)
+                    .agent(format!(
+                        "Check the URL, or `search` for the page. Some sites answer so to anyone \
+                         signed out: if you expect the page to exist, ask the user to allow {host} \
+                         (`request_access`, or the extension's icon), then call again."
+                    ))
+                };
+                trace(host, by, &f);
+                return Err(f.into());
+            }
             let e = match verdict {
                 Ok(()) => {
                     // A redirect in the tab may have ended outside them: give none of it.
@@ -1850,6 +1889,35 @@ impl<B: Browse> Web<B> {
                         self.limits.check("GET", &page.url)?;
                     }
                     trace_loaded(host, by);
+                    // `fetch` reads this in the user's browser, signed in where they are; the
+                    // picture has their session only as a copy made at a sign-in page (#467).
+                    let went = page.host();
+                    // A host outside the scope loads in a private context, whatever was copied.
+                    let has = !isolated
+                        && load.scope.allows(went)
+                        && held.iter().any(|d| sent_to(d, went));
+                    if self.for_user && !has {
+                        let why = if !session_path {
+                            "its site's definition gives the session only to other pages of it"
+                                .to_owned()
+                        } else if redirect {
+                            "it's a link that forwards to another site".to_owned()
+                        } else if went != host {
+                            format!(
+                                "ssoxy copies it only for the host asked for, {host}, and the page \
+                                 went on to {went}"
+                            )
+                        } else {
+                            "ssoxy copies it only when a page of a host in `allow` asks the user \
+                             to sign in"
+                                .to_owned()
+                        };
+                        note(format!(
+                            "{went}: the picture was taken without the user's session ({why}). If \
+                             `fetch` reads this page signed in, prices, tax or account details can \
+                             differ there."
+                        ));
+                    }
                     if page.anonymous {
                         // Read with no session (ADR 0066, 0094): the load is not kept, and the
                         // agent is told, with the way to the user's version of the page.
@@ -2142,9 +2210,24 @@ impl<B: Browse> Web<B> {
             f.agent = Some("Ask the user (see `user`), then call again.".into());
             f.retry_after_s = None;
         }
-        // ssoxy's own browser has no tab of the user's to answer a bot check in. Under `extension`
-        // it is there because of `render`.
+        // ssoxy's own browser has no tab of the user's to answer a bot check in. A picture's can't
+        // be dropped for theirs: only `fetch` reads this page where they can answer one.
+        if matches!(e, Refusal::Challenge { .. }) && self.for_user {
+            f.message += " It was shown to ssoxy's own browser, which takes the pictures and has \
+                 no tab for the user to answer it in: there is no picture.";
+            f.agent = Some(format!(
+                "Read the page with `fetch` instead, which loads it in the user's browser, where \
+                 they can answer a check. Don't call `screenshot` on {} again for now.",
+                e.site()
+            ));
+            f.user = None;
+            // The site flagged ssoxy's browser, not theirs: nothing to wait for before `fetch`.
+            f.retry_after_s = None;
+            // Nor is `allow` the fix, as the rest would say for a host outside it.
+            return f.into();
+        }
         if matches!(e, Refusal::Challenge { .. }) && self.browser.via() == Via::Own {
+            // Under `extension` it is there because of `render`.
             let fix = match self.method {
                 "extension" => "drop `render` (`--render`, `web.render`)",
                 _ => "switch to the extension method",
@@ -2762,7 +2845,12 @@ impl<B: Browse> Web<B> {
         if found.cookies.is_empty() {
             return Ok(false);
         }
+        let domains: Vec<String> = (found.cookies.iter())
+            .filter(|c| c.partition_key.is_none() && belongs(c, &host))
+            .map(|c| c.domain.clone())
+            .collect();
         self.browser.seed(&host, found.cookies).await?;
+        lock(&self.copied).extend(domains);
         Ok(true)
     }
 
@@ -2910,6 +2998,7 @@ impl<B: Browse> Web<B> {
         let backend = self.sites.backend(url);
         let load = Load {
             ready: self.sites.ready(url),
+            body: true,
             ..Load::default()
         };
         let (doc, page) = self
@@ -2920,11 +3009,21 @@ impl<B: Browse> Web<B> {
                 let drop = (self.sites.product_page(&p.url))
                     .and_then(|s| s.product.as_ref())
                     .map_or(&[][..], |d| &d.drop);
-                // A store's page without the tracking on its links.
-                let clean = self.sites.owner(&p.url).map(|s| s.cleaner());
-                let doc = markdown::convert_cleaned(&p.html, &p.url, extract, drop, &|u| {
-                    clean.as_ref().and_then(|clean| clean(u))
-                });
+                let doc = match &p.body {
+                    // No web page to convert: the answer is the body.
+                    Some(body) => markdown::Doc {
+                        title: String::new(),
+                        markdown: body.clone(),
+                        hollow: false,
+                    },
+                    // A store's page without the tracking on its links.
+                    None => {
+                        let clean = self.sites.owner(&p.url).map(|s| s.cleaner());
+                        markdown::convert_cleaned(&p.html, &p.url, extract, drop, &|u| {
+                            clean.as_ref().and_then(|clean| clean(u))
+                        })
+                    }
+                };
                 let found = doc.markdown.chars().count() > 1500;
                 (Some(doc), Ok(found))
             })
@@ -4655,6 +4754,8 @@ pub(crate) mod tests {
         pub(crate) vetted: Mutex<Vec<bool>>,
         /// What each load waits for (`Load::ready`).
         readies: Mutex<Vec<Option<String>>>,
+        /// Whether each load asked for the body as it was sent (`Load::body`).
+        bodies: Mutex<Vec<bool>>,
         /// Whether each load asked for the browser in front (`Load::front`).
         fronts: Mutex<Vec<bool>>,
         /// What the quiet client gets, with no session, for a site the extension refuses, by
@@ -4689,6 +4790,7 @@ pub(crate) mod tests {
             lock(&self.loads).push((host.to_owned(), self.via));
             lock(&self.vetted).push(load.vetted);
             lock(&self.readies).push(load.ready.clone());
+            lock(&self.bodies).push(load.body);
             lock(&self.fronts).push(load.front);
             lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
@@ -5306,6 +5408,132 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(Failure::of(&e).code, Code::NeedsUser);
+    }
+
+    /// Under the user's browser the picture's browser is another one, with no tab to answer a
+    /// captcha in and no `render` to drop: the advice is `fetch`.
+    #[tokio::test]
+    async fn a_captcha_on_a_picture_says_to_fetch_the_page() {
+        let url = "https://www.google.com/search?q=x";
+        // In `allow` or out of it: adding the host fixes no captcha.
+        for allow in allowing_all_or_none() {
+            let fake = Fake {
+                pages: [("www.google.com", sorry())].into(),
+                ..Fake::default()
+            };
+            let own = web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow);
+            let w = web_user(Vec::new()).with_pictures(own);
+            let e = w.screenshot(url, Shoot::default()).await.err().unwrap();
+            let f = Failure::of(&e);
+            assert_eq!((f.code, f.reason), (Code::NeedsUser, Some(Reason::Captcha)));
+            assert!(f.agent.as_deref().unwrap().contains("`fetch`"), "{f}");
+            assert_eq!((f.user.as_deref(), f.retry_after_s), (None, None), "{f}");
+            assert!(!f.to_string().contains("render"), "{f}");
+            assert!(!f.to_string().contains("`allow`"), "{f}");
+        }
+    }
+
+    /// Under the user's browser, a picture with no copy of their session says so, and why: `fetch`
+    /// may read the same page signed in (#467).
+    #[tokio::test]
+    async fn a_picture_taken_without_the_session_says_so_and_why() {
+        let url = "https://grafana.test/d/ops";
+        let at = |url: &str| pictured(url, 600, 300);
+        let signin = Page::from_html(
+            "https://grafana.test/login",
+            "<form><input type=password></form>",
+        );
+        let new = |allow: &[&str], sites: Sites, page: Page| {
+            let fake = Fake {
+                pages: [("grafana.test", page)].into(),
+                seeded: [("grafana.test", at(url))].into(),
+                ..Fake::default()
+            };
+            let allow: Vec<String> = allow.iter().map(|h| h.to_string()).collect();
+            let own = web_allowing(Via::Own, fake, sites, &allow).with_cookies(Arc::new(Session));
+            web_user(Vec::new()).with_pictures(own)
+        };
+        let warned = async |w: &Web<Fake>| {
+            let got = w.screenshot(url, Shoot::default()).await.unwrap();
+            got.warnings.join(" ")
+        };
+        let built_in = || Sites::built_in().unwrap();
+        let paths = Sites::parse(
+            r#"{"entries": [{"id": "ops", "name": "Ops", "kind": "search",
+                "url": "https://grafana.test/s?q={query}", "session_paths": ["/s"],
+                "each": "li", "fields": {"title": "a"}}]}"#,
+        )
+        .unwrap();
+        let both = &["grafana.test", "cdn.other.test"][..];
+        for (allow, sites, page, why) in [
+            (both, built_in(), at(url), "asks the user to sign in"),
+            (&[][..], built_in(), at(url), "a host in `allow`"),
+            (both, paths, at(url), "site's definition"),
+            (
+                both,
+                built_in(),
+                at("https://cdn.other.test/"),
+                "went on to cdn.other.test",
+            ),
+        ] {
+            let w = new(allow, sites, page);
+            let said = warned(&w).await;
+            assert!(said.contains("without the user's session"), "{said}");
+            assert!(said.contains(why), "{why}: {said}");
+            // Adding the host would change nothing on a page that asks nobody to sign in.
+            assert!(!said.contains("allow add"), "{said}");
+            let own = w.pictures.as_ref().unwrap();
+            assert_eq!(
+                *lock(&own.browser.cookies),
+                0,
+                "{why}: copied before a wall"
+            );
+        }
+        // A sign-in page gets the copy, which the next picture of the host still has.
+        let w = new(both, built_in(), signin.clone());
+        assert_eq!(warned(&w).await, "");
+        assert_eq!(warned(&w).await, "");
+        // The domain's cookies reach the `www.` the site then sends the browser on to.
+        let fake = Fake {
+            pages: [("grafana.test", signin)].into(),
+            seeded: [("grafana.test", at("https://www.grafana.test/d/ops"))].into(),
+            ..Fake::default()
+        };
+        let allow = ["grafana.test".to_owned(), "www.grafana.test".to_owned()];
+        let own = web_allowing(Via::Own, fake, built_in(), &allow).with_cookies(Arc::new(Session));
+        let w = web_user(Vec::new()).with_pictures(own);
+        assert_eq!(warned(&w).await, "");
+        assert_eq!(warned(&w).await, "");
+    }
+
+    /// Another picture's copy lands while this one loads: this one was taken without it (#467).
+    #[tokio::test(start_paused = true)]
+    async fn a_picture_loaded_before_another_copied_the_session_says_so() {
+        let url = "https://grafana.test/d/ops";
+        let later = "https://grafana.test/d/later";
+        let signin = Page::from_html(
+            "https://grafana.test/login",
+            "<form><input type=password></form>",
+        );
+        let fake = Fake {
+            pages: [(url, signin), (later, pictured(later, 600, 300))].into(),
+            seeded: [("grafana.test", pictured(url, 600, 300))].into(),
+            slow: Some(Duration::from_secs(1)),
+            ..Fake::default()
+        };
+        let allow = ["grafana.test".to_owned()];
+        let own = web_allowing(Via::Own, fake, Sites::built_in().unwrap(), &allow)
+            .with_cookies(Arc::new(Session));
+        let w = web_user(Vec::new()).with_pictures(own);
+        // Starts before the first one's copy, at one second, and ends after it.
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            w.screenshot(later, Shoot::default()).await
+        };
+        let (first, second) = tokio::join!(w.screenshot(url, Shoot::default()), second);
+        assert!(first.unwrap().warnings.is_empty());
+        let said = second.unwrap().warnings.join(" ");
+        assert!(said.contains("without the user's session"), "{said}");
     }
 
     #[tokio::test]
@@ -6318,6 +6546,78 @@ pub(crate) mod tests {
         let said = got.warnings.join(" ");
         assert!(said.contains("without the user's session"), "{said}");
         assert!(said.contains("allow it"), "{said}");
+    }
+
+    /// ADR 0094: a page that isn't there says so without a click, and how to see it signed in.
+    #[tokio::test]
+    async fn a_404_read_with_no_session_is_the_answer_and_asks_nobody() {
+        let url = "https://gated.example/";
+        // The read with no session was sent on to `www.`: the extension refused the host asked.
+        let gone = Page {
+            status: 404,
+            ..Page::from_html(
+                "https://www.gated.example/",
+                "<main><p>Not found.</p></main>",
+            )
+        };
+        let fake = Fake {
+            anonymous: [("gated.example", gone)].into(),
+            until_allowed: Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake).attended(true);
+        let e = (w.fetch(url, Extract::Auto, 0, 100).await)
+            .err()
+            .expect("it fails");
+        let f = Failure::of(&e);
+        assert_eq!((f.code, f.status), (Code::HttpStatus, Some(404)), "{f}");
+        assert!(f.message.contains("without the user's session"), "{f}");
+        assert_eq!(f.host.as_deref(), Some("gated.example"), "{f}");
+        let agent = f.agent.as_deref().unwrap();
+        assert!(agent.contains("`request_access`"), "{agent}");
+        assert!(agent.contains("allow gated.example "), "{agent}");
+        assert!(lock(&w.extension_asks).is_empty());
+        assert_eq!(lock(&w.browser.loads).len(), 1);
+    }
+
+    /// A store's address that isn't there to a visitor with no session is a failed store, not one
+    /// with no results (#470).
+    #[tokio::test]
+    async fn a_search_that_meets_a_404_with_no_session_fails_the_store() {
+        let file = r#"{"entries": [{"id": "gated", "name": "Gated", "kind": "shop",
+            "url": "https://gated.example/s?q={query}", "ready": "li", "each": "li", "fields": {"title": "a"}}]}"#;
+        let gone = Page {
+            status: 404,
+            ..Page::from_html("https://gated.example/s?q=ssd", "<p>Not found.</p>")
+        };
+        let fake = Fake {
+            anonymous: [("gated.example", gone)].into(),
+            until_allowed: Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
+            ..Fake::default()
+        };
+        let w = web_allowing(Via::User, fake, Sites::parse(file).unwrap(), &[]).attended(true);
+        let stores = ["gated".to_owned()];
+        let got = w.shop("ssd", &stores, Sort::Relevance, 5).await.unwrap();
+        let f = got.stores[0].error.as_ref().expect("it fails");
+        assert_eq!(f.code, Code::HttpStatus, "{f}");
+        assert!(f.message.contains("without the user's session"), "{f}");
+        assert!(lock(&w.extension_asks).is_empty());
+        // With their session, a blank one is unfinished like any blank page: no empty result.
+        let blank = Page {
+            status: 404,
+            ..Page::from_html(
+                "https://gated.example/s?q=ssd",
+                "<html><body></body></html>",
+            )
+        };
+        let fake = Fake {
+            pages: [("gated.example", blank)].into(),
+            ..Fake::default()
+        };
+        let w = web_allowing(Via::User, fake, Sites::parse(file).unwrap(), &[]);
+        let got = w.shop("ssd", &stores, Sort::Relevance, 5).await.unwrap();
+        let f = got.stores[0].error.as_ref().expect("it fails");
+        assert_eq!(f.code, Code::Unfinished, "{f}");
     }
 
     /// ADR 0094: a site the catalog reads with the session loads with no session too while the
@@ -9384,6 +9684,35 @@ pub(crate) mod tests {
         );
         // Only the home page loaded.
         assert_eq!(loads(&w), [("evil.test".to_owned(), Via::Own)]);
+    }
+
+    #[tokio::test]
+    async fn fetch_answers_a_response_that_is_no_web_page_with_its_body() {
+        let url = "https://api.test/reviews";
+        // What the DOM holds, as a viewer drew it, is left aside. `[]` is an answer too.
+        for body in [r#"{"country":"AU"}"#, "[]"] {
+            let page = Page {
+                content_type: "application/json".into(),
+                body: Some(body.into()),
+                ..Page::from_html(url, "<main>country : AU</main>")
+            };
+            let w = web_user(vec![("api.test", page)]);
+            let got = w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+            assert_eq!(got.content, body);
+            assert_eq!(*lock(&w.browser.bodies), [true]);
+        }
+        // A host with `paths` is asked for nothing more.
+        let mut config = ssoxy_core::settings::Config::default();
+        let paths = vec!["/reviews".to_owned()];
+        let limit = ssoxy_core::limits::Limit {
+            paths,
+            ..Default::default()
+        };
+        config.limits.insert("api.test".into(), limit);
+        let w = web_user(vec![("api.test", Page::from_html(url, "<pre>words</pre>"))])
+            .with_limits(ssoxy_core::limits::Limits::of(&config));
+        w.fetch(url, Extract::Auto, 0, 1000).await.unwrap();
+        assert_eq!(*lock(&w.browser.bodies), [false]);
     }
 
     #[tokio::test]
