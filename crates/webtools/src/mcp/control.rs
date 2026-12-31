@@ -26,7 +26,8 @@ use ssoxy_extension::{Computer, Tell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 use url::Url;
 
 /// The key of the question in an `input_required` result.
@@ -118,6 +119,8 @@ pub struct Control {
     /// The hosts each open `input_required` question listed, by `requestState`: each is answered
     /// once.
     asked: Mutex<HashMap<String, (Vec<String>, Instant)>>,
+    /// When the user was told to click Allow for each host.
+    told: Mutex<HashMap<String, Instant>>,
 }
 
 impl Control {
@@ -133,6 +136,7 @@ impl Control {
             machine,
             attended,
             asked: Mutex::default(),
+            told: Mutex::default(),
         }
     }
 
@@ -160,9 +164,22 @@ impl Control {
         id
     }
 
-    /// The hosts asked about as `id`, once.
-    fn take(&self, id: &str) -> Option<Vec<String>> {
-        self.asked().remove(id).map(|(hosts, _)| hosts)
+    /// Whether a host of `pending` is news to the user: one they weren't told of within the five
+    /// minutes in which the extension doesn't bring the browser forward again (ADR 0103).
+    fn news(&self, pending: &[(Url, String)]) -> bool {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.retain(|_, at| at.elapsed() < ANSWER_WITHIN);
+        let mut news = false;
+        for (_, host) in pending {
+            news |= !told.contains_key(host);
+            told.entry(host.clone()).or_insert_with(Instant::now);
+        }
+        news
+    }
+
+    /// The hosts asked about as `id`, and when, once.
+    fn take(&self, id: &str) -> Option<(Vec<String>, Instant)> {
+        self.asked().remove(id)
     }
 }
 
@@ -368,12 +385,17 @@ impl<B: Acts + 'static> Server<B> {
         // A yes counts only for the hosts its question listed, and only once.
         let answered = state
             .and_then(|id| self.control.as_ref()?.take(&id))
-            .filter(|asked| !missing.is_empty() && missing.iter().all(|host| asked.contains(host)))
-            .and_then(|_| {
-                let v = responses?.remove(ALLOW)?;
-                serde_json::from_value::<ElicitResult>(v).ok()
+            .filter(|(asked, _)| {
+                !missing.is_empty() && missing.iter().all(|host| asked.contains(host))
             })
-            .map(|r| super::allowed(&r).map(|a| a == crate::tools::Allow::Always));
+            .and_then(|(_, at)| {
+                let v = responses?.remove(ALLOW)?;
+                Some((serde_json::from_value::<ElicitResult>(v).ok()?, at))
+            })
+            .map(|(r, at)| {
+                let r = super::from_a_person(r, at)?;
+                super::allowed(&r).map(|a| a == crate::tools::Allow::Always)
+            });
         // On 2026-07-28 a server asks by answering the call, before the call can turn into a
         // task, which asks nothing (ADR 0108).
         let stateless = cx
@@ -641,7 +663,8 @@ impl<B: Acts + 'static> Server<B> {
         let here = control.attended || ASK.try_with(|_| ()).is_ok();
         let tell = if here { Tell::Front } else { Tell::Popup };
         may_read(control, &first, tell).await?;
-        if here {
+        // Once: an agent that calls again doesn't tell them again.
+        if here && control.news(&pending) {
             // What brought the browser forward: nothing else may be on screen to say (ADR 0103).
             control.machine.notify(&format!(
                 "Click Allow for {} in the ssoxy extension, in your browser.",
@@ -702,10 +725,13 @@ fn unanswered(hosts: &[String]) -> anyhow::Error {
     let message = format!("the user hasn't answered about {list} yet, so nothing changed");
     Failure::new(Code::SiteNotAllowed, message)
         .host(&hosts[0])
-        .agent("Tell the user, then call `request_access` again: it asks them again.")
+        .agent(
+            "Tell the user (see `user`). Call `request_access` again once they can answer: it asks \
+             them again. A session with nobody at it declines by itself.",
+        )
         .user(format!(
-            "ssoxy will ask whether it may use your session for {list}: answer it, or run `ssoxy \
-             allow add {}`",
+            "should ssoxy use your browser session for {list}? Answer ssoxy's question when the \
+             agent asks again, or run `ssoxy allow add {}`",
             hosts.join(" ")
         ))
         .into()
@@ -801,7 +827,9 @@ fn report(
         if up.is_empty() {
             problems.push(
                 "The ssoxy extension isn't connected: the user should start the browser, or run \
-                 `ssoxy setup` for the steps."
+                 `ssoxy setup` for the steps. While the browser is only closed, what is public \
+                 still loads, without their session: with `fetch` and the searches (not with \
+                 `web.quiet` off, `web.render` or a proxy) and `download`."
                     .to_owned(),
             );
         }
@@ -923,10 +951,15 @@ pub(super) mod tests {
         dialog: Option<Answer>,
         said: Mutex<Vec<String>>,
         computer: Option<Computer>,
+        /// No extension is connected: the browser is closed.
+        gone: bool,
     }
 
     impl Machine for Browser {
         fn extensions(&self) -> Vec<ExtensionAt> {
+            if self.gone {
+                return Vec::new();
+            }
             vec![ExtensionAt {
                 browser: Some("Chrome".to_owned()),
                 version: None,
@@ -1073,11 +1106,21 @@ pub(super) mod tests {
         assert_eq!(*s.saved.lock().unwrap(), ["new.test", "two.test"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_no_changes_nothing() {
         let mut s = cookies(form());
         let urls = ["https://new.test/"];
+        // A headless session declines at once, with nobody there: that is not the user's no.
         let asked = s.host.ask("tools/call", access(&urls)).await;
+        let at_once = answered(&urls, &asked["requestState"], "decline");
+        let got = s.host.ask("tools/call", at_once).await;
+        assert_eq!(
+            got["structuredContent"]["error"]["code"], "site_not_allowed",
+            "{got}"
+        );
+        // So the next call asks again, and a person's decline is a no.
+        let asked = s.host.ask("tools/call", access(&urls)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let no = answered(&urls, &asked["requestState"], "decline");
         let got = s.host.ask("tools/call", no).await;
         assert_eq!(
@@ -1189,6 +1232,20 @@ pub(super) mod tests {
         );
     }
 
+    /// ADR 0106: what still works with no browser.
+    #[tokio::test]
+    async fn status_says_that_public_pages_load_with_the_browser_closed() {
+        let browser = Arc::new(Browser {
+            gone: true,
+            ..Browser::default()
+        });
+        let mut s = setup(Method::Extension, browser, json!({}));
+        let call = json!({ "name": "status", "arguments": {} });
+        let got = s.host.ask("tools/call", call).await;
+        let problems = got["structuredContent"]["problems"].to_string();
+        assert!(problems.contains("without their session"), "{problems}");
+    }
+
     #[tokio::test]
     async fn an_unanswered_dialog_is_no_no() {
         for (answer, code) in [
@@ -1214,7 +1271,8 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.jsonc");
         std::fs::write(&config, r#"{ "allow": ["a.test"] }"#).unwrap();
-        let control = Control::new(config, Method::Extension, Arc::<Browser>::default(), true);
+        let browser = Arc::<Browser>::default();
+        let control = Control::new(config, Method::Extension, browser.clone(), true);
         let web = crate::tools::tests::web(Vec::new());
         let server = Server::new(web, Acting::new(dir.path().join("log.jsonl")));
         let server = server.with_control(control);
@@ -1227,6 +1285,15 @@ pub(super) mod tests {
         assert!(waited < Duration::from_secs(60), "{waited:?}");
         let e = format!("{:#}", got.expect_err("refused"));
         assert!(e.contains("isn't allowed there yet"), "{e}");
+
+        // An agent that calls again doesn't have them told again, until five minutes are over.
+        for (after, told) in [(Duration::ZERO, 1), (ANSWER_WITHIN, 2)] {
+            tokio::time::sleep(after).await;
+            let call = Call::answering_within(Some(ssoxy_core::allow::CALL_WITHIN));
+            let again = CALL.scope(call, server.access(&urls, None)).await;
+            assert!(again.is_err());
+            assert_eq!(browser.said.lock().unwrap().len(), told);
+        }
     }
 
     #[tokio::test]

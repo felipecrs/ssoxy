@@ -9,7 +9,7 @@
 //! every non-zero) and this command must never stop an agent by failing. Anything that goes wrong
 //! (no config, bad input, a catalog that doesn't parse, a state file that can't be written) passes
 //! the call.
-use crate::sites::Sites;
+use crate::sites::{Backend, Sites};
 use anyhow::Result;
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -203,6 +203,16 @@ struct Env {
     extension: bool,
     /// The browser the config file names for the extension, as `ssoxy web` asks it.
     browser: Option<ssoxy_extension::HostBrowser>,
+    /// Whether the config lets a page load with no session while the browser is closed (ADR 0106).
+    quiet: bool,
+}
+
+/// What ssoxy can load now.
+enum Can {
+    /// Pages with the session: the browsers to name when it has to be told which one.
+    Session(Vec<String>),
+    /// The browser is closed: public pages only, without the session (ADR 0106).
+    Public,
 }
 
 impl Env {
@@ -217,6 +227,7 @@ impl Env {
             search: hook.search.unwrap_or(false),
             extension: config.web_method() == Method::Extension,
             browser: crate::cli::extension_browser(None, &config)?,
+            quiet: config.web_quiet() && config.web_render().is_none(),
         })
     }
 
@@ -245,22 +256,36 @@ impl Env {
         }
     }
 
-    /// The reason to give the agent, when the call is one the hook stops. `ready` says whether
-    /// ssoxy can load pages now, and in which browsers when it has to be told: asked only once
-    /// everything else has agreed.
-    fn reason(
-        &self,
-        call: &Call,
-        ready: impl FnOnce(&Env) -> Option<Vec<String>>,
-    ) -> Option<String> {
+    /// Whether `url` is a catalog page that loads with the browser closed: not of a site only the
+    /// user's browser opens, nor one that needs them signed in.
+    fn loads_closed(&self, url: &Url) -> bool {
+        (self.sites.owner(url)).is_some_and(|s| s.browser != Backend::User && !s.sign_in)
+    }
+
+    /// The reason to give the agent, when the call is one the hook stops. `ready` says what ssoxy
+    /// can load now: asked only once everything else has agreed.
+    fn reason(&self, call: &Call, ready: impl FnOnce(&Env) -> Option<Can>) -> Option<String> {
+        // One page ssoxy would read better is enough, and the others go through the host's tool:
+        // the reason names every page that is ssoxy's, and only those.
+        let known = self.known(call);
+        match call.kind {
+            Kind::Fetch if known.is_empty() => return None,
+            Kind::Search if !self.search || call.query.trim().is_empty() => return None,
+            _ => {}
+        }
+        let browsers = match ready(self)? {
+            Can::Session(browsers) => Some(browsers),
+            // With no session, ssoxy is only better where a plain fetch is turned away: a
+            // catalog page. A call with another page among them is left alone.
+            Can::Public
+                if call.kind == Kind::Fetch && known.iter().all(|u| self.loads_closed(u)) =>
+            {
+                None
+            }
+            Can::Public => return None,
+        };
         let reason = match call.kind {
             Kind::Fetch => {
-                // One page ssoxy would read better is enough, and the others go through the host's
-                // tool: the reason names every page that is ssoxy's, and only those.
-                let known = self.known(call);
-                if known.is_empty() {
-                    return None;
-                }
                 let mut hosts: Vec<&str> = known.iter().filter_map(|u| u.host_str()).collect();
                 let mut seen = HashSet::new();
                 hosts.retain(|h| seen.insert(*h));
@@ -281,12 +306,21 @@ impl Env {
                         " The call's other pages are not ssoxy's to read: ask {tool} for those alone."
                     ),
                 };
+                let hosts = hosts.join(", ");
+                let why = match browsers {
+                    Some(_) => format!(
+                        "ssoxy loads {hosts} in your own browser, with your session, and {tool} \
+                         can't."
+                    ),
+                    None => format!(
+                        "{tool} may be turned away by {hosts}. Your browser is closed, so ssoxy \
+                         loads what is public there without your session."
+                    ),
+                };
                 format!(
-                    "ssoxy loads {hosts} in your own browser, with your session, and {tool} can't. \
-                     Run {runs}, or call the `fetch` tool of the ssoxy MCP server if this session \
-                     has it. If ssoxy can't read {what}, call {tool} again with {retry}: it will \
-                     go through.{others}",
-                    hosts = hosts.join(", "),
+                    "{why} Run {runs}, or call the `fetch` tool of the ssoxy MCP server if this \
+                     session has it. If ssoxy can't read {what}, call {tool} again with {retry}: \
+                     it will go through.{others}",
                     runs = runs.join(" and "),
                     what = if known.len() == 1 {
                         "the page"
@@ -296,9 +330,6 @@ impl Env {
                 )
             }
             Kind::Search => {
-                if !self.search || call.query.trim().is_empty() {
-                    return None;
-                }
                 format!(
                     "ssoxy searches the web in your own browser. Run {run}, or call the `search` \
                      tool of the ssoxy MCP server if this session has it. If ssoxy can't answer, \
@@ -308,12 +339,12 @@ impl Env {
                 )
             }
         };
-        Some(match ready(self)?.as_slice() {
-            [] | [_] => reason,
-            several => format!(
+        Some(match browsers.as_deref() {
+            Some(several @ [_, _, ..]) => format!(
                 "{reason} If it asks which browser, pick one of {} with `--browser <name>`, or set `web.browser` (or `browser`) in the ssoxy config file.",
                 several.join(", ")
             ),
+            _ => reason,
         })
     }
 }
@@ -328,22 +359,27 @@ fn command(verb: &str, text: &str) -> String {
     }
 }
 
-/// Whether ssoxy can read pages now: the extension, if the session is read through it, is
-/// connected in the config file's browser, or in any when it names none (several are fine: `ssoxy
-/// web` then asks which, and says so, so the answer lists them). A method that needs no extension
-/// is always ready. `None` is not ready.
-fn ready(env: &Env) -> Option<Vec<String>> {
+/// What ssoxy can load now: with the session where the extension, if the session is read through
+/// it, is connected in the config file's browser, or in any when it names none (several are fine:
+/// `ssoxy web` then asks which, and says so, so the answer lists them), and always under a method
+/// that needs no extension. Public pages alone while the browser is only closed. `None` is nothing.
+fn ready(env: &Env) -> Option<Can> {
     if !env.extension {
-        return Some(Vec::new());
+        return Some(Can::Session(Vec::new()));
     }
     ssoxy_extension::use_browser(env.browser);
-    match env.browser {
+    let up = match env.browser {
         Some(_) => ssoxy_extension::reachable().ok().map(|_| Vec::new()),
         None => {
             let up = ssoxy_extension::connected();
             (!up.is_empty()).then(|| browser_names(&up))
         }
+    };
+    if let Some(browsers) = up {
+        return Some(Can::Session(browsers));
     }
+    let closed = ssoxy_extension::reachable().is_err_and(|e| ssoxy_extension::not_running(&e));
+    (closed && env.quiet && !ssoxy_core::proxy_in_use()).then_some(Can::Public)
 }
 
 /// The names `--browser` takes, for the browsers `up`: one that didn't say which it is has none.
@@ -479,7 +515,12 @@ mod tests {
             search,
             extension: true,
             browser: None,
+            quiet: true,
         }
+    }
+
+    fn up(_: &Env) -> Option<Can> {
+        Some(Can::Session(Vec::new()))
     }
 
     fn call(input: Value) -> Option<Call> {
@@ -581,7 +622,7 @@ mod tests {
         let e = env(&["wiki.example.org", "docs.example.org"], true, false);
         let stop = |urls: &[&str]| {
             let c = Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap();
-            e.reason(&c, |_| Some(Vec::new()))
+            e.reason(&c, up)
         };
         let (wiki, docs) = (
             "https://wiki.example.org/page",
@@ -624,7 +665,7 @@ mod tests {
         // The fetch side turned off.
         let off = env(&["wiki.example.org"], false, false);
         let c = Call::parse(Host::Hermes, &hermes_extract(&[wiki])).unwrap();
-        assert!(off.reason(&c, |_| Some(Vec::new())).is_none());
+        assert!(off.reason(&c, up).is_none());
     }
 
     #[test]
@@ -632,7 +673,7 @@ mod tests {
         let e = env(&["wiki.example.org", "docs.example.org"], true, false);
         let stop = |urls: &[&str]| {
             let c = Call::parse(Host::Hermes, &hermes_extract(urls)).unwrap();
-            e.reason(&c, |_| Some(Vec::new())).unwrap()
+            e.reason(&c, up).unwrap()
         };
         let (a, b, c) = (
             "https://wiki.example.org/a",
@@ -663,7 +704,7 @@ mod tests {
             "https://wiki.example.org/that's",
         );
         let c = Call::parse(Host::Hermes, &hermes_extract(&[a, b])).unwrap();
-        let reason = e.reason(&c, |_| Some(Vec::new())).unwrap();
+        let reason = e.reason(&c, up).unwrap();
         assert_eq!(
             reason
                 .matches("`ssoxy web fetch` with the same text")
@@ -674,7 +715,7 @@ mod tests {
         // One that can be quoted keeps its own line beside it.
         let ok = "https://wiki.example.org/ok";
         let c = Call::parse(Host::Hermes, &hermes_extract(&[a, ok, b])).unwrap();
-        let reason = e.reason(&c, |_| Some(Vec::new())).unwrap();
+        let reason = e.reason(&c, up).unwrap();
         assert!(reason.contains(&format!("fetch '{ok}'")), "{reason}");
         assert_eq!(
             reason
@@ -734,13 +775,13 @@ mod tests {
             call(json!({ "tool_name": "WebFetch", "tool_input": { "url": url } })).unwrap()
         };
         let e = env(&["*.wiki.example.org", "*"], true, false);
-        let stop = |u: &str| e.reason(&fetch(u), |_| Some(Vec::new()));
+        let stop = |u: &str| e.reason(&fetch(u), up);
         let reason = stop("https://a.wiki.example.org/page").unwrap();
         assert!(reason.contains("ssoxy web fetch 'https://a.wiki.example.org/page'"));
         // A catalog host, with nothing allowed.
         assert!(
             env(&[], true, false)
-                .reason(&fetch("https://www.kabum.com.br/x"), |_| Some(Vec::new()))
+                .reason(&fetch("https://www.kabum.com.br/x"), up)
                 .is_some()
         );
         // Neither, `*` aside; not http. An intranet name or an address the user allowed is.
@@ -748,20 +789,46 @@ mod tests {
         assert!(stop("http://wiki/page").is_none());
         assert!(stop("file:///etc/passwd").is_none());
         let intranet = env(&["wiki", "10.1.2.3"], true, false);
-        let stop = |u: &str| intranet.reason(&fetch(u), |_| Some(Vec::new()));
+        let stop = |u: &str| intranet.reason(&fetch(u), up);
         assert!(stop("http://wiki/page").is_some());
         assert!(stop("http://10.1.2.3:8080/x").is_some());
         assert!(stop("http://10.1.2.4/").is_none());
         // Turned off, or ssoxy can't load pages.
         assert!(
             env(&[], false, false)
-                .reason(&fetch("https://www.kabum.com.br/x"), |_| Some(Vec::new()))
+                .reason(&fetch("https://www.kabum.com.br/x"), up)
                 .is_none()
         );
         assert!(
             e.reason(&fetch("https://a.wiki.example.org/"), |_| None)
                 .is_none()
         );
+    }
+
+    /// ADR 0106: with the browser closed there is no session, so only a catalog page that loads
+    /// without one is stopped.
+    #[test]
+    fn a_closed_browser_stops_only_what_ssoxy_still_reads() {
+        let e = env(&["wiki.example.org"], true, true);
+        let closed = |_: &Env| Some(Can::Public);
+        let stop = |url: &str| {
+            let c = call(json!({ "tool_name": "WebFetch", "tool_input": { "url": url } }));
+            e.reason(&c.unwrap(), closed)
+        };
+        let reason = stop("https://www.kabum.com.br/x").unwrap();
+        assert!(reason.contains("without your session"), "{reason}");
+        assert!(!reason.contains("with your session"), "{reason}");
+        // An allowed site is ssoxy's for the session, a site only the browser opens can't load,
+        // and one that needs a sign-in has nothing to show.
+        for url in [
+            "https://wiki.example.org/",
+            "https://shopee.com.br/search?keyword=x",
+            "https://www.comparemania.com.br/promocoes-bonificadas",
+        ] {
+            assert!(stop(url).is_none(), "{url}");
+        }
+        let search = json!({ "tool_name": "WebSearch", "tool_input": { "query": "rust" } });
+        assert!(e.reason(&call(search).unwrap(), closed).is_none());
     }
 
     #[test]
@@ -785,10 +852,11 @@ mod tests {
     fn two_browsers_are_named_in_the_reason() {
         let e = env(&["a.wiki.example.org"], true, false);
         let url = call(json!({ "tool_name": "WebFetch", "tool_input": { "url": "https://a.wiki.example.org/" } })).unwrap();
-        let two = |_: &Env| Some(vec!["chrome".to_owned(), "brave".to_owned()]);
+        let two = |_: &Env| Some(Can::Session(vec!["chrome".to_owned(), "brave".to_owned()]));
         let reason = e.reason(&url, two).unwrap();
         assert!(reason.contains("chrome, brave") && reason.contains("--browser <name>"));
-        let one = e.reason(&url, |_| Some(vec!["chrome".to_owned()])).unwrap();
+        let one = |_: &Env| Some(Can::Session(vec!["chrome".to_owned()]));
+        let one = e.reason(&url, one).unwrap();
         assert!(!one.contains("--browser"));
     }
 
@@ -797,21 +865,13 @@ mod tests {
         let search =
             call(json!({ "toolName": "web_search", "toolArgs": { "query": "rust hooks" } }))
                 .unwrap();
-        assert!(
-            env(&[], true, false)
-                .reason(&search, |_| Some(Vec::new()))
-                .is_none()
-        );
-        let reason = env(&[], true, true)
-            .reason(&search, |_| Some(Vec::new()))
-            .unwrap();
+        assert!(env(&[], true, false).reason(&search, up).is_none());
+        let reason = env(&[], true, true).reason(&search, up).unwrap();
         assert!(reason.contains("ssoxy web search 'rust hooks'"));
         // A query that can't be quoted gives the verb alone.
         let odd =
             call(json!({ "tool_name": "WebSearch", "tool_input": { "query": "it's" } })).unwrap();
-        let reason = env(&[], true, true)
-            .reason(&odd, |_| Some(Vec::new()))
-            .unwrap();
+        let reason = env(&[], true, true).reason(&odd, up).unwrap();
         assert!(reason.contains("`ssoxy web search` with the same text"));
     }
 

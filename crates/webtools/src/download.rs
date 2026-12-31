@@ -81,6 +81,9 @@ pub struct Saved {
     pub host: String,
     /// Whether the user's cookies went with the request that got it.
     pub session: bool,
+    /// Something to know about this file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// The last request of a download.
@@ -98,9 +101,12 @@ struct Asked<'a> {
 
 impl Downloads {
     pub(crate) async fn save(&self, url: &str, dest: Dest) -> Result<Saved> {
-        let got = self.get(url, dest);
+        // Set when the browser couldn't be asked for the session and the request goes on without
+        // it (ADR 0106): how the call fails if that request gives no file.
+        let mut unasked = None;
+        let got = self.get(url, dest, &mut unasked);
         // An MCP host gives a call up after a while (ADR 0091).
-        match loads_by() {
+        let got = match loads_by() {
             Some(at) => tokio::time::timeout_at(at, got).await.unwrap_or_else(|_| {
                 Err(Failure::new(
                     Code::TimedOut,
@@ -110,10 +116,37 @@ impl Downloads {
                 .into())
             }),
             None => got.await,
+        };
+        let Some(mut f) = unasked else {
+            return got;
+        };
+        match got {
+            Ok(mut saved) => {
+                saved.warnings.push(format!(
+                    "{}: saved without the user's session, as ssoxy couldn't ask their browser. \
+                     If it should be the file they get signed in, download it again once this is \
+                     done: {}",
+                    saved.host,
+                    f.user.unwrap_or_default()
+                ));
+                Ok(saved)
+            }
+            Err(e) => {
+                let without = Failure::of(&e);
+                f.message = format!(
+                    "{}. Without their session it could not be downloaded: {}",
+                    f.message.trim_end_matches('.'),
+                    without.message
+                );
+                // What the server said holds whoever asked: a 404, or how long to leave it.
+                f.status = without.status;
+                f.retry_after_s = without.retry_after_s;
+                Err(f.into())
+            }
         }
     }
 
-    async fn get(&self, url: &str, dest: Dest) -> Result<Saved> {
+    async fn get(&self, url: &str, dest: Dest, unasked: &mut Option<Failure>) -> Result<Saved> {
         let given = Url::parse(url)
             .ok()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
@@ -166,7 +199,9 @@ impl Downloads {
             let mut session = false;
             if with_session {
                 limits.check("GET", &at)?;
-                if let Some(source) = &self.cookies {
+                if let Some(source) = &self.cookies
+                    && unasked.is_none()
+                {
                     session = match read.get(&host) {
                         Some(had) => *had,
                         None => {
@@ -176,7 +211,16 @@ impl Downloads {
                                     !found.cookies.is_empty()
                                 }
                                 Err(e) if e.is::<NoCookies>() => false,
-                                Err(e) => return Err(unread(e, &host)),
+                                Err(e) => {
+                                    let may = e.downcast_ref::<NotConnected>();
+                                    let may = may.is_some_and(|n| n.unasked);
+                                    let e = unread(e, &host);
+                                    if !may {
+                                        return Err(e);
+                                    }
+                                    *unasked = Some(Failure::of(&e));
+                                    false
+                                }
                             };
                             read.insert(host, had);
                             had
@@ -184,7 +228,9 @@ impl Downloads {
                     };
                 }
             }
-            let response = tokio::time::timeout(IDLE, quiet.get(&at, with_session))
+            // Without the session read, as a host outside `allow`: public addresses only.
+            let signed = with_session && unasked.is_none();
+            let response = tokio::time::timeout(IDLE, quiet.get(&at, signed))
                 .await
                 .map_err(|_| silent(&at))??;
             if let Some(to) = location(&response, &at)? {
@@ -298,6 +344,7 @@ async fn keep(response: wreq::Response, asked: Asked<'_>, dest: Dest) -> Result<
         kind,
         host,
         session: asked.session,
+        warnings: Vec::new(),
     })
 }
 
@@ -629,6 +676,24 @@ mod tests {
         }
     }
 
+    /// The extension of a browser that can't be asked: closed, or, with `unasked` false, with
+    /// something to fix first.
+    struct NoBrowser {
+        unasked: bool,
+    }
+
+    impl CookieSource for NoBrowser {
+        fn load(&self, _: &Url) -> Result<Found> {
+            Err(NotConnected {
+                why: "nothing listens at /home/someone/host.sock".into(),
+                ask: "Start Chrome".into(),
+                stops: false,
+                unasked: self.unasked,
+            }
+            .into())
+        }
+    }
+
     /// What a request asked for, and whether it carried the cookie.
     type Seen = Arc<Mutex<Vec<(String, bool)>>>;
 
@@ -791,6 +856,39 @@ mod tests {
         let f = failed(&d, &format!("http://127.0.0.1:{port}/away")).await;
         assert_eq!(f.code, Code::SiteNotAllowed, "{f}");
         assert_eq!(seen.lock().unwrap().last().unwrap().0, "/away");
+    }
+
+    /// ADR 0106: with the browser closed, a public file of an allowed site is saved all the same.
+    #[tokio::test]
+    async fn a_closed_browser_costs_a_public_file_only_the_session() {
+        let seen = Seen::default();
+        let port = lab(seen.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = downloads(dir.path(), r#""127.0.0.1""#);
+        d.cookies = Some(Arc::new(NoBrowser { unasked: true }));
+        let at = |path: &str| format!("http://127.0.0.1:{port}{path}");
+        let got = d.save(&at("/open"), Dest::In(d.folder.clone())).await;
+        let got = got.unwrap();
+        assert!(!got.session);
+        let warned = got.warnings.join(" ");
+        assert!(warned.contains("without the user's session"), "{warned}");
+        assert!(
+            warned.contains("Start Chrome") && !warned.contains("someone"),
+            "{warned}"
+        );
+        // A file that takes the session fails as without the fallback, with why.
+        let f = failed(&d, &at("/go")).await;
+        assert_eq!(f.code, Code::ExtensionNotConnected, "{f}");
+        assert!(f.message.contains("HTTP 401"), "{f}");
+        assert_eq!(f.status, Some(401), "{f}");
+        assert!(seen.lock().unwrap().iter().all(|(_, signed_in)| !signed_in));
+        // What has to be fixed first fails at once, with nothing requested.
+        d.cookies = Some(Arc::new(NoBrowser { unasked: false }));
+        let before = seen.lock().unwrap().len();
+        let f = failed(&d, &at("/open")).await;
+        assert_eq!(f.code, Code::ExtensionNotConnected, "{f}");
+        assert_eq!(seen.lock().unwrap().len(), before);
+        assert_eq!(files(&d), 1);
     }
 
     #[tokio::test]

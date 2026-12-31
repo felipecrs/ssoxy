@@ -359,11 +359,12 @@ impl Host {
         if within.is_zero() {
             return std::future::pending().await;
         }
+        let asked = tokio::time::Instant::now();
         match self.question(params, within).await {
             Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
                 std::future::pending().await
             }
-            got => got.ok(),
+            got => got.ok().and_then(|r| from_a_person(r, asked)),
         }
     }
 
@@ -440,6 +441,17 @@ fn allow_form(once: bool) -> Option<ElicitationSchema> {
         .required_enum_schema("answer", choice)
         .build()
         .ok()
+}
+
+/// A decline that comes this soon after the question is the host's own: a headless Agent SDK
+/// session declines at once with nobody there, and no person reads a question and answers in a
+/// second.
+const AT_ONCE: Duration = Duration::from_secs(1);
+
+/// `r`, the answer to a question asked at `asked`, unless the host declined it by itself: that is
+/// no answer, so it is never the user's "no" (ADR 0093).
+fn from_a_person(r: ElicitResult, asked: tokio::time::Instant) -> Option<ElicitResult> {
+    (r.action != ElicitationAction::Decline || asked.elapsed() >= AT_ONCE).then_some(r)
 }
 
 /// What the user chose in [`allow_form`]. An accept or a decline is an answer, and anything but
@@ -1108,7 +1120,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
     alone for `retry_after_s` seconds. `status` says what ssoxy may do here, why a call would fail and what was refused, `read_log` \
     what it did. A public page loads without the user's session where they haven't allowed its \
-    site, so ask with `request_access` only when a call ends `site_not_allowed`, or you need what \
+    site, or while their browser is closed, so ask with `request_access` only when a call ends `site_not_allowed`, or you need what \
     they see signed in or an API tool, with all such sites at once: the user decides. To set ssoxy up in front of \
     another MCP server or CLI, load the skill `skill://ssoxy-connect/SKILL.md`.";
 
@@ -1625,6 +1637,20 @@ mod tests {
         assert_eq!(error["code"], "site_not_allowed", "{error}");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains("hasn't answered"), "{message}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
+    /// A headless session declines the server's question by itself: not the user's "no".
+    #[tokio::test]
+    async fn request_access_declined_at_once_is_not_the_users_no() {
+        let host = asking(true, Some(ElicitationAction::Decline));
+        let web = crate::tools::tests::web(Vec::new());
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")))
+            .with_control(control::tests::unused());
+        let args = serde_json::json!({ "urls": ["https://new.test/"] });
+        let got = legacy_call(server, host.clone(), "request_access", args).await;
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
         assert_eq!(host.asked.lock().unwrap().len(), 1);
     }
 

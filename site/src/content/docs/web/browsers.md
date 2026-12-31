@@ -383,6 +383,10 @@ page as above, with no session, for every site, the ones you allowed too
 It does the same when the extension gives a read no answer. The answer says so in its `warnings`
 and in `via` (`"started_by": "ssoxy"`), and isn't kept.
 
+[`download`](/web/download/) does the same for a file on a public address: saved with no session,
+with a warning. The [`fetch` hook](/guides/agent-plugin/#what-the-hook-does) still sends an agent to
+ssoxy for a catalog page that loads this way, and `status` says that such pages still load.
+
 A page that needs you fails as before, with why it couldn't be read without your session: a sign-in,
 a check, a `404` or `410` (a private page answers a stranger so), or a site file with
 `"sign_in": true` or `"browser": "user"`. Actions and probes fail as before too. The code is

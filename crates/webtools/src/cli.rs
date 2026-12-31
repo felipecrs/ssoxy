@@ -1876,7 +1876,7 @@ async fn download(url: &str, output: Option<PathBuf>, out: &Out) -> Result<u8> {
         "Saved {} ({} bytes, {}) from {}, {session} your session.",
         got.path, got.size, got.kind, got.host
     );
-    show(out, true, &got, &text, &[]);
+    show(out, true, &got, &text, &got.warnings);
     Ok(0)
 }
 

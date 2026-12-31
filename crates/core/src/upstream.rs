@@ -579,6 +579,7 @@ mod tests {
                     why: "read /home/someone/.ssoxy/host.sock (os error 13)".into(),
                     ask: "Run ssoxy as the user who runs the browser".into(),
                     stops: true,
+                    unasked: false,
                 }
                 .into()
             })),
