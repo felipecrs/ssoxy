@@ -568,6 +568,27 @@ pub fn unread(host: &str, why: Option<&str>) {
     let _ = append(&sink.path, "unread", &line);
 }
 
+/// The `check` event (ADR 0109): a site's bot check reached the user, who has to answer it.
+#[derive(Debug, Serialize)]
+struct Check<'a> {
+    at: Timestamp,
+    command: &'a str,
+    host: &'a str,
+}
+
+/// Writes a [`Check`] line. Only a host is written.
+pub fn check(host: &str) {
+    let Some(sink) = sink() else {
+        return;
+    };
+    let line = Check {
+        at: Timestamp::now(),
+        command: &sink.began.command,
+        host,
+    };
+    let _ = append(&sink.path, "check", &line);
+}
+
 /// The `tool` event: one call of an MCP tool of `ssoxy mcp`, written when it ends.
 #[derive(Debug, Serialize)]
 pub struct Tool<'a> {

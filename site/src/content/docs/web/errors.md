@@ -40,7 +40,7 @@ The list is stable: a code keeps its meaning, and a new kind of failure gets a n
 | Code | When | What to do |
 |------|------|------------|
 | `needs_user` | Only you can go on: a site showed a captcha, a sign-in page, a consent page or a subscription wall, and `reason` says which. ssoxy never answers one, and looks for no other way around it. | Ask the user, naming the site (`host`) and what to do (`user`), then call again. Leave the site alone for `retry_after_s`. |
-| `rate_limited` | The site asked ssoxy to slow down (HTTP 429, or its own page). | Wait `retry_after_s`. |
+| `rate_limited` | The site asked ssoxy to slow down (HTTP 429, or its own page), or, in `skipped`, an engine is left alone [after a bot check](#when-a-check-shows-up), for what's left of 30 minutes. | Wait `retry_after_s`. |
 | `http_status` | The site refused or failed to serve the page; `status` is the HTTP status. | Use another source, or retry after `retry_after_s` for a 5xx. |
 | `unfinished` | The page didn't finish loading what ssoxy waits for, or a chain of redirects through other sites ran for five minutes. | Try again in a moment. |
 | `timed_out` | A page didn't load in time: your browser's background tab was frozen or stayed busy, no answer came back before ssoxy stopped waiting, or an MCP tool call that is no task (`run_action` and [API tools](/web/api-tools/) aside) was 100 seconds old, so ssoxy stopped waiting before your MCP host gave the call up. ssoxy doesn't read it again by itself. | Call again after `retry_after_s` for the stores or sources that failed only (`sources`), so fewer tabs load at once. |
@@ -153,7 +153,17 @@ doesn't wait answers at once, and so does every call from a host without tasks, 
 included.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
-for one person's use. Respect each site's terms; this is not a crawler.
+for one person's use. Respect each site's terms; this is not a crawler. A site with a
+[`pace`](/web/sites/) is slower: all your ssoxy processes together load its pages one at a time,
+that many seconds apart, as with Google's search pages (10).
+
+When a bot check reaches you, the answer says so in its `warnings` and [the log](/reference/log/)
+has a `check` line. For the next 30 minutes, a search that names no engine leaves out an engine on
+that host and uses the next one, and says why in `skipped` (`rate_limited`), in every ssoxy process
+of yours. Naming the engine still searches it, with a warning. When every engine would be left out,
+none is, and neither is one holding a tab ssoxy left open for you, so that calling again takes it
+up. A check that passes by itself doesn't count
+([ADR 0109](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0109-pace-a-site-and-rest-it-after-a-check.md)).
 
 ### A site the extension isn't allowed on
 

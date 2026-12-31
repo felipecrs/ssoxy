@@ -18,6 +18,7 @@ pub mod hook;
 pub mod items;
 pub mod markdown;
 pub mod mcp;
+mod pace;
 pub mod page;
 pub mod pdf;
 pub mod proto;

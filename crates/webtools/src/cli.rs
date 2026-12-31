@@ -38,7 +38,7 @@ pub enum Command {
     Search {
         query: String,
         /// An engine's id in the catalog (`ssoxy web catalog list`). Without it, the first default
-        /// engine that answers.
+        /// engine ssoxy can use now.
         #[arg(long)]
         engine: Option<String>,
         /// The results page, from 1.
@@ -1986,6 +1986,7 @@ fn build(
     }))
     .with_points_value(config.points_value.clone())
     .with_limits(ssoxy_core::limits::Limits::of(config))
+    .paced_in(paths.data.join("pace"))
     .with_pdf_reader(std::env::current_exe().context("finding ssoxy's own path")?);
     let web = match cookies {
         Some(source) => web.with_cookies(source),
