@@ -17,7 +17,7 @@ RUN packages='gnome-shell xwayland xdg-desktop-portal xdg-desktop-portal-gnome a
     && if [ -z "$UBUNTU_MIRROR" ]; then apt-get update; else \
       sed -Ei "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#$UBUNTU_MIRROR#" $sources; \
       { timeout 30 apt-get update \
-        && timeout 180 apt-get install -y --no-install-recommends --download-only $packages; } \
+        && timeout 5 apt-get install -y --no-install-recommends --download-only $packages; } \
       || { sed -i "s#$UBUNTU_MIRROR#http://archive.ubuntu.com/ubuntu/#" $sources && apt-get update; }; \
     fi \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages \
