@@ -356,8 +356,9 @@ nothing:
   consent page or a block. A check is never loaded another way. The same page may look different with
   your session, so the answer carries a warning, with the way to your version, and ssoxy doesn't keep
   the page for ten minutes as it does others.
-- A 404 or 410 is an answer too: `fetch` fails as `http_status`, saying it was read without your
-  session, and nothing is asked of you to learn that a page isn't there. Some sites, such as GitHub
+- A 404 or 410 is an answer too: the call (`fetch`, a search, a stay's page) fails as
+  `http_status`, saying it was read without your session, and nothing is asked of you to learn that a
+  page isn't there. Some sites, such as GitHub
   for a private repository, answer a 404 to anyone signed out, so the answer says to ask you to
   allow the site if the page should exist.
 - Otherwise the call asks you to allow the site in the extension, and says why the page couldn't be
@@ -472,9 +473,7 @@ ssoxy's own browser starts with none: when a site in `allow` shows
 it a sign-in page, ssoxy reads your cookies for that site's host from your browser, by your
 config's method, copies them into its browser and loads the page once more. With `cookies`, an
 HTTP 401 or 403 from such a site counts too. It reads them again each time it meets the wall, so
-it never keeps a stale copy. [`screenshot`](/web/screenshot/#where-the-page-loads) under `extension`
-is the one tool that copies them before the page loads, wall or not: `fetch` reads the page in your
-browser, signed in, and the picture should show the same.
+it never keeps a stale copy.
 
 With `capture`, each read is a capture: ssoxy asks for your screen (in a dialog, or through your
 MCP host), then opens a window of your browser with DevTools for a few seconds, as
