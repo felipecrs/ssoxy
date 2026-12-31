@@ -35,7 +35,8 @@ It depends on what else the agent has.
   method, it is the gate for `ssoxy web`'s page loads, and `allow` isn't read for them. A site you
   haven't allowed there is still [read with no
   session](/web/browsers/#sites-you-havent-allowed-in-the-extension), from public addresses only, so
-  the agent can read the public web without a click.
+  the agent can read the public web without a click, and so is any site [while your browser is
+  closed](/web/browsers/#with-your-browser-closed).
   [Screenshots](/web/screenshot/), [`web.render`](/web/browsers/#read-the-session-in-one-browser-and-load-the-pages-in-another)
   and [API tools](/web/api-tools/) need the host in `allow` too.
 - **A question per action.** Each [action](/web/actions/) run asks in your MCP host or in an ssoxy
