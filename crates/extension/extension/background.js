@@ -664,7 +664,9 @@ async function settle(tabId, ready, stop, watch, deadline) {
       if (e.late && (await chrome.tabs.get(tabId)).frozen) throw e;
       continue; // a navigation in flight, or a busy page
     }
-    if (!p || p.ready || p.stopped || !p.html) return !!p?.stopped;
+    // A response that isn't HTML (JSON, text, an image) has no text to watch: it is all in once
+    // the document is parsed, and a slow one comes in parts.
+    if (!p || p.ready || p.stopped || (!p.html && p.parsed)) return !!p?.stopped;
     // Text stands still while the server holds the rest of the HTML back (a shell flushed before
     // its results): it counts once all of it is in, as in `ssoxy web`.
     stable = p.arrived && p.len > 0 && p.len === last ? stable + 1 : 0;
@@ -685,6 +687,7 @@ function probe(ready, stop) {
       return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w));
     }),
     complete: document.readyState === "complete",
+    parsed: document.readyState !== "loading",
     // This runs in the extension's isolated world, where the page can't replace `performance`;
     // guarded anyway, as browser.rs is, which runs in the page's own world.
     arrived:

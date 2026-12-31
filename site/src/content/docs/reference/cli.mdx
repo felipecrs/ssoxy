@@ -389,7 +389,7 @@ Usage: ssoxy web <COMMAND>
 
 Commands:
   search      Search the web
-  fetch       Print a page as Markdown
+  fetch       Print a page as Markdown, or a JSON or text response as its body
   download    Save a file to disk by ssoxy's own request, with no tab or download in your browser
   probe       Tell how a page can be read, by its structure: the requests it makes, the shape of the JSON it carries, the names of its cookies and what CSS selectors match, never a value. For finding where a site's data comes from before writing its catalog entry. Needs the extension: the page loads in your browser
   screenshot  Save a picture of a page, or of one element of it, as a PNG or a JPEG, or an `<svg>` element of it as an SVG, taken in a browser that ssoxy starts without a window, with your session only where a page of a host in `allow` asks you to sign in (or answers 401 or 403, except under `capture`)
@@ -478,7 +478,7 @@ Options:
 ### `ssoxy web fetch`
 
 ```text
-Print a page as Markdown
+Print a page as Markdown, or a JSON or text response as its body
 
 Usage: ssoxy web fetch [OPTIONS] <URL>
 

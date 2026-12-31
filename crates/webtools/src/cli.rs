@@ -47,7 +47,7 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
-    /// Print a page as Markdown.
+    /// Print a page as Markdown, or a JSON or text response as its body.
     Fetch {
         url: String,
         /// auto: the main content when the page has one; page: the whole page.

@@ -2573,12 +2573,13 @@ impl Tab {
                 Err(_) => continue,
             };
             let len = v[1].as_u64().filter(|&l| l > 0);
-            // A PDF or an image has no DOM to wait for.
+            // A PDF, an image, JSON or text has no DOM to wait for, only its bytes: all in once
+            // the document is parsed.
             let html = v[4].as_str().is_none_or(|t| t.contains("html"));
             // The probe runs between parser tasks: on a page that still streams in, `ready` can
             // match its first result, and a read then would get half the page.
             let ready = v[2] == true && v[0] != "loading";
-            if ready || v[3] == true || !html {
+            if ready || v[3] == true || (!html && v[0] != "loading") {
                 return Ok(());
             }
             // Text stands still while the server holds the rest of the HTML back (a shell flushed
@@ -3982,6 +3983,44 @@ pub(crate) mod tests {
         let files: Vec<_> = std::fs::read_dir(saved.path()).unwrap().collect();
         assert!(files.is_empty(), "{files:?}");
         mux.kill();
+    }
+
+    /// A JSON or text response that comes in parts is read once all of it is in, not as far as it
+    /// got by the first look.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_response_that_is_no_web_page_is_read_whole() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = tcp.read(&mut [0u8; 4096]).await;
+                    let (first, rest) = (r#"{"first":1,"#, r#""last":2}"#);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n\
+                         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                        first.len() + rest.len()
+                    );
+                    let _ = tcp.write_all(format!("{head}{first}").as_bytes()).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let _ = tcp.write_all(rest.as_bytes()).await;
+                });
+            }
+        });
+        let b = Browser::new(BrowserKind::Chrome, None, Via::Own);
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/data.json")).unwrap();
+        let load = Load {
+            scope: Scope::new(["127.0.0.1".to_owned()]),
+            ..Load::default()
+        };
+        let page = b.open(&url, load).await.unwrap();
+        assert!(page.html.contains(r#""last":2"#), "{}", page.html);
+        b.shutdown().await;
     }
 
     /// A page's `alert` or `confirm` as it loads is dismissed, in a tab and in a private one, so
