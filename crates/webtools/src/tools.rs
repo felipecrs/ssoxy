@@ -2841,6 +2841,15 @@ impl<B: Browse> Web<B> {
         let _pending = Pending::new(Code::NeedsUser);
         let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
         let mut reads = 0;
+        // A bot check that reaches the user is logged, and its host rests (ADR 0109). With nobody
+        // to ask, `wait_for_user` shows it to no one.
+        let host = url.host_str().unwrap_or_default();
+        let check = matches!(e, Refusal::Challenge { .. })
+            && (self.attended || ASK.try_with(|_| ()).is_ok());
+        // Until the wait ends, other loads of the host wait for it too (ADR 0111). Taken before
+        // the check's own grace, so that none starts one of its own meanwhile.
+        let asking = (self.pace_dir.as_deref().filter(|_| check))
+            .and_then(|dir| pace::Asking::start(dir, host));
         // Some checks need nobody (a proof of work, a script that sets a cookie and reloads): the
         // page is past one within seconds, as in any browser. Only looking, never acting on it.
         if matches!(e, Refusal::Challenge { .. }) {
@@ -2854,11 +2863,6 @@ impl<B: Browse> Web<B> {
                 Err(None) => {}
             }
         }
-        // A bot check that reaches the user is logged, and its host rests (ADR 0109). With nobody
-        // to ask, `wait_for_user` shows it to no one.
-        let check = matches!(e, Refusal::Challenge { .. })
-            && (self.attended || ASK.try_with(|_| ()).is_ok());
-        let host = url.host_str().unwrap_or_default();
         if check {
             self.check_reached(host);
         }
@@ -2881,6 +2885,10 @@ impl<B: Browse> Web<B> {
         let got = self
             .wait_for_user(tab, &what, &waiting, deadline, watch)
             .await;
+        match asking {
+            Some(asking) if got.is_err() => asking.unanswered(),
+            _ => {}
+        }
         if check && got.is_ok() {
             check_passed(host);
         }
@@ -8205,6 +8213,24 @@ pub(crate) mod tests {
             got.contains("Boils water") && !got.contains("Alex"),
             "{got}"
         );
+    }
+
+    /// ADR 0111: a check the user gives no answer to is marked so, for the loads that waited.
+    #[tokio::test(start_paused = true)]
+    async fn a_check_with_no_answer_is_said_to_the_loads_behind_it() {
+        for yes in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let pace = dir.path().join("pace");
+            let w = web_with(Via::User, captcha_then_results()).paced_in(pace.clone());
+            let user = Arc::new(User {
+                yes,
+                asked: Mutex::default(),
+            });
+            let ask: Arc<dyn Ask> = user.clone();
+            let _ = ASK.scope(ask, w.search("x", Some("google"), 1)).await;
+            assert!(!crate::pace::asking(&pace, "www.google.com"));
+            assert_eq!(crate::pace::unanswered(&pace, "www.google.com"), !yes);
+        }
     }
 
     #[tokio::test(start_paused = true)]

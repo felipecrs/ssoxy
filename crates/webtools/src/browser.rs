@@ -28,9 +28,11 @@
 use crate::failure::{Code, Failure};
 use crate::page::{Marks, Page, Picture, Tier};
 use crate::quiet::Landing;
+use crate::tools::{ANSWER_WITHIN, Pending, answer_by};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
+use ssoxy_core::code::Reason;
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use ssoxy_core::settings::ExtensionFolder;
@@ -1062,6 +1064,8 @@ impl Browser {
     /// is waited for while the other is held: a process with no free tab holds up no other
     /// process, and a load waiting for its turn takes no tab.
     async fn slot(&self, host: &str, load: &Load) -> Result<Slot> {
+        // Set once this load waits behind a bot check that reached the user: when it stops.
+        let mut behind = None;
         loop {
             let tab = Arc::clone(&self.tabs).acquire_owned().await?;
             let Some(pace) = &load.pace else {
@@ -1070,6 +1074,30 @@ impl Browser {
                     _tab: tab,
                 });
             };
+            // One bot check of a host waits for the user at a time (ADR 0111).
+            if crate::pace::asking(&pace.dir, host) {
+                drop(tab);
+                // Until it reaches the user it may pass by itself: nothing to give up on yet.
+                if crate::pace::resting(&pace.dir, host).is_some() {
+                    if load.give_way {
+                        return Err(crate::pace::Rested.into());
+                    }
+                    let (until, _) = behind.get_or_insert_with(|| {
+                        let full = tokio::time::Instant::now() + ANSWER_WITHIN;
+                        let until = answer_by().map_or(full, |at| full.min(at));
+                        (until, Pending::new(Code::NeedsUser))
+                    });
+                    if tokio::time::Instant::now() >= *until {
+                        return Err(check_waits(host).into());
+                    }
+                }
+                tokio::time::sleep(crate::pace::LOOK).await;
+                continue;
+            }
+            // What this waited behind got no answer: no second tab for it.
+            if behind.is_some() && crate::pace::unanswered(&pace.dir, host) {
+                return Err(check_waits(host).into());
+            }
             match crate::pace::turn(&pace.dir, host, pace.gap) {
                 Ok(turn) => {
                     // The check may have come while this waited.
@@ -1358,6 +1386,22 @@ impl Slot {
             turn.unused();
         }
     }
+}
+
+/// The failure of a load that gave up behind another's bot check of `host` (ADR 0111).
+fn check_waits(host: &str) -> Failure {
+    let message = format!(
+        "a bot check on {host} waits for the user's answer, brought up by another ssoxy call, so \
+         this one opened no tab of its own"
+    );
+    Failure::needs_user(Reason::Captcha, message)
+        .host(host)
+        .agent(
+            "Ask the user (see `user`), then call again. Leave this host alone until they answer.",
+        )
+        .user(format!(
+            "answer the bot check on {host} in your browser, then ask again."
+        ))
 }
 
 /// The extension's refusal (`e`) of a site the user hasn't allowed in it, as `site_not_allowed`,
@@ -3236,6 +3280,51 @@ pub(crate) mod tests {
         let got = b.slot("a.example", &gives_way).await;
         assert!(got.err().is_some_and(|e| e.is::<crate::pace::Rested>()));
         assert!(theirs().unwrap().is_some(), "it loaded nothing");
+    }
+
+    /// ADR 0111: while a bot check of a host waits for the user, a paced load of it waits too,
+    /// with no tab, and gives up with it when they give no answer.
+    #[tokio::test]
+    async fn a_load_waits_behind_a_check_instead_of_opening_a_tab_of_its_own() {
+        use crate::pace::Asking;
+        let dir = tempfile::tempdir().unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, Via::User);
+        let load = paced(dir.path(), Duration::ZERO);
+        let soon = Duration::from_millis(500);
+        // As another process of the user would: the check reached them, and waits.
+        crate::pace::checked(dir.path(), "a.example");
+        let theirs = || Asking::start(dir.path(), "a.example").unwrap();
+
+        let asking = theirs();
+        let mut ours = Box::pin(b.slot("a.example", &load));
+        assert!(tokio::time::timeout(soon, &mut ours).await.is_err());
+        assert_eq!(b.tabs.available_permits(), TABS, "it holds no tab");
+        // A search with somewhere else to go goes there at once.
+        let gives_way = Load {
+            give_way: true,
+            ..load.clone()
+        };
+        let got = b.slot("a.example", &gives_way).await;
+        assert!(got.err().is_some_and(|e| e.is::<crate::pace::Rested>()));
+        asking.unanswered();
+        let got = ours.await.err().unwrap();
+        assert_eq!(Failure::of(&got).code, Code::NeedsUser, "{got:#}");
+
+        // A later load tries again, and one behind a check that was answered goes on.
+        drop(b.slot("a.example", &load).await.unwrap());
+        let asking = theirs();
+        let mut ours = Box::pin(b.slot("a.example", &load));
+        assert!(tokio::time::timeout(soon, &mut ours).await.is_err());
+        drop(asking);
+        drop(ours.await.unwrap());
+
+        // A call that must answer first does.
+        let _asking = theirs();
+        let call = crate::tools::Call::answering_within(Some(soon));
+        let got = crate::tools::CALL
+            .scope(call, b.slot("a.example", &load))
+            .await;
+        assert_eq!(Failure::of(&got.err().unwrap()).code, Code::NeedsUser);
     }
 
     #[tokio::test]
