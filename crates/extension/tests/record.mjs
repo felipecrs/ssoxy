@@ -88,6 +88,19 @@ p.add(`${API}?callback=first`);
 p.window.first({ ret: "token" });
 assert.deepEqual(await p.recorded("_k", 2000), { text: '{"n":2}' });
 
+// The refusal was answered before the read looks, and the page asks again a moment later.
+p = page("https://shop.example/item/1");
+p.record(PATH, "_k");
+p.window.refused = () => {};
+p.add(`${API}?callback=refused`);
+p.window.refused({ ret: "token" });
+setTimeout(() => {
+  p.window.again = () => {};
+  p.add(`${API}?callback=again`);
+  setTimeout(() => p.window.again({ n: 2 }), 100);
+}, 20);
+assert.deepEqual(await p.recorded("_k", 2000), { text: '{"n":2}' });
+
 // A request that never answers: the last answer there is, once the wait is over.
 p.window.third = () => {};
 p.add(`${API}?callback=third`);

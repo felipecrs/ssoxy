@@ -50,6 +50,12 @@ Then with the code as built: one more load in the same setup, calling the extens
 `SUCCESS` and 9 variants, and no `data_error`, in 11.7 s. The site file reads that answer to the
 fixture's variants and prices.
 
+Not verified on this listing: that a variant's `url` opens that variant. The design study saw it
+once on item 32992227812, where `pdp_ext_f` with `sku_id` 66940265509 selected `15mm Plum`, and
+`20mm Plum` without it. A check of the listing above on 2027-01-01 stopped at its first load, the
+page without a `sku_id` as the control: it selected `Micro M` and held a bot-check element
+(a `baxia` dialog or `punish` frame), so no variant URL was opened.
+
 ## Consequences
 
 - Only the extension does it. ssoxy's own browser, the quiet fetch and an older extension list
@@ -59,7 +65,9 @@ fixture's variants and prices.
   for the user at a captcha is read after the page has loaded, so it can miss the answer too.
 - The page can see the wrapper, and can change what is kept: the answer is untrusted, as the
   page's HTML is. It is never logged.
-- The field names are those of one listing. A listing that differs gives a warning, not an error.
+- The field names are those of one listing. A listing that keeps its variants or prices elsewhere
+  gives a warning and the one variant the page describes, not an error. One that keeps only the
+  option names elsewhere lists its variants without them.
 
 ## Rejected
 

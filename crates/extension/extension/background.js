@@ -839,11 +839,15 @@ function record(path, key) {
 // {text}, or {error}.
 async function recorded(key, wait) {
   const end = Date.now() + wait;
+  let before = false;
   for (;;) {
     const got = window[key];
     const late = Date.now() >= end;
-    if (got?.text && (got.answered >= got.asked || late)) return { text: got.text };
+    const done = got?.answered >= got?.asked;
+    // Done twice in a row: a page asks again a moment after it got a refusal.
+    if (got?.text && ((done && before) || late)) return { text: got.text };
     if (late) return { error: "the page got no answer to that request" };
+    before = done;
     await new Promise((r) => setTimeout(r, 100));
   }
 }
