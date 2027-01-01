@@ -32,7 +32,8 @@ What a server can do to keep a host waiting, and why none of it works for every 
 - A tab with a check stays open for them when somebody was asked and the wait ran out, and the
   next call of that host takes it up. Another load of the host closes it only once a look shows
   that it no longer needs them. One tab stays per host: of two, the one held first. The
-  extension closes it after six minutes in any case.
+  extension closes it six minutes after ssoxy last asked about it (amended 2027-01-01: the six
+  minutes used to run from the first keep, so a person who took a few calls lost the tab).
 - A check that passes by itself still gets its 8 seconds of looks, so a call that meets one late
   can answer that much after the 45.
 - The question to the host is withdrawn half a second before. That is no "no": the next call asks

@@ -124,8 +124,8 @@ seconds that it is still waiting when the host asked for progress. In this order
 
 1. ssoxy keeps the tab open and brings it to the front. Through the extension, a tab is kept
    only when its page is at a captcha or sign-in path. It stays open while you go through pages
-   the extension can't see, such as another site's sign-in, and the extension closes it after six
-   minutes in any case.
+   the extension can't see, such as another site's sign-in, and the extension closes it six
+   minutes after ssoxy last asked about it.
 2. A notice asks you to answer the page in that tab, and so does your MCP host when it can ask
    during the call. Decline there, and the tool call ends with `needs_user`.
 3. ssoxy checks the same tab every two seconds, without reloading it.

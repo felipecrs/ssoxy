@@ -622,7 +622,9 @@ function locate(a, mode) {
     const hit = document.elementFromPoint(x, y);
     return hit === e ? { x, y } : { why: "covered", by: hit && name(hit) };
   }
-  e.scrollIntoView({ block: "center", inline: "center" });
+  // "instant": under CSS `scroll-behavior: smooth` what follows would measure before the scroll has
+  // moved, and a hidden tab never moves it.
+  e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   if (mode === "into") return {};
   const r = e.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0) return { why: "hidden" };
@@ -677,7 +679,9 @@ function locate(a, mode) {
   hit.dispatchEvent(new MouseEvent("mousedown", { ...at, buttons: 1 }));
   hit.dispatchEvent(new PointerEvent("pointerup", ptr));
   hit.dispatchEvent(new MouseEvent("mouseup", at));
-  hit.click();
+  // An SVG element has no `click()`. The event follows a link around it as `click()` would.
+  if (hit.click) hit.click();
+  else hit.dispatchEvent(new MouseEvent("click", at));
   // Outlines what was clicked, after the events so the page's handlers don't see it, and only in a
   // tab the user is looking at: in a hidden one an animation
   // never finishes, and a page that waits on its animations would wait on. An animation, not a

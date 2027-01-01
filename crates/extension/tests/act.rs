@@ -150,6 +150,22 @@ fn lab() -> (u16, Hits) {
                         shadow('x-gone', '<p>van' + 'ished</p>'); shadow('x-date', 'long' + ' ago');</script>"
                         .into(),
                     "/covered" => "<button id=b>Add</button><div style='position:fixed;inset:0' id=cover></div>".into(),
+                    // What a click at the centre of an icon link hits is an SVG element.
+                    "/icon" => format!(
+                        "<a id=b href='{base}/page?icon' aria-label=Add><svg width=60 height=60><rect width=60 height=60 /></svg></a>"
+                    ),
+                    // A page that scrolls smoothly, as Bootstrap's do, with its button far below.
+                    "/smooth" => "<style>html { scroll-behavior: smooth }</style><div style='height:4000px'></div>\
+                        <button id=b onclick=\"this.textContent='Clicked'\">Add</button><div style='height:4000px'></div>"
+                        .into(),
+                    // A page whose server answers after the milliseconds in the query.
+                    "/late" => {
+                        let ms = path.split_once('?').and_then(|(_, q)| q.parse().ok()).unwrap_or(0);
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        "<main>late</main>".into()
+                    }
+                    // Its content is there at once, and its `load` only 20 s later.
+                    "/slowload" => "<main id=in>there</main><img src='/late?20000'>".into(),
                     "/opener" => format!(
                         "<button id=open onclick=\"window.open('{base}/page?new')\">Open</button>\
                          <button id=later onclick=\"const w = window.open(''); setTimeout(() => w.location.href = '{base}/page?later', 100)\">Later</button>\
@@ -1822,4 +1838,119 @@ async fn what_a_page_sees_of_a_read_and_a_click() {
             "{out:#}"
         );
     }
+}
+
+/// A click at an SVG element, which has no `click()`, and a click and a read's scrolls on a page
+/// whose CSS scrolls smoothly, which must be where they were sent before anything is measured.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_click_lands_on_an_icon_and_on_a_page_that_scrolls_smoothly() {
+    // Forced on: a machine with its animations off scrolls at once whatever the page says. A tab in
+    // the background, as ssoxy's are, then never makes a smooth scroll at all.
+    let Some(lab) = launch(false, &["--enable-smooth-scrolling"]).await else {
+        return;
+    };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  const acting = await act({ op: "open", scope: ["127.0.0.1"] });
+  const at = (url) => act({ op: "goto", ...acting, url, challenge: "" });
+  const click = () => act({ op: "click", ...acting, target: { origins: ["BASE"], css: "#b", text: null }, text: "Add", leaves: false });
+  await at("BASE/icon");
+  out.icon = await click();
+  out.followed = (await chrome.tabs.get(acting.tab)).url;
+  await at("BASE/smooth");
+  out.smooth = await click();
+  out.clicked = html(await act({ op: "read", ...acting, challenge: "" })).includes(">Clicked<");
+  await act({ op: "close", ...acting });
+  // Two scrolls of two windows each, looked at in the tab the read leaves.
+  const kept = (await readPage("BASE/smooth", { keep: true, stop: ["/smooth"], scroll: 2 })).page.tab;
+  const [y, height] = await run(kept, () => [scrollY, innerHeight]);
+  out.scrolled = y >= 4 * height - 1 ? "four windows" : `${y} of ${4 * height}`;
+  await letGo(kept);
+  return out;
+"##,
+        )
+        .await;
+    assert_eq!(
+        out,
+        json!({
+            "icon": { "opened": null },
+            "followed": format!("http://127.0.0.1:{}/page?icon", lab.port),
+            "smooth": { "opened": null },
+            "clicked": true,
+            "scrolled": "four windows",
+        }),
+        "{out:#}"
+    );
+}
+
+/// A kept tab sent back to the page asked for is read once it is there, however slow its server
+/// and wherever the user's answer left it, and not held for a late `load`. Each request about it
+/// keeps it six minutes more, unless it is frozen.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_kept_tab_is_read_where_it_was_sent_and_kept_while_asked_about() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const out = {};
+  const scope = ["127.0.0.1"];
+  const tab = (await readPage("BASE/page", { scope, keep: true, stop: ["/page"] })).page.tab;
+  const ask = (url, read) => readPage(url, { tab, scope, ...read });
+  const back = async (goto) => {
+    const t = Date.now();
+    const r = await ask(goto, { op: "read", settle: true, goto });
+    // Well under the 25 s a load may take, for an address that only differs after its `#`.
+    return { url: r.page?.url ?? r, late: html(r).includes("<main>late</main>"), quick: Date.now() - t < 15000 };
+  };
+  out.slow = await back("BASE/late?3000");
+  out.hash = await back("BASE/late?3000#part");
+  // The user's answer took the tab to a site they allowed, outside the read's hosts.
+  await loaded(tab, () => chrome.tabs.update(tab, { url: "BTEST/page" }));
+  // Which rewrites its address all along, as a single-page app can.
+  await run(tab, () => void setInterval(() => history.pushState(null, "", "#" + Date.now()), 100), [], 10000, "MAIN");
+  out.elsewhere = await back("BASE/late?2000");
+  const start = Date.now();
+  const early = await ask("BASE/slowload", { op: "read", settle: true, goto: "BASE/slowload", ready: "#in" });
+  out.early = { there: html(early).includes(">there<"), quick: Date.now() - start < 10000 };
+  // Each request, with a minute left on the alarm, renews it.
+  out.left = {};
+  for (const op of ["front", "check", "read"]) {
+    await chrome.alarms.create(`keep:${tab}`, { when: Date.now() + 60000 });
+    await ask("BASE/page", { op });
+    const alarm = await chrome.alarms.get(`keep:${tab}`);
+    out.left[op] = Math.round((alarm?.scheduledTime - Date.now()) / 60000);
+  }
+  // A frozen tab answers no look, and none renews it.
+  const get = chrome.tabs.get;
+  chrome.tabs.get = async (i) => ({ ...(await get.call(chrome.tabs, i)), frozen: i === tab });
+  await chrome.alarms.create(`keep:${tab}`, { when: Date.now() + 60000 });
+  out.frozen = (await ask("BASE/page", { op: "check" })).code;
+  out.left.frozen = Math.round(((await chrome.alarms.get(`keep:${tab}`))?.scheduledTime - Date.now()) / 60000);
+  chrome.tabs.get = get;
+  await ask("BASE/page", { op: "close" });
+  await until(async () => !(await exists(tab)));
+  out.closed = { tab: await exists(tab), alarm: !!(await chrome.alarms.get(`keep:${tab}`)) };
+  return out;
+"##,
+        )
+        .await;
+    let base = format!("http://127.0.0.1:{}", lab.port);
+    let late = |path: &str| json!({ "url": format!("{base}{path}"), "late": true, "quick": true });
+    assert_eq!(
+        out,
+        json!({
+            "slow": late("/late?3000"),
+            "hash": late("/late?3000#part"),
+            "elsewhere": late("/late?2000"),
+            "early": { "there": true, "quick": true },
+            "frozen": "tab_busy",
+            "left": { "front": 6, "check": 6, "read": 6, "frozen": 1 },
+            "closed": { "tab": false, "alarm": false },
+        }),
+        "{out:#}"
+    );
 }
