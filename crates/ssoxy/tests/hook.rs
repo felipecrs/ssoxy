@@ -30,6 +30,9 @@ impl Home {
             .env("SSOXY_CONFIG", self.dir.path().join("config.jsonc"))
             .env("SSOXY_ENDPOINT", endpoint)
             .env("SSOXY_NO_OPEN", "1")
+            // Where Linux and macOS keep the host manifests: none of this machine's.
+            .env("HOME", self.dir.path())
+            .env("XDG_CONFIG_HOME", self.dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -80,6 +83,26 @@ impl Home {
             .unwrap()
             .expect("ready");
         host
+    }
+
+    /// Registers a native host for Chrome, as `ssoxy setup` does: with no extension connected,
+    /// the browser is then only closed.
+    fn register(&self) {
+        let profile = match () {
+            () if cfg!(windows) => "home/hosts/chrome",
+            () if cfg!(target_os = "macos") => {
+                "Library/Application Support/Google/Chrome/NativeMessagingHosts"
+            }
+            () => "google-chrome/NativeMessagingHosts",
+        };
+        let dir = self.dir.path().join(profile);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = serde_json::json!({ "path": BIN });
+        std::fs::write(
+            dir.join("io.github.felipecrs.ssoxy.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
     }
 
     fn state(&self) -> String {
@@ -220,6 +243,23 @@ fn without_the_extension_or_with_a_broken_config_the_call_goes_through() {
         ),
         ""
     );
+}
+
+/// ADR 0106: with the browser closed, a catalog page still loads, without the session.
+#[test]
+fn a_closed_browser_stops_a_catalog_page_it_can_still_read() {
+    let home = Home::new(r#"{ "allow": ["a.docs.test-site.example"] }"#);
+    home.register();
+    let page = fetch("s", "https://www.kabum.com.br/x");
+    let out = home.hook("pre-tool-use", "claude-code", &page);
+    assert!(out.contains("without your session"), "{out}");
+    // What only the session could read is left to the host's tool, and so is everything with
+    // the quiet tier off.
+    let mine = fetch("s", "https://a.docs.test-site.example/");
+    assert_eq!(home.hook("pre-tool-use", "claude-code", &mine), "");
+    let off = Home::new(r#"{ "web": { "quiet": false } }"#);
+    off.register();
+    assert_eq!(off.hook("pre-tool-use", "claude-code", &page), "");
 }
 
 #[test]

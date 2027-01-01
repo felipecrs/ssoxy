@@ -258,6 +258,9 @@ pub struct NotConnected {
     /// A command that doesn't start for it (not an MCP server, and the browser is running) stops
     /// with `why`, exit 70. A later read of one that started says `ask` in its 401 all the same.
     pub stops: bool,
+    /// The browser couldn't be asked: it may only be closed, or its extension gave no answer.
+    /// `download` then goes on without the session (ADR 0106).
+    pub unasked: bool,
 }
 
 impl std::fmt::Display for NotConnected {

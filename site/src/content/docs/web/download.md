@@ -34,6 +34,10 @@ session: the rest of the way goes without it.
 ssoxy allow add files.example.com
 ```
 
+While your browser is closed, or its extension gives no answer, an allowed site's file is requested
+with no cookie too, from a public address only. One that everyone may read is saved, with a warning;
+one that needs you fails as `extension_not_connected`, so start the browser and download again.
+
 ## What it does with the file
 
 - It never writes over a file. Where the name is taken, it saves `report (1).pdf`.

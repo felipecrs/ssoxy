@@ -151,6 +151,9 @@ to freeze. The host formats are frozen by the tests in `crates/ssoxy/tests/hook.
   the plugin runs with no dependency installed to make them. Skills reach opencode 2 over MCP
   (#188); opencode 1 gets them through `config.skills.paths`.
 
+Amended 2026-12-31: with the browser closed, the hook still stops a fetch of catalog pages that
+load without it ([ADR 0106](0106-public-pages-load-without-the-browser.md)).
+
 ## Answers to the issue's open questions
 
 | Question | Answer | Evidence |

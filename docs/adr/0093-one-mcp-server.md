@@ -58,6 +58,13 @@ Three tools join the web and API ones. They are separate tools because their ann
   host is not a "no", and the next call asks again. A "no" holds until the server restarts, for
   `request_access` and the web tools' question alike: otherwise text a model read could keep
   asking until one mis-click.
+- A decline that comes within a second of the question is no answer either (amended 2026-12-31): a
+  headless [Agent SDK](https://code.claude.com/docs/en/agent-sdk/mcp) session, with nobody there,
+  declines by itself at once, and that was remembered as the user's "no". The protocol has no field
+  that tells the two apart, and no person reads a question and declines it that fast. It holds for
+  the web tools' questions too, and after one ssoxy shows no Allow card
+  ([ADR 0095](0095-allow-from-the-card.md)) and waits for none: nobody is there to click it. A
+  host that takes longer than that to decline by itself is still taken at its word.
 - On 2026-07-28 the question goes back as `InputRequiredResult`. `requestState` is a random,
   single-use id that ssoxy maps to the hosts the question listed, so a client can't turn a yes for
   some hosts into a yes for others, or replay it.
@@ -76,6 +83,9 @@ Three tools join the web and API ones. They are separate tools because their ann
   ([ADR 0084](0084-reload-a-running-mcp-server.md)).
 - Under the `extension` method the browser also has a permission that only a click gives. ssoxy opens
   the popup ([ADR 0061](0061-open-the-popup-for-the-allow.md)) and waits, with progress, then says what to click.
+  The notice with that goes out once per host in five minutes (amended 2026-12-31), as long as the
+  popup doesn't come forward again ([ADR 0103](0103-two-clicks-to-allow.md)):
+  an agent that calls again doesn't notify the user again.
 - Every wait, for the form, the dialog or the click, ends when the call's time does
   ([ADR 0091](0091-a-call-answers-before-its-host-gives-up.md)): 45 seconds, or 5 minutes in a task.
   No answer in that time is no "no": the answer says so, and the next call asks again. An

@@ -29,6 +29,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 mod actions;
@@ -337,8 +338,8 @@ const ASK_WITHIN: Duration = Duration::from_secs(300);
 
 /// Asks the user through the MCP host, with a form that has nothing to fill: accepting says they
 /// will answer the page. It doesn't say they have: the tool watches the page for that. Never
-/// for a call that may turn into a task (ADR 0108).
-struct Host(Peer<RoleServer>);
+/// for a call that may turn into a task (ADR 0108). The flag is [`Ask::nobody`].
+struct Host(Peer<RoleServer>, AtomicBool);
 
 impl Host {
     /// Asks `text` with the form `schema`: the answer, if one comes within [`ASK_WITHIN`].
@@ -359,11 +360,18 @@ impl Host {
         if within.is_zero() {
             return std::future::pending().await;
         }
+        let asked = tokio::time::Instant::now();
         match self.question(params, within).await {
             Err(rmcp::ServiceError::Timeout { .. }) if within < ASK_WITHIN => {
                 std::future::pending().await
             }
-            got => got.ok(),
+            got => {
+                let answer = from_a_person(got.ok()?, asked);
+                if answer.is_none() {
+                    self.1.store(true, Ordering::Relaxed);
+                }
+                answer
+            }
         }
     }
 
@@ -419,6 +427,10 @@ impl Ask for Host {
     ) -> Pin<Box<dyn Future<Output = Option<Allow>> + Send + 'a>> {
         Box::pin(async move { allowed(&self.elicit(text, allow_form(once)?).await?) })
     }
+
+    fn nobody(&self) -> bool {
+        self.1.load(Ordering::Relaxed)
+    }
 }
 
 /// The form that asks for access: one required choice. Required, so a host that accepts by itself
@@ -440,6 +452,17 @@ fn allow_form(once: bool) -> Option<ElicitationSchema> {
         .required_enum_schema("answer", choice)
         .build()
         .ok()
+}
+
+/// A decline that comes this soon after the question is the host's own: a headless Agent SDK
+/// session declines at once with nobody there, and no person reads a question and answers in a
+/// second.
+const AT_ONCE: Duration = Duration::from_secs(1);
+
+/// `r`, the answer to a question asked at `asked`, unless the host declined it by itself: that is
+/// no answer, so it is never the user's "no" (ADR 0093).
+fn from_a_person(r: ElicitResult, asked: tokio::time::Instant) -> Option<ElicitResult> {
+    (r.action != ElicitationAction::Decline || asked.elapsed() >= AT_ONCE).then_some(r)
 }
 
 /// What the user chose in [`allow_form`]. An accept or a decline is an answer, and anything but
@@ -534,7 +557,7 @@ async fn run_with<T: serde::Serialize>(
     let call = async {
         match task.is_none() && modes.contains(&ElicitationMode::Form) {
             true => {
-                let host = Arc::new(Host(cx.peer.clone())) as Arc<dyn Ask>;
+                let host = Arc::new(Host(cx.peer.clone(), Default::default())) as Arc<dyn Ask>;
                 ASK.scope(host, call).await
             }
             false => call.await,
@@ -1108,7 +1131,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: the use
     says, ask the user what its `user` says, call again once they have, and leave its `host` \
     alone for `retry_after_s` seconds. `status` says what ssoxy may do here, why a call would fail and what was refused, `read_log` \
     what it did. A public page loads without the user's session where they haven't allowed its \
-    site, so ask with `request_access` only when a call ends `site_not_allowed`, or you need what \
+    site, or while their browser is closed, so ask with `request_access` only when a call ends `site_not_allowed`, or you need what \
     they see signed in or an API tool, with all such sites at once: the user decides. To set ssoxy up in front of \
     another MCP server or CLI, load the skill `skill://ssoxy-connect/SKILL.md`.";
 
@@ -1625,6 +1648,41 @@ mod tests {
         assert_eq!(error["code"], "site_not_allowed", "{error}");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains("hasn't answered"), "{message}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
+    /// A headless session declines the server's question by itself: not the user's "no".
+    #[tokio::test]
+    async fn request_access_declined_at_once_is_not_the_users_no() {
+        let host = asking(true, Some(ElicitationAction::Decline));
+        let web = crate::tools::tests::web(Vec::new());
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")))
+            .with_control(control::tests::unused());
+        let args = serde_json::json!({ "urls": ["https://new.test/"] });
+        let got = legacy_call(server, host.clone(), "request_access", args).await;
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+    }
+
+    /// A headless session on a sign-in page outside `allow`: the call answers at once, with no
+    /// card to wait on.
+    #[tokio::test(start_paused = true)]
+    async fn a_decline_at_once_offers_no_card() {
+        let (web, cards) = crate::tools::tests::signed_out_with_card();
+        let server = Server::new(web, Acting::new(std::env::temp_dir().join("unused.jsonl")));
+        let host = asking(true, Some(ElicitationAction::Decline));
+        let started = tokio::time::Instant::now();
+        let args = serde_json::json!({ "url": "https://intranet.example/" });
+        let got = legacy_call(server, host.clone(), "fetch", args).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(cards(), 0);
+        let error = &got.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "site_not_allowed", "{error}");
+        assert!(
+            error["user"].as_str().unwrap().contains("allow add"),
+            "{error}"
+        );
         assert_eq!(host.asked.lock().unwrap().len(), 1);
     }
 

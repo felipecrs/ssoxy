@@ -124,7 +124,8 @@ See [Add a site to an MCP host](/guides/mcp-host-config/#hosts) for what it prin
 
 The hook runs before `web_extract`. It stops the call when a page of it is on a host you
 [allowed](/reference/configuration/#allowed-sites) or on one of ssoxy's [catalog](/web/sites/),
-and `ssoxy web` can load pages now. The agent reads a message that names `ssoxy web fetch '<url>'`
+and `ssoxy web` can load pages now (with the
+[browser closed](/web/browsers/#with-your-browser-closed), only catalog pages that load without it). The agent reads a message that names `ssoxy web fetch '<url>'`
 for each such page, and the `fetch` tool of the MCP server. If the agent calls `web_extract` again
 with the same pages, or with the pages ssoxy knows, it goes through, so a page ssoxy can't read
 never traps it. A call that mixes pages is stopped for the ones ssoxy knows; the others are left to

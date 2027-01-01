@@ -95,6 +95,7 @@ fn starts_with(e: anyhow::Error, starts: bool) -> anyhow::Error {
             why: u.why.clone(),
             ask: u.ask.clone(),
             stops: !(starts || u.soft),
+            unasked: u.soft || u.ask.starts_with(NO_ANSWER_ASK),
         }
         .into(),
         None => e,
@@ -1829,6 +1830,14 @@ mod tests {
             "not allowed starts too"
         );
         assert!(class(starts_with(allow(), false)).2, "and stops a command");
+        // `download` goes on with no session only where the browser couldn't be asked (ADR 0106).
+        let unasked = |e| {
+            let e = starts_with(e, true);
+            e.downcast_ref::<NotConnected>().unwrap().unasked
+        };
+        assert!(unasked(soft()));
+        assert!(unasked(Unavailable::hard("its own words", NO_ANSWER_ASK)));
+        assert!(!unasked(hard()), "something to fix first");
         // Anything else is as it was.
         let other = anyhow::anyhow!("a malformed answer");
         assert_eq!(starts_with(other, true).to_string(), "a malformed answer");

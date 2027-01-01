@@ -772,7 +772,8 @@ machine; a session-less request to any public host, with any path and query, nee
 under `cookies` and `capture`.
 
 While the user's browser isn't running, or its extension gives a read no answer, a page on a site
-they did allow is read this way too ([ADR 0106](docs/adr/0106-public-pages-load-without-the-browser.md)).
+they did allow is read this way too, and `download` requests a file of one with no cookie, from a
+public address only ([ADR 0106](docs/adr/0106-public-pages-load-without-the-browser.md)).
 ssoxy then makes that request itself: it sends the address, with any token its path or query holds,
 and no cookie.
 
@@ -828,7 +829,8 @@ What stops an agent from widening it, and what doesn't:
   ([ADR 0095](docs/adr/0095-allow-from-the-card.md)). `request_access` takes exact hosts only, up to 20,
   and its question names each one. Its answer is a required choice, so an MCP host that accepts
   by itself a form with nothing to fill in grants nothing. A "no" holds until the server
-  restarts, so the agent can't keep asking.
+  restarts, so the agent can't keep asking. A decline within a second of the question is the
+  host's own (a headless session), not a "no".
 - No wildcard covers public suffixes (`*.com.br`, `*.github.io`, `*.kawasaki.jp`): `allow` refuses it
   and says the site's own domain to write (it can't see a suffix an explicit rule names under a
   domain, such as `s3.amazonaws.com`), and the extension never asks the browser for one and ignores

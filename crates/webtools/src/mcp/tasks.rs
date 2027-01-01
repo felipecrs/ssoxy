@@ -453,6 +453,8 @@ mod tests {
         for (action, code) in [("cancel", "site_not_allowed"), ("decline", "declined")] {
             let asked = host.ask("tools/call", call.clone()).await;
             assert_eq!(asked["resultType"], "input_required", "{asked}");
+            // A decline at once would be the host's own, and no answer.
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             let mut again = call.clone();
             again["requestState"] = asked["requestState"].clone();
             again["inputResponses"] = json!({ "allow": { "action": action } });

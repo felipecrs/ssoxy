@@ -1841,6 +1841,7 @@ mod tests {
                     why: CLOSED.into(),
                     ask: format!("{START}, and if it is running, click the extension's icon"),
                     stops: false,
+                    unasked: true,
                 }
                 .into()),
             }

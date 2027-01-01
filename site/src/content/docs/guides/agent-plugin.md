@@ -42,7 +42,9 @@ stops it only when **all** of these hold:
 2. the host is in your [`allow` list](/reference/configuration/#allowed-sites) (an intranet name or
    an address too; `*` doesn't count), or is one a [catalog](/web/sites/) entry uses;
 3. ssoxy can load pages now: with the default `extension` method, the extension is connected in a
-   browser (the `browser` of your config file, when it names one);
+   browser (the `browser` of your config file, when it names one). With the browser closed, ssoxy
+   only reads [what is public](/web/browsers/#with-your-browser-closed), so it stops a fetch only
+   for [catalog](/web/sites/) pages that load that way, and never a search;
 4. the agent didn't just try the same page: the **second** try goes through, so ssoxy being down or
    unable to read a page never traps the agent in a loop.
 

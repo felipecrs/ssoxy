@@ -476,6 +476,11 @@ pub trait Ask: Send + Sync {
         let _ = (text, once);
         Box::pin(async { Some(Allow::No) })
     }
+    /// Whether the host has declined a question by itself, as a headless session does: nobody is
+    /// there to wait for.
+    fn nobody(&self) -> bool {
+        false
+    }
 }
 
 /// The user's answer to [`Ask::allow`].
@@ -2338,19 +2343,21 @@ impl<B: Browse> Web<B> {
                 let how = how.to_owned();
                 let within = within.clone();
                 Box::pin(async move {
-                    *cell
-                        .get_or_init(|| async move {
-                            tokio::time::sleep(QUESTION_AFTER).await;
-                            let text = format!(
-                                "{host} needs the ssoxy extension to be allowed in your browser, \
+                    cell.get_or_try_init(|| async move {
+                        tokio::time::sleep(QUESTION_AFTER).await;
+                        let text = format!(
+                            "{host} needs the ssoxy extension to be allowed in your browser, \
                                  and it isn't. To allow it: {how} ssoxy notices once you have and \
                                  goes on with the same request (it waits up to {within}). \
                                  Accept here if you did and ssoxy hasn't noticed; decline to leave \
                                  it. Only you can allow a site: ssoxy never does."
-                            );
-                            ask.ask(&text).await
-                        })
-                        .await
+                        );
+                        // A host's own decline ends this wait and is kept for no other.
+                        let said = ask.ask(&text).await;
+                        (said || !ask.nobody()).then_some(said).ok_or(())
+                    })
+                    .await
+                    .is_ok_and(|said| *said)
                 })
             }
             // Only a notification tells them: the wait is the polling.
@@ -2643,8 +2650,11 @@ impl<B: Browse> Web<B> {
     /// click do; a call that has to answer first (ADR 0091) says so in `message`, and the next
     /// one shows the card again.
     async fn offer_on_card(&self, host: &str, message: &mut String) -> Option<anyhow::Error> {
-        // Who can be asked, as for the extension's permission (ADR 0049).
-        let somebody = ASK.try_with(|_| ()).is_ok() || (self.attended && !self.ask_never);
+        // Who can be asked, as for the extension's permission (ADR 0049). A host that declined by
+        // itself has nobody to click a card, so the call answers at once.
+        let somebody = ASK
+            .try_with(|ask| !ask.nobody())
+            .unwrap_or(self.attended && !self.ask_never);
         if !somebody
             || self.save_allow.is_none()
             || self.declined(host)
@@ -5377,6 +5387,13 @@ pub(crate) mod tests {
         Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>")
     }
 
+    /// [`web_with_card`] over a sign-in page, and how many cards it has put on screen.
+    pub(crate) fn signed_out_with_card() -> (Web<Fake>, fn() -> usize) {
+        screen_with([]);
+        let cards = || on_screen(|s| s.shown.len());
+        (web_with_card(intranet_signin()).0, cards)
+    }
+
     /// ADR 0095: **Allow** on the card writes `allow`, and the call that waited loads the page.
     #[tokio::test(start_paused = true)]
     async fn allow_on_the_card_writes_allow_and_the_call_goes_on() {
@@ -7522,6 +7539,32 @@ pub(crate) mod tests {
         assert_eq!(started.elapsed(), QUESTION_AFTER + Duration::from_secs(5));
         // Looks every 2 s from 0 to 24 s, and no more after the no.
         assert_eq!(lock(&w.browser.loads).len(), 13);
+    }
+
+    /// A headless MCP host: it declines by itself, at once.
+    struct Headless(Mutex<u32>);
+
+    impl Ask for Headless {
+        fn ask<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            *lock(&self.0) += 1;
+            Box::pin(async { false })
+        }
+        fn nobody(&self) -> bool {
+            true
+        }
+    }
+
+    /// ADR 0093: its decline ends that wait, and the next call asks again.
+    #[tokio::test(start_paused = true)]
+    async fn a_headless_decline_of_the_extensions_question_is_kept_for_no_other() {
+        let w = web_until_allowed(Arc::default());
+        let host = Arc::new(Headless(Mutex::default()));
+        for asked in 1..=2 {
+            let fetch = w.fetch("https://gated.example/", Extract::Auto, 0, 100);
+            let e = ASK.scope(host.clone(), fetch).await.err().unwrap();
+            assert!(!format!("{e:#}").contains("earlier in this run"), "{e:#}");
+            assert_eq!(*lock(&host.0), asked);
+        }
     }
 
     /// `--ask never` fails at once even where somebody could be told (a terminal, notifications).

@@ -47,10 +47,25 @@ client's and a PDF's too. It said `user` for those, though the user's browser lo
 this is a fix to the field's documented meaning, whose browser loaded the pages
 ([ADR 0038](0038-one-output-contract.md)).
 
+**`download`** (amended 2026-12-31) goes the same way for a host in `allow`, the only one it reads a
+session for: when the extension couldn't be asked, its one request carries no cookie and reaches
+public addresses only, as for any host outside `allow` ([ADR 0099](0099-download.md)). The file is
+saved with a warning, and anything else fails as `extension_not_connected` with why the request
+without the session gave no file.
+
+**The `fetch` hook** ([ADR 0046](0046-agent-plugins.md)) passed every call while the browser was
+closed. It now stops a fetch whose pages are all catalog pages that load without it (not
+`"browser": "user"`, not `"sign_in": true`), and says they load without the session. A host that is
+only in `allow` is left to the agent's own tool, which reads it as well as ssoxy would with no
+session, and so is every search. `status` and the MCP server instructions say what still loads.
+
 ## Consequences
 
 - Sites whose entry says `"sign_in": true` or `"browser": "user"`, actions, probes, and
-  `web.quiet: false` or a machine proxy keep today's error.
+  `web.quiet: false` or a machine proxy keep today's error. `download` is the exception to the last
+  two: it makes its own request with no proxy whatever either says, with the browser open too
+  ([ADR 0099](0099-download.md)), so its fallback takes away only the cookie. It reads no
+  `"sign_in"`, and requests nothing from a `"browser": "user"` site either way.
 - An allowed site can be read without the session while the browser is closed. The warning on the
   answer is what tells the agent.
 - A public page that is gone fails as `extension_not_connected` while the browser is closed, not as
