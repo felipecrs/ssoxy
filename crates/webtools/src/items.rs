@@ -568,12 +568,16 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
     // A price before a discount is above what the buyer pays by card too.
     let above = card_price.or(price.as_ref().map(|p| p.0));
     let was_price = (money("was_price").map(|p| p.0)).filter(|o| above.is_none_or(|a| *o > a));
-    // schema.org's own URL for it, as its short name.
+    // schema.org's own URL for it, as its short name; or, where the store says only how many are
+    // left, whether any is.
     let availability = i.remove("availability").map(|a| {
         (a.trim_start_matches("https://schema.org/"))
             .trim_start_matches("http://schema.org/")
             .to_owned()
     });
+    let stock = i.get("stock").and_then(|t| dom::count(t, how));
+    let availability = availability
+        .or_else(|| stock.map(|n| if n == 0 { "OutOfStock" } else { "InStock" }.to_owned()));
     let no_price = price
         .is_none()
         .then(|| no_price(&i, availability.as_deref()));

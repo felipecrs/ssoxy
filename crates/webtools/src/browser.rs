@@ -269,6 +269,10 @@ pub struct Load {
     /// request the page made to a path ending with it, on the page's own origin, and the body is
     /// [`Page::request`] (ADR 0048). The extension only; ssoxy's own browser does not.
     pub page_request: Option<String>,
+    /// A URL path: the extension records, in the page, the answer the page's own script request
+    /// (JSONP) to a path ending with it gets, on any host, and it is [`Page::request`] (ADR 0110).
+    /// The extension only. A `Box<str>`, as [`Load::probe_request`] is.
+    pub capture: Option<Box<str>>,
     /// Ask the extension for what the page does and holds, as structure only: its requests, the
     /// shape of its JSON data and the names of its cookies, which come back as [`Page::probe`]
     /// (ADR 0052). The extension only.
@@ -1819,6 +1823,7 @@ fn read_args(load: &Load, extra: Value) -> Value {
         "scroll": load.scroll,
         "linked": load.linked,
         "request": load.page_request,
+        "capture": load.capture,
         "probe": load.probe,
         "probe_request": load.probe_request,
         "body": load.body,

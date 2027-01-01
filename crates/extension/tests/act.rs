@@ -136,6 +136,23 @@ fn lab() -> (u16, Hits) {
                         "<form method=post action='{other}/secret?post'><button id=go>Go</button></form>"
                     ),
                     "/page" => "<main>page</main><button id=b onclick=\"this.textContent='Clicked'\">Add</button>".into(),
+                    // Asks another origin for its data with a script (JSONP), and again at once when
+                    // the first answer is a refusal, as a page with no token does.
+                    "/jsonp" => format!(
+                        "<main id=m>page</main><script>let n = 0; (function ask() {{ const name = 'cb' + ++n; \
+                         window[name] = (a) => a.again ? ask() : (document.getElementById('m').textContent = a.shown); \
+                         const s = document.createElement('script'); s.src = '{b}/api/data.get/1.0/?callback=' + name + '&try=' + n; \
+                         document.head.append(s); }})();</script>"
+                    ),
+                    "/api/data.get/1.0/" => {
+                        kind = "text/javascript";
+                        // Late enough that the recorder is armed, as a real answer is.
+                        std::thread::sleep(std::time::Duration::from_millis(700));
+                        match path.ends_with("&try=1") {
+                            true => "cb1({again:true})".into(),
+                            false => "cb2({shown:'priced', list:[1,2]})".into(),
+                        }
+                    }
                     // Components: what one shows, its light children, a hidden one. The script writes
                     // its strings in two halves, so its source holds none of them.
                     "/shadow" => "<main><x-price><b slot=unit>un</b><i>loose</i><em slot=tab>shut</em></x-price>\
@@ -1078,6 +1095,41 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
 
 /// #465: a JSON viewer extension of the user's redraws the page, and Chrome redraws XML itself: a
 /// read that asks for it (`body`) brings the response as it was sent.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_read_records_the_answer_to_the_pages_own_script_request() {
+    let Some(lab) = start().await else { return };
+    // The answer is the last the page got, not the refusal before it, and the page still got it.
+    // A path the page never asks for gives a reason, and no capture gives neither.
+    let got = lab
+        .run(
+            r#"
+    const out = {};
+    for (const [name, capture] of [["asked", "/data.get/1.0/"], ["other", "/other.get/1.0/"], ["none", undefined]]) {
+      const page = (await readPage("BASE/jsonp", { scope: ["127.0.0.1"], capture })).page;
+      out[name] = { data: page.data ?? null, error: page.data_error ?? null, drawn: page.html.includes(">priced<") };
+    }
+    return out;
+  "#,
+        )
+        .await;
+    assert_eq!(
+        got["asked"]["data"], r#"{"shown":"priced","list":[1,2]}"#,
+        "{got}"
+    );
+    assert_eq!(got["asked"]["drawn"], true, "{got}");
+    assert_eq!(got["other"]["data"], Value::Null, "{got}");
+    assert_eq!(
+        got["other"]["error"], "the page got no answer to that request",
+        "{got}"
+    );
+    assert_eq!(
+        got["none"],
+        json!({ "data": null, "error": null, "drawn": true }),
+        "{got}"
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn a_redrawn_json_page_is_read_as_sent() {

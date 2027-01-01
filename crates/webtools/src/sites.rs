@@ -385,7 +385,17 @@ pub struct ProductPage {
     /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`.
     paths: Vec<String>,
     /// How to read each field of the product, under the page. Its URL is the page's.
+    #[serde(default)]
     fields: BTreeMap<String, Rules>,
+    /// The product's variants, each with its price and stock, from the answer to a request the
+    /// page itself makes with a script (JSONP), for a page that only draws the selected one
+    /// (docs/adr/0110-record-the-pages-own-script-request.md). `path` is what that script's
+    /// address ends with, on any host; the answer is what it hands its `callback`. `fields` read
+    /// each variant as a `page_request`'s do: `url`, `title`, `price`, `currency`, `variant` (its
+    /// option names), `stock` (how many are left) and `id`. Prices are read as the site writes
+    /// them. Only the ssoxy extension can: elsewhere `products` lists what the page describes.
+    #[serde(default)]
+    capture: Option<PageRequest>,
     /// CSS selectors of what its text leaves out, such as a hidden template its scripts show.
     #[serde(default)]
     pub drop: Vec<String>,
@@ -452,18 +462,19 @@ pub struct PageRequest {
 
 impl PageRequest {
     /// The results the browser returned for this request: `None` when it returned none (it was not
-    /// asked, or doesn't know the step), else the list in the body, or why there is none, as the
-    /// note that goes with the HTML read that stands in. The body is parsed once.
-    fn list(&self, page: &Page) -> Result<Option<Vec<Value>>, String> {
+    /// asked, or doesn't know the step), else the body and the list in it, or why there is none, as
+    /// the note that says what stands `instead`. The body is parsed once.
+    fn list(&self, page: &Page, instead: &str) -> Result<Option<(Value, Vec<Value>)>, String> {
         let what = format!("the page's own request to `{}`", self.path);
-        let instead = "so ssoxy read the page's HTML, which may hold only some of the results";
         match &page.request {
             None => Ok(None),
             Some(Err(why)) => Err(format!("{what} could not be read ({why}), {instead}")),
             Some(Ok(body)) => serde_json::from_str::<Value>(body)
                 .ok()
-                .and_then(|v| Some(lookup(&v, &self.each)?.as_array()?.clone()))
-                .map(Some)
+                .and_then(|v| {
+                    let list = lookup(&v, &self.each)?.as_array()?.clone();
+                    Some(Some((v, list)))
+                })
                 .ok_or_else(|| {
                     format!(
                         "{what} gave no list of results at `{}`, {instead}",
@@ -753,8 +764,16 @@ pub struct Rule {
     template: Option<String>,
     /// A JSON Pointer (RFC 6901) into a JSON item: `/offers/price`, `/images/0`. A key on an
     /// array takes its first element that has it, as schema.org's `offers` may be one offer or a
-    /// list.
+    /// list; `key=value` takes the element whose `key` is `value`.
     pointer: Option<String>,
+    /// For the answer of a `page_request` or a `product.capture`: a JSON Pointer into the whole
+    /// answer, for what a result names only by an id. `{/path}` is filled from the result; with
+    /// `split`, `{0}`, `{1}`, ... are the parts of one piece of the result's value.
+    lookup: Option<String>,
+    /// With `lookup`, and a `pointer` or `template` whose value holds several ids: what separates
+    /// the pieces, and the parts within one. `14:173;5:9` is split by `[";", ":"]`, each piece is
+    /// looked up, and what is found is joined with ", ". Nothing unless every piece is found.
+    split: Option<[String; 2]>,
     /// URLs: the link is the site's own redirect, which carries its target in a query
     /// parameter (or the first of these that has one): use the target.
     #[serde(default, deserialize_with = "one_or_many")]
@@ -1814,18 +1833,21 @@ impl Site {
         if let Some(Items::Css(s)) = &self.each {
             css(s).context("each")?;
         }
-        if let Some(req) = &self.page_request {
+        let capture = self.capture();
+        let requests = [
+            ("page_request", self.page_request.as_ref()),
+            ("product.capture", capture),
+        ];
+        for (key, req) in requests {
+            let Some(req) = req else { continue };
             if !path(&req.path) || req.path.starts_with("//") {
-                bail!(
-                    "`page_request.path` is a URL path without a query, such as \
-                     \"/api/v4/search\""
-                );
+                bail!("`{key}.path` is a URL path without a query, such as \"/api/v4/search\"");
             }
             if !req.each.starts_with('/') {
-                bail!("`page_request.each` is a JSON Pointer to the array: it starts with `/`");
+                bail!("`{key}.each` is a JSON Pointer to the array: it starts with `/`");
             }
             if req.fields.is_empty() {
-                bail!("`page_request.fields` says how to read a result: give at least `title`");
+                bail!("`{key}.fields` says how to read a result: give at least `title`");
             }
         }
         if let Some(place) = &self.place {
@@ -1846,6 +1868,9 @@ impl Site {
             if product.paths.is_empty() || product.paths.iter().any(|p| !path(p)) {
                 bail!("`product.paths` lists URL paths, such as \"/dp\"");
             }
+            if product.fields.is_empty() && product.capture.is_none() {
+                bail!("`product` says how to read it: give `fields` or `capture`");
+            }
             for d in &product.drop {
                 css(d).context("product.drop")?;
             }
@@ -1854,9 +1879,12 @@ impl Site {
         // fields read the data the results come from, when they come from a script's data, else
         // the page's elements; product page fields always read its elements.
         let element = matches!(self.each, Some(Items::Css(_)));
-        let requested = self.page_request.iter().flat_map(|r| &r.fields);
-        let fields =
-            (self.fields.iter().map(|f| (f, element))).chain(requested.map(|f| (f, false)));
+        // The third: a request's results, which have a whole answer to `lookup` in.
+        let requested = (requests.into_iter())
+            .filter_map(|(_, r)| r)
+            .flat_map(|r| &r.fields);
+        let fields = (self.fields.iter().map(|f| (f, element, false)))
+            .chain(requested.map(|f| (f, false, true)));
         let product = self
             .product
             .iter()
@@ -1870,9 +1898,38 @@ impl Site {
             .chain(history)
             .chain(product)
             .chain(places.map(|f| (f, true)));
-        for ((name, rules), element) in fields.chain(on_pages) {
+        let on_pages = on_pages.map(|(f, element)| (f, element, false));
+        for ((name, rules), element, request) in fields.chain(on_pages) {
             for r in &rules.0 {
                 let checked = || -> Result<()> {
+                    if r.lookup.is_some() || r.split.is_some() {
+                        let Some(to) = r.lookup.as_deref().filter(|_| request) else {
+                            bail!(
+                                "`lookup` (with `split`) reads the answer of a `page_request` or \
+                                 a `product.capture`"
+                            );
+                        };
+                        if !to.starts_with('/') {
+                            bail!("`lookup` {to:?} is a JSON Pointer: it starts with `/`");
+                        }
+                        let numbered = r.split.is_some();
+                        for key in keys(to) {
+                            match key {
+                                Some(k) if k.starts_with('/') => {}
+                                Some(k) if numbered && k.parse::<usize>().is_ok() => {}
+                                _ => bail!(
+                                    "a `lookup` key is a JSON Pointer into the result, or with \
+                                     `split` a number"
+                                ),
+                            }
+                        }
+                        if let Some(seps) = &r.split
+                            && (seps.iter().any(String::is_empty)
+                                || (r.pointer.is_none() && r.template.is_none()))
+                        {
+                            bail!("`split` is two separators, for a `pointer` or `template`");
+                        }
+                    }
                     if let Some(c) = &r.closest {
                         css(c)?;
                     }
@@ -1945,6 +2002,8 @@ impl Site {
                 r.leaves,
                 r.template.is_some(),
                 r.pointer.is_some(),
+                r.lookup.is_some(),
+                r.split.is_some(),
                 r.divide.is_some(),
             ];
             if reads.contains(&true) {
@@ -1969,6 +2028,7 @@ impl Site {
         let hosts = self.session();
         let ctx = Ctx {
             query: "",
+            whole: None,
             caches: Default::default(),
         };
         move |url: &Url| {
@@ -2171,10 +2231,18 @@ impl Site {
         }
     }
 
-    /// The results the page's own request gave, read with its `fields`.
-    fn read_list(&self, req: &PageRequest, list: &[Value], page: &Page, query: &str) -> Vec<Item> {
+    /// The results the page's own request gave, `list` of the `whole` answer, read with `req`'s
+    /// `fields`.
+    fn read_list(
+        &self,
+        req: &PageRequest,
+        (whole, list): &(Value, Vec<Value>),
+        page: &Page,
+        query: &str,
+    ) -> Vec<Item> {
         let ctx = Ctx {
             query,
+            whole: Some(whole),
             caches: Default::default(),
         };
         let mut items = vec![Item::new(); list.len()];
@@ -2199,10 +2267,11 @@ impl Site {
     pub fn read_page(&self, page: &Page, query: &str) -> Result<Read, embedded::Unread> {
         let mut problem = None;
         if let Some(req) = &self.page_request {
-            match req.list(page) {
-                Ok(Some(list)) => {
+            let instead = "so ssoxy read the page's HTML, which may hold only some of the results";
+            match req.list(page, instead) {
+                Ok(Some(got)) => {
                     return Ok(Read {
-                        items: self.read_list(req, &list, page, query),
+                        items: self.read_list(req, &got, page, query),
                         about: Item::new(),
                         requested: true,
                         problem: None,
@@ -2227,6 +2296,7 @@ impl Site {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query,
+            whole: None,
             caches: Default::default(),
         };
         let root = doc.root();
@@ -2323,6 +2393,7 @@ impl Site {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query: "",
+            whole: None,
             caches: Default::default(),
         };
         let root = doc.root();
@@ -2341,12 +2412,30 @@ impl Site {
         Some((offers, about))
     }
 
+    /// The request of its product pages whose answer lists a product's variants.
+    pub fn capture(&self) -> Option<&PageRequest> {
+        self.product.as_ref()?.capture.as_ref()
+    }
+
+    /// The variants the product page `page` got in the answer to its [`Site::capture`] request:
+    /// `None` when the browser handed no answer over, or why that answer lists none.
+    pub fn variants(
+        &self,
+        req: &PageRequest,
+        page: &Page,
+        instead: &str,
+    ) -> Result<Option<Vec<Item>>, String> {
+        let got = req.list(page, instead)?;
+        Ok(got.map(|got| self.read_list(req, &got, page, "")))
+    }
+
     /// The product on `page`, one of its product pages, read with its `product` fields.
     pub fn product(&self, page: &Page) -> Option<Item> {
         let def = self.product.as_ref()?;
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query: "",
+            whole: None,
             caches: Default::default(),
         };
         let root = doc.root();
@@ -2453,6 +2542,8 @@ pub(crate) const ARTICLE: &[(&str, &[&str])] = &[
 
 struct Ctx<'a> {
     query: &'a str,
+    /// The whole answer a request's results come from, for [`Rule::lookup`].
+    whole: Option<&'a Value>,
     /// The search caches of the last [`CACHES`] `matches` this read used, by the rule's address:
     /// made on first use and dropped with the read, so nothing is kept per thread (see
     /// [`compile`]).
@@ -2503,10 +2594,14 @@ impl Rule {
     }
 
     fn on_json(&self, v: &Value, ctx: &Ctx) -> Option<String> {
-        let raw = match (&self.template, &self.pointer) {
-            (Some(t), _) => fill(t, ctx, |k| text(lookup(v, k)?))?,
-            (None, Some(p)) => text(lookup(v, p)?)?,
-            (None, None) => text(v)?,
+        let own = || match (&self.template, &self.pointer) {
+            (Some(t), _) => fill(t, ctx, |k| text(lookup(v, k)?)),
+            (None, Some(p)) => text(lookup(v, p)?),
+            (None, None) => text(v),
+        };
+        let raw = match &self.lookup {
+            Some(to) => self.looked_up(to, v, own, ctx)?,
+            None => own()?,
         };
         match self.divide {
             Some(by) => {
@@ -2514,6 +2609,38 @@ impl Rule {
                 self.finish(&format!("{:.2}", n / by), ctx)
             }
             None => self.finish(&raw, ctx),
+        }
+    }
+
+    /// [`Rule::lookup`]: the value at `to`, filled from `item`, in the whole answer; with
+    /// [`Rule::split`], one for each piece of `value`, joined.
+    fn looked_up(
+        &self,
+        to: &str,
+        item: &Value,
+        value: impl FnOnce() -> Option<String>,
+        ctx: &Ctx,
+    ) -> Option<String> {
+        let whole = ctx.whole?;
+        let at = |parts: &[&str]| {
+            let path = fill(to, ctx, |k| {
+                let filled = match k.parse::<usize>() {
+                    Ok(i) => parts.get(i)?.to_string(),
+                    Err(_) => text(lookup(item, k)?)?,
+                };
+                // One step of the pointer, whatever it holds.
+                Some(filled.replace('~', "~0").replace('/', "~1"))
+            })?;
+            text(lookup(whole, &path)?)
+        };
+        match &self.split {
+            None => at(&[]),
+            Some([between, within]) => {
+                let found: Option<Vec<String>> = (value()?.split(between.as_str()))
+                    .map(|piece| at(&piece.split(within.as_str()).collect::<Vec<_>>()))
+                    .collect();
+                Some(found?.join(", "))
+            }
         }
     }
 
@@ -2587,8 +2714,9 @@ fn fill(template: &str, ctx: &Ctx, get: impl Fn(&str) -> Option<String>) -> Opti
 }
 
 /// The value at the JSON Pointer `pointer` (RFC 6901) in `v`: `/offers/price`, `/images/0`, and the
-/// whole of `v` for `""`. One extension: a key on an array looks in its first element that has it,
-/// as schema.org's `offers` may be one offer or a list.
+/// whole of `v` for `""`. Two extensions: a key on an array looks in its first element that has it,
+/// as schema.org's `offers` may be one offer or a list; and `key=value` takes the element of an
+/// array whose `key` is `value`, as in `/values/id=173/name`.
 pub fn lookup<'a>(v: &'a Value, pointer: &str) -> Option<&'a Value> {
     let mut at = v;
     if pointer.is_empty() {
@@ -2597,9 +2725,13 @@ pub fn lookup<'a>(v: &'a Value, pointer: &str) -> Option<&'a Value> {
     for token in pointer.strip_prefix('/')?.split('/') {
         let key = token.replace("~1", "/").replace("~0", "~");
         at = match at {
-            Value::Array(all) => match key.parse::<usize>() {
-                Ok(i) => all.get(i)?,
-                Err(_) => all.iter().find_map(|e| e.get(key.as_str()))?,
+            Value::Array(all) => match (key.parse::<usize>(), key.split_once('=')) {
+                (Ok(i), _) => all.get(i)?,
+                (_, Some((k, want))) => {
+                    let is = |e: &&Value| e.get(k).and_then(text).as_deref() == Some(want);
+                    all.iter().find(is)?
+                }
+                _ => all.iter().find_map(|e| e.get(key.as_str()))?,
             },
             v => v.get(key.as_str())?,
         };
@@ -3713,6 +3845,72 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("field `price`"), "{e}");
+    }
+
+    #[test]
+    fn a_request_looks_up_what_a_result_names_by_id() {
+        let json = |fields: &str| {
+            format!(
+                r#"{{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={{query}}",
+                    "each": "li", "product": {{"paths": ["/item"], "capture": {{"path": "/q",
+                    "each": "/skus", "fields": {fields}}}}}}}"#
+            )
+        };
+        let s = site(&json(
+            r#"{"title": {"lookup": "/title"}, "url": "/sku", "stock": "/stock",
+                "price": {"lookup": "/prices/{/sku}"},
+                "variant": {"pointer": "/path", "split": [";", ":"],
+                    "lookup": "/props/id={0}/values/id={1}/name"}}"#,
+        ));
+        let answer = r#"{"title": "Plug", "prices": {"a": "1,50", "b": "2,50", "c": "3,50"},
+            "props": [{"id": 14, "values": [{"id": 1, "name": "Red"}, {"id": 2, "name": "Blue"}]},
+                {"id": 5, "values": [{"id": 9, "name": "US"}]}],
+            "skus": [{"sku": "a", "path": "14:1;5:9", "stock": 3},
+                {"sku": "b", "path": "14:2;5:9", "stock": 0},
+                {"sku": "c", "path": "14:7;5:9", "stock": 1}]}"#;
+        let mut page = Page::from_html("https://s.example/item/1", "");
+        page.request = Some(Ok(answer.into()));
+        let req = s.capture().unwrap();
+        let found = s.variants(req, &page, "").unwrap().unwrap();
+        let (products, _) = crate::items::products(found, "s", s.style_of(false));
+        let got: Vec<_> = (products.iter())
+            .map(|p| (p.variant.as_deref(), p.price, p.availability.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Some("Red, US"), Some(1.5), Some("InStock")),
+                (Some("Blue, US"), Some(2.5), Some("OutOfStock")),
+                // A value the answer doesn't name: no name at all, not half of one.
+                (None, Some(3.5), Some("InStock")),
+            ]
+        );
+
+        let bad = |entry: &str| {
+            let e = Sites::parse(&format!("{{\"entries\": [{entry}]}}")).unwrap_err();
+            format!("{e:#}")
+        };
+        for (fields, why) in [
+            (r#"{"title": {"lookup": "title"}}"#, "is a JSON Pointer"),
+            (r#"{"title": {"lookup": "/a/{0}"}}"#, "`split` a number"),
+            (
+                r#"{"title": {"split": [";", ":"], "pointer": "/p"}}"#,
+                "reads the answer",
+            ),
+            (
+                r#"{"title": {"lookup": "/a", "split": [";", ":"]}}"#,
+                "two separators",
+            ),
+        ] {
+            let e = bad(&json(fields));
+            assert!(e.contains(why), "{fields}: {e}");
+        }
+        let elements = r#"{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={query}",
+            "each": "li", "fields": {"title": {"lookup": "/a"}}}"#;
+        assert!(bad(elements).contains("reads the answer"));
+        let idle = r#"{"id": "s", "name": "S", "kind": "shop", "url": "https://s.example/?q={query}",
+            "each": "li", "product": {"paths": ["/item"]}}"#;
+        assert!(bad(idle).contains("give `fields` or `capture`"));
     }
 
     #[test]

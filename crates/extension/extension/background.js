@@ -574,9 +574,20 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
   const end = since + (wait ? LOAD_MS : 0) + RUN_MS;
   const left = () => Math.max(end - Date.now(), 1000);
   let stopped = false;
+  // The answer to a script request the page makes itself (`record`), armed on each document the
+  // tab shows, before the page asks (docs/adr/0110-record-the-pages-own-script-request.md).
+  const capture = wait && typeof read.capture === "string" ? { path: read.capture, key: randomKey() } : null;
+  const arm = async () =>
+    capture &&
+    run(tabId, record, [capture.path, capture.key], left(), "MAIN").catch((e) => {
+      if (/No tab with id/.test(e.message)) throw e;
+      return false; // about:blank, or a navigation in flight
+    });
   try {
     if (wait) {
-      stopped = await settle(tabId, read.ready ?? null, read.stop ?? [], watch, end - RUN_MS);
+      // Right away: a page asks for its data as soon as its first script runs.
+      while (capture && !watch.escaped && Date.now() < end - RUN_MS && !(await arm())) await sleep(20);
+      stopped = await settle(tabId, read.ready ?? null, read.stop ?? [], watch, end - RUN_MS, arm);
       const scrolls = Math.min(Number(read.scroll) || 0, SCROLLS);
       for (let i = 0; i < scrolls && !watch.escaped && Date.now() < end - 1000; i++) {
         // A frozen tab never runs the scroll: stop here and fail on `frozen` below.
@@ -604,6 +615,10 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
       const budget = left();
       const wait = Math.min(REQUEST_WAIT_MS, budget / 2);
       replayed = (await run(tabId, replay, [read.request, wait, budget - wait], budget, "MAIN").catch((e) => ({ error: e.message }))) ?? {};
+    } else if (capture && !stopped) {
+      const budget = left();
+      const wait = Math.min(REQUEST_WAIT_MS, budget / 2);
+      replayed = (await run(tabId, recorded, [capture.key, wait], budget, "MAIN").catch((e) => ({ error: e.message }))) ?? {};
     }
     // What the page does and holds, as structure. Not on a captcha or sign-in page: it shows none.
     let probed;
@@ -662,13 +677,14 @@ function atStop(stop, path) {
 // Waits until `ready` matches, or the loaded page's text stops changing, as `ssoxy web` does,
 // until `deadline`. A page at one of the `stop` paths (a captcha, a sign-in) never shows the
 // content: read it at once, and say it stopped (true).
-async function settle(tabId, ready, stop, watch, deadline) {
+async function settle(tabId, ready, stop, watch, deadline, arm) {
   let last = null;
   let stable = 0;
   while (Date.now() < deadline) {
     await sleep(400);
     await watch.look(await chrome.tabs.get(tabId));
     if (watch.escaped) return false;
+    await arm?.(); // a redirect's document is a new one
     let p;
     try {
       // At least a second, so a live page near the deadline still answers.
@@ -780,6 +796,59 @@ async function replay(path, wait, fetchMs) {
     return text.length > MAX ? { error: `the answer is over ${MAX} characters`, url } : { text, url };
   } catch (e) {
     return { error: `the request failed: ${e?.message ?? e}`, url };
+  }
+}
+
+// Runs in the page's own world ("MAIN"), as early as it can: keeps the argument that a script
+// loaded from a path ending with `path` hands to its `callback=` (a JSONP request, which may be
+// signed, so asking again would fail), up to MAX characters. The page still gets its answer. The
+// page may see or change what is kept, so ssoxy trusts none of it. False until there is a page.
+function record(path, key) {
+  const MAX = 4 << 20;
+  if (!/^https?:$/.test(location.protocol)) return false;
+  if (window[key]) return true;
+  const got = (window[key] = { asked: 0, answered: 0, text: null });
+  const look = (s) => {
+    if (s.tagName !== "SCRIPT" || !s.src) return;
+    let u;
+    try {
+      u = new URL(s.src);
+    } catch {
+      return;
+    }
+    const name = u.searchParams.get("callback");
+    const real = name && window[name];
+    if (!u.pathname.endsWith(path) || typeof real !== "function") return;
+    got.asked++;
+    window[name] = function (answer) {
+      got.answered++;
+      try {
+        const text = JSON.stringify(answer);
+        got.text = text.length <= MAX ? text : null;
+      } catch {}
+      return real.apply(this, arguments);
+    };
+  };
+  new MutationObserver((all) => all.forEach((m) => m.addedNodes.forEach(look))).observe(document, { childList: true, subtree: true });
+  for (const s of document.scripts) look(s);
+  return true;
+}
+
+// Runs in the page's own world: what `record` kept under `key`, once each request it saw has its
+// answer (a page asks again when the first answer is a refusal), waiting up to `wait` ms:
+// {text}, or {error}.
+async function recorded(key, wait) {
+  const end = Date.now() + wait;
+  let before = false;
+  for (;;) {
+    const got = window[key];
+    const late = Date.now() >= end;
+    const done = got?.answered >= got?.asked;
+    // Done twice in a row: a page asks again a moment after it got a refusal.
+    if (got?.text && ((done && before) || late)) return { text: got.text };
+    if (late) return { error: "the page got no answer to that request" };
+    before = done;
+    await new Promise((r) => setTimeout(r, 100));
   }
 }
 
