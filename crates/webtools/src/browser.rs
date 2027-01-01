@@ -2647,7 +2647,8 @@ impl Tab {
     /// The page as it is now, after scrolling as `load` says, with the linked file it asks for.
     async fn read(&self, url: &Url, load: &Load) -> Result<Page> {
         for _ in 0..load.scroll.min(SCROLLS) {
-            self.eval_again("window.scrollBy(0, innerHeight * 2)")
+            // "instant": a smooth scroll returns a promise that a tab behind never keeps.
+            self.eval_again("window.scrollBy({top: innerHeight * 2, behavior: 'instant'})")
                 .await?;
             tokio::time::sleep(Duration::from_millis(600)).await;
         }
@@ -4020,6 +4021,39 @@ pub(crate) mod tests {
         let _ = own.in_own(&url, &load).await;
         assert!(hits.load(Ordering::Relaxed) > 0);
         own.shutdown().await;
+    }
+
+    /// A read's scrolls are made before it looks, on a page whose CSS scrolls smoothly too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reads_scrolls_move_a_page_that_scrolls_smoothly() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        let body =
+            "<style>html { scroll-behavior: smooth }</style><div style='height:8000px'></div>";
+        let (port, _) = serve_html(200, body.into()).await;
+        let profile = tempfile::tempdir().unwrap();
+        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
+        // Forced on: a machine with its animations off scrolls at once whatever the page says.
+        let flags = ["--headless", "--enable-smooth-scrolling"];
+        let mux = Arc::new(Mux::launch(&exe, profile.path(), &flags).unwrap());
+        let tab = Tab::open(mux.clone(), false, None).await.unwrap();
+        // In front of it, as another load's tab is: a tab behind never makes a smooth scroll.
+        let _front = Tab::open(mux, false, None).await.unwrap();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let load = Load {
+            scroll: 2,
+            scope: Scope::new(["127.0.0.1".to_owned()]),
+            ..Load::default()
+        };
+        tab.go(&url, &load).await.unwrap();
+        tab.read(&url, &load).await.unwrap();
+        let moved = tab.eval("[scrollY, 4 * innerHeight]").await.unwrap();
+        assert!(
+            moved[0].as_f64().unwrap() >= moved[1].as_f64().unwrap() - 1.0,
+            "{moved}"
+        );
     }
 
     /// ADR 0094: WebRTC is UDP, which no proxy carries, so the guarded browser sends none. One

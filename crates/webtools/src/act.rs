@@ -611,7 +611,8 @@ macro_rules! find {
     };
 }
 
-/// Scrolls the element into view and gives its centre, when it is what a click there would hit,
+/// Scrolls the element into view (at once, whatever the page's `scroll-behavior`: what follows
+/// measures it) and gives its centre, when it is what a click there would hit,
 /// and the text of what the click activates: the button, link or label around the spot it hits
 /// (a label's control too, and across shadow roots), with image alt text, `aria-label`,
 /// `aria-labelledby`, labels and what an open shadow root holds. With it, in the same
@@ -619,7 +620,7 @@ macro_rules! find {
 const AIM: &str = concat!(
     find!(),
     r#"
-        e.scrollIntoView({block: 'center', inline: 'center'});
+        e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
         const r = e.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return {why: 'hidden'};
         const x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -656,7 +657,7 @@ const AIM: &str = concat!(
 const FRAME_INTO_VIEW: &str = concat!(
     find!(),
     r#"
-        e.scrollIntoView({block: 'center', inline: 'center'});
+        e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
         return {};
     }"#
 );
@@ -909,6 +910,12 @@ mod tests {
                 <div style="position: fixed; inset: 0; background: transparent" id="veil" hidden></div>"#
             ),
             "/frame" => r#"<button id="c" onclick="this.textContent='Placed'">Place</button>"#.into(),
+            // A page that scrolls smoothly, with a button and a frame far below.
+            "/smooth" => r#"<style>html { scroll-behavior: smooth }</style><div style="height:4000px"></div>
+                <button id="b" onclick="this.textContent='Clicked'">Add</button>
+                <div style="height:4000px"></div><iframe id="near" src="/frame"></iframe>
+                <div style="height:4000px"></div>"#
+                .into(),
             // Captchas kept ready, none of them showing: as `*.localhost`, their frames load from
             // the lab server.
             "/ready" => {
@@ -1352,6 +1359,48 @@ mod tests {
         let params = json!({ "targetId": handed });
         let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
         browser.shutdown().await;
+    }
+
+    /// CSS `scroll-behavior: smooth` must not leave the element, or its frame, out of view when
+    /// it is looked at.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clicks_land_on_a_page_that_scrolls_smoothly() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        serve(18855).await;
+        let profile = tempfile::tempdir().unwrap();
+        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
+        // Forced on: a machine with its animations off scrolls at once whatever the page says.
+        let flags = ["--headless", "--enable-smooth-scrolling"];
+        let mux = Arc::new(Mux::launch(&exe, profile.path(), &flags).unwrap());
+        let permit = Arc::new(tokio::sync::Semaphore::new(1))
+            .acquire_owned()
+            .await
+            .unwrap();
+        let scope = Scope::new(["127.0.0.1".to_owned()]);
+        let mut tab = CdpTab::open(mux, None, scope, Default::default(), permit, vec![])
+            .await
+            .unwrap();
+        let page = Url::parse("http://127.0.0.1:18855/smooth").unwrap();
+        let origins = [page.clone()];
+        let pass: Veto = &|_| None;
+        tab.goto(&page).await.unwrap();
+        let b = target("#b");
+        assert_eq!(
+            tab.click(&locate(&b, &origins), pass, false).await.unwrap(),
+            None
+        );
+        assert!(tab.read().await.unwrap().html.contains(">Clicked<"));
+        // The frame is brought into view, then the click's point in the page found.
+        tab.enter_frame("#near").await.unwrap();
+        let c = target("#c");
+        assert_eq!(
+            tab.click(&locate(&c, &origins), pass, false).await.unwrap(),
+            None
+        );
+        assert!(tab.read().await.unwrap().html.contains(">Placed<"));
     }
 
     /// A recipe that enters a checkout frame as soon as its dialog shows, while the frame still

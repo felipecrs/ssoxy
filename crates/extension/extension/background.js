@@ -7,16 +7,17 @@
 // read}, `ssoxy web` asks for the page itself: it loads in a background tab, is read, and the
 // tab closes ({type: "read", id, page}). With `read.keep`, a tab whose page is at one of the `read.stop` paths
 // (a captcha, a sign-in) stays open for the user: `ssoxy web` then brings it to the front,
-// looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
-// KEEP_MS. With `read.scope`, the tab's top-level loads to hosts outside it are blocked, redirect
-// hops included, by a declarativeNetRequest rule on the tab that is in place before the page
-// loads (as act.js guards an action's tabs), and the tab is watched: the moment it is on a host
-// outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
-// an "ssoxy" tab group at the end of their window's tab strip, apart from the user's tabs and
-// groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
-// group. With `read.request` (a URL path), the page's own request to a path ending with it is
-// called again in the page once it has loaded, and its body comes back as `page.data`, or the reason
-// it could not as `page.data_error`. With `read.probe`, what the page does and holds comes back as
+// looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself KEEP_MS
+// after the last of those requests. With `read.scope`, the tab's top-level loads to hosts outside
+// it are blocked, redirect hops included, by a declarativeNetRequest rule on the tab that is in
+// place before the page loads (as act.js guards an action's tabs), and the tab is watched: the
+// moment it is on a host outside the scope, or on one this extension may not see, it closes
+// unread. Its tabs sit in an "ssoxy" tab group at the end of their window's tab strip, apart from
+// the user's tabs and groups, behind a first tab that says what the group is for; a tab kept for
+// the user leaves the group. With `read.request` (a URL path), the page's own request to a path
+// ending with it is called again in the page once it has loaded, and its body comes back as
+// `page.data`, or the reason it could not as `page.data_error`. With `read.probe`, what the page
+// does and holds comes back as
 // `page.probe`, as structure only: its own requests, the shape of its JSON data and the names of
 // its cookies, never a value (`summarize`, docs/adr/0052-probe-a-page-by-structure.md); with
 // `read.probe_request` (a URL path) also the shape of what that request answers, called again as
@@ -251,7 +252,8 @@ async function answer(url) {
 
 // How long a page may take to show its content, as `ssoxy web` waits in its own browser.
 const LOAD_MS = 25000;
-// How long a tab stays kept for the user: past `ssoxy web`'s own five-minute wait.
+// How long a tab stays kept for the user after ssoxy last asked about it: past `ssoxy web`'s own
+// five-minute wait.
 const KEEP_MS = 6 * 60 * 1000;
 // The most screens a read scrolls.
 const SCROLLS = 10;
@@ -293,9 +295,10 @@ async function edit(f) {
   }
 }
 
-// The tabs kept open for the user: each has an alarm, `keep:<tab id>`, that closes it after
-// KEEP_MS. Alarms outlive this service worker, so a restart neither forgets a tab nor leaves it
-// open. Only these tabs can be brought to the front, looked at again or closed.
+// The tabs kept open for the user: each has an alarm, `keep:<tab id>`, that closes it once
+// KEEP_MS passed with no request about it. Alarms outlive this service worker, so a restart
+// neither forgets a tab nor leaves it open. Only these tabs can be brought to the front, looked at
+// again or closed.
 // Every tab this extension makes, and those it is making, so a click can tell them from a tab the
 // page opened by itself (act.js).
 const made = new Set();
@@ -520,6 +523,8 @@ async function keptTab(read) {
   const id = read.tab;
   if (!(await isKept(id))) return fail("tab_gone", "the ssoxy extension does not keep that tab");
   try {
+    // Asked about, so still wanted (a user slower than one call): its KEEP_MS starts over.
+    if (read.op !== "close") await keepTab(id);
     if (read.op === "front") {
       const tab = await chrome.tabs.update(id, { active: true });
       await chrome.windows.update(tab.windowId, { focused: true });
@@ -532,10 +537,14 @@ async function keptTab(read) {
     if (read.op === "check") return { page: await run(id, check, [read.marks ?? []]) };
     // Back to the page asked for, when the user's answer led elsewhere.
     const tab = await chrome.tabs.get(id);
-    if (read.goto && tab.url !== read.goto) await chrome.tabs.update(id, { url: read.goto });
+    const since = Date.now();
+    // Waited for: until the new page is there, the one before it would be read, and one on a host
+    // outside the scope (where the user signed in) would close the tab.
+    // shortcut: a server slower than LOAD_MS still gives the page before; fail the read if seen.
+    if (read.goto && tab.url !== read.goto) await loaded(id, () => edit(() => chrome.tabs.update(id, { url: read.goto })));
     const watch = guard(id, read.scope);
     try {
-      return { page: await read_(id, read, !!read.settle, watch) };
+      return { page: await read_(id, read, !!read.settle, watch, since) };
     } finally {
       watch.stop();
     }
@@ -579,7 +588,7 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
         // A frozen tab never runs the scroll: stop here and fail on `frozen` below.
         if ((await chrome.tabs.get(tabId)).frozen) break;
         try {
-          await run(tabId, () => window.scrollBy(0, innerHeight * 2), [], left());
+          await run(tabId, () => window.scrollBy({ top: innerHeight * 2, behavior: "instant" }), [], left());
         } catch (e) {
           if (e.late) break; // too busy to scroll: read what is there
           throw e;
