@@ -14,7 +14,7 @@ anyhow = "1.0.105"
 # its client. The window and its process are in the crate, started as `ssoxy overlay`.
 ssoxy-overlay = { workspace = true }
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
 hyper = { version = "1.13.1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server-auto"] }
 http-body-util = "0.1.5"
@@ -102,7 +102,7 @@ hyper-util = { version = "0.1.22", features = ["client-proxy"] }
 # terminal or printing to one, with the raw mode, size, job control and session leader that takes
 # (src/rewrite/relay.rs).
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 [features]
 # The shared end-to-end test harness: a fake SSO-protected upstream each method crate drives from
@@ -119,6 +119,6 @@ test-hooks = []
 [dev-dependencies]
 tempfile = "3.27.0"
 # Paused time, for the timing of the wait for an Allow (src/allow.rs).
-tokio = { version = "1.54.2", features = ["test-util"] }
+tokio = { version = "1.55.0", features = ["test-util"] }
 # The integration tests in tests/ use the testkit too.
 ssoxy-core = { path = ".", features = ["testkit", "schema", "test-hooks"] }

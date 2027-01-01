@@ -26,4 +26,4 @@ tempfile = "3.27.0"
 
 # SIGTERM and SIGHUP close the dashboard, which puts the terminal back.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"

@@ -1,7 +1,7 @@
 # The demo's terminal half, headless: a user's machine (Chromium signed in to the demo's Grafana,
 # ssoxy, mcp-grafana) with charmbracelet/vhs on top, which records tape/demo.tape into a video.
 # ssoxy itself is mounted in at run time (see compose.tape.yaml).
-FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS modules
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS modules
 WORKDIR /tape
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
@@ -14,7 +14,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=modules /usr/local/bin/node /usr/local/bin/node
 # The official Grafana MCP server, from its image (amd64 and arm64).
-COPY --from=grafana/mcp-grafana:2.8.0@sha256:5af02929876fa1d448de12fe222c43205acb5e3bb026fc08942a6225214a283a /app/mcp-grafana /usr/local/bin/mcp-grafana
+COPY --from=grafana/mcp-grafana:2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d /app/mcp-grafana /usr/local/bin/mcp-grafana
 WORKDIR /tape
 COPY --from=modules /tape/node_modules ./node_modules
 COPY package.json agent.mjs login.mjs demo.tape entrypoint.sh mcp.before.json mcp.after.json ./

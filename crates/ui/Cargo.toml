@@ -46,7 +46,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 # The event tap that stops a takeover when the user types or clicks.
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
 # Attach mode lists the named browser's processes with libproc (proc_listallpids, proc_pidpath).
-libc = "0.2.191"
+libc = "0.2.192"
 
 # Linux, on Wayland: the desktop's RemoteDesktop portal types (`ashpd`, keyboard only), and the
 # browser's accessibility tree over AT-SPI is read with a few hand-written `zbus` proxies, on the
@@ -57,7 +57,7 @@ libc = "0.2.191"
 # `screencast::Stream`, which only the `screencast` feature compiles.
 # TODO: drop "screencast" once https://github.com/bilelmoussaoui/ashpd/issues/514 is fixed and released
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
-zbus = { version = "6.7.0", default-features = false, features = ["tokio", "proxy"] }
+zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy"] }
 # The URL of the page document AT-SPI reports.
 url = "2.5.9"
-tokio = { version = "1.54.2", features = ["sync", "time"] }
+tokio = { version = "1.55.0", features = ["sync", "time"] }

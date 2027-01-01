@@ -652,7 +652,7 @@ jobs:
         with:
           # On a tag, the tags and history, to find the tag that last changed the extension.
           fetch-depth: ${{ !startsWith(github.ref, 'refs/tags/v') && 1 || 0 }}
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - name: Stamp the version from the tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -885,7 +885,7 @@ jobs:
 
           Upgrade with \`mise upgrade\`, \`brew upgrade ssoxy\` or the way you [installed ssoxy](https://ssoxy.felipecrs.com/getting-started/install/). [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
           EOF
-      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           # The action's default, written out: GitHub titles an unnamed release of an annotated tag
           # with the first line of its message, which here is a heading of the notes.
@@ -931,7 +931,7 @@ jobs:
           pattern: assets-*
           merge-multiple: true
           path: dist
-      - uses: jdx/packslip@9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041 # v1.12.1
+      - uses: jdx/packslip@0143771ed20a611e46ce3df90b8a60655a75af0b # v1.12.2
         id: packslip
         with:
           artifacts: dist/ssoxy-*
@@ -978,7 +978,7 @@ jobs:
             echo "::error title=Chrome Web Store::The chrome-web-store environment needs the variables CWS_PUBLISHER_ID, CWS_ITEM_ID, CWS_WORKLOAD_IDENTITY_PROVIDER and CWS_SERVICE_ACCOUNT (docs/web-store.md)."
             exit 1
           fi
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         id: google
         with:
           workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
@@ -1166,7 +1166,7 @@ jobs:
             echo "::error title=Agent plugins::The agent-plugins environment needs the secret AGENT_PLUGINS_DEPLOY_KEY (packaging/README.md)."
             exit 1
           fi
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       # Built before the deploy key is checked out, so that the key is not on disk while crates build.
       - name: Write the plugin tree
         shell: bash
@@ -1218,7 +1218,7 @@ jobs:
         with:
           fetch-depth: 0 # the tags, for the extension's version
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           install_args: rust # only the toolchain
           cache: false # never use caching in release builds
@@ -1271,7 +1271,7 @@ jobs:
         with:
           fetch-depth: 0 # the tags, for the extension's version
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           install_args: rust # only the toolchain: this job can get a token
           cache: false # never use caching in release builds
@@ -1320,7 +1320,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
           package-manager-cache: false # never use caching in release builds
       - name: Build the packages from the release
         env:
