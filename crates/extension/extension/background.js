@@ -523,25 +523,30 @@ async function keptTab(read) {
   const id = read.tab;
   if (!(await isKept(id))) return fail("tab_gone", "the ssoxy extension does not keep that tab");
   try {
-    // Asked about, so still wanted (a user slower than one call): its KEEP_MS starts over.
-    if (read.op !== "close") await keepTab(id);
-    if (read.op === "front") {
-      const tab = await chrome.tabs.update(id, { active: true });
-      await chrome.windows.update(tab.windowId, { focused: true });
-      return { page: {} };
-    }
     if (read.op === "close") {
       letGo(id);
       return { page: {} };
     }
+    const tab = await chrome.tabs.get(id);
+    // A frozen tab answers no look, so none renews it, or calls would keep it for good. Bringing it
+    // to the front wakes it.
+    if (tab.frozen && read.op !== "front") return fail("tab_busy", "the tab is frozen (in a collapsed group, or by Energy Saver)");
+    // Asked about, so still wanted (a user slower than one call): its KEEP_MS starts over.
+    await keepTab(id);
+    if (read.op === "front") {
+      await chrome.tabs.update(id, { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true });
+      return { page: {} };
+    }
     if (read.op === "check") return { page: await run(id, check, [read.marks ?? []]) };
     // Back to the page asked for, when the user's answer led elsewhere.
-    const tab = await chrome.tabs.get(id);
     const since = Date.now();
-    // Waited for: until the new page is there, the one before it would be read, and one on a host
-    // outside the scope (where the user signed in) would close the tab.
-    // shortcut: a server slower than LOAD_MS still gives the page before; fail the read if seen.
-    if (read.goto && tab.url !== read.goto) await loaded(id, () => edit(() => chrome.tabs.update(id, { url: read.goto })));
+    // Blank first, as a first read's tab is: the page the user left (maybe outside the scope) is
+    // gone before the guard looks, and `settle` waits for the page asked for, not for its `load`.
+    if (read.goto && tab.url !== read.goto) {
+      await loaded(id, () => edit(() => chrome.tabs.update(id, { url: "about:blank" })), 2000);
+      await edit(() => chrome.tabs.update(id, { url: read.goto }));
+    }
     const watch = guard(id, read.scope);
     try {
       return { page: await read_(id, read, !!read.settle, watch, since) };
