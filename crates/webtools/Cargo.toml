@@ -59,7 +59,7 @@ getrandom = "0.4.4"
 regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-backtrack", "hybrid"] }
 # The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
 # Exact, with the same version in every crate: see ssoxy-core.
-psl = "=2.1.273"
+psl = "=2.1.284"
 # Accents off for `{query:ascii_slug}`.
 unicode-normalization = "0.1.26"
 # The throwaway profile of ssoxy's own browser.
