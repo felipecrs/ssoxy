@@ -1050,7 +1050,11 @@ async fn handle<U: Upstream>(
     let mut waited = false;
     loop {
         let sent = Instant::now();
-        let mut resp = match state.upstream.send(request.clone()).await {
+        // `request`'s caller's `Origin` and the like, in place of ssoxy's. Only on what goes out:
+        // the CSRF token fetch and Grafana's rotation copy `request`, and are ssoxy's own calls.
+        let mut out = request.clone();
+        out.headers.extend(state.args.headers_as_written.clone());
+        let mut resp = match state.upstream.send(out).await {
             Ok(r) => r,
             Err(e) => {
                 return Ok(answer(

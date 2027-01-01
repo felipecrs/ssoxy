@@ -123,6 +123,15 @@ pub struct RunArgs {
     /// which expand `{...}`.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
+    /// Set by `mcp` and `request`, not a flag: variables the child gets as they are, with no
+    /// placeholder filled, for what the user or an agent sent, which may say `{token}` as text.
+    #[arg(skip)]
+    pub verbatim_env: Vec<(String, String)>,
+    /// Set by `request`, not a flag: the `Origin`, `Referer`, `Sec-Fetch-*` and `X-Requested-With`
+    /// its caller gave with -H, which the proxy sends the site in place of its own. The command
+    /// can't send them itself: the proxy refuses an `Origin` as a web page's.
+    #[arg(skip)]
+    pub headers_as_written: reqwest::header::HeaderMap,
     /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
     /// the site's `Set-Cookie` is dropped. For a command that calls a public endpoint, such as a
     /// status check, without the token. A wrong token is still refused.

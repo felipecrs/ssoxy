@@ -446,6 +446,7 @@ pub mod tests {
             command: Sub,
         }
         #[derive(clap::Subcommand)]
+        #[allow(clippy::large_enum_variant)] // one value, in a test
         enum Sub {
             Run {
                 #[command(flatten)]

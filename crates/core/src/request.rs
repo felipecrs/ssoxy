@@ -15,8 +15,10 @@ use url::Url;
 
 /// The argument that starts the request half (see [`serve_if_child`]).
 const CHILD: &str = "request-child";
-/// The proxy's URL for the request: `{url}` with the target's path and query.
+/// The proxy's URL, which `run` puts here.
 const URL_ENV: &str = "SSOXY_REQUEST_URL";
+/// The target's path and query.
+const PATH_ENV: &str = "SSOXY_REQUEST_PATH";
 /// The proxy's per-run token, which `run` puts here.
 const TOKEN_ENV: &str = "SSOXY_REQUEST_TOKEN";
 /// What the user asked for besides the URL, as JSON ([`Spec`]).
@@ -114,7 +116,13 @@ impl RequestArgs {
     /// The `run` behind `request`: the proxy attaches the session for the URL, and the command is
     /// this binary's own request half, pointed at the proxy.
     pub fn into_run(self) -> Result<RunArgs> {
-        let spec = self.spec()?;
+        let mut spec = self.spec()?;
+        // A page's headers go around the child: see `RunArgs::headers_as_written`.
+        let as_written = spec
+            .headers
+            .extract_if(.., |(name, _)| of_a_page(name))
+            .map(|(name, value)| Ok((name.parse()?, value.parse()?)))
+            .collect::<Result<_>>()?;
         let origin = Url::parse(&self.url.origin().ascii_serialization())?;
         let exe = std::env::current_exe()
             .context("finding ssoxy's own path")?
@@ -123,13 +131,17 @@ impl RequestArgs {
         Ok(RunArgs {
             target: self.url.clone(),
             env: vec![
-                (
-                    URL_ENV.to_owned(),
-                    format!("{{url}}{}", &self.url[url::Position::BeforePath..]),
-                ),
+                (URL_ENV.to_owned(), "{url}".to_owned()),
                 (TOKEN_ENV.to_owned(), "{token}".to_owned()),
+            ],
+            verbatim_env: vec![
+                (
+                    PATH_ENV.to_owned(),
+                    self.url[url::Position::BeforePath..].to_owned(),
+                ),
                 (SPEC_ENV.to_owned(), serde_json::to_string(&spec)?),
             ],
+            headers_as_written: as_written,
             allow_anonymous: false, // the child sends the token on every request
             limits: Default::default(),
             // The endpoint itself is no page to log in on.
@@ -175,6 +187,14 @@ impl RequestArgs {
     }
 }
 
+/// Whether a browser sets the header `name` on a page's requests, and the proxy its own for the
+/// site: `Origin`, `Referer`, `X-Requested-With` or a `Sec-Fetch-*`.
+fn of_a_page(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "origin" | "referer" | "x-requested-with")
+        || name.starts_with("sec-fetch-")
+}
+
 /// `'Name: value'` as a name and a value, refusing the headers the user can't set.
 fn header(h: &str) -> Result<(String, String)> {
     let (name, value) = h
@@ -209,7 +229,8 @@ pub fn serve_if_child() {
 fn child() -> Result<u8> {
     let var =
         |name| std::env::var(name).with_context(|| format!("{name} is not set; run `request`"));
-    let url = Url::parse(&var(URL_ENV)?).context("parsing the request's URL")?;
+    let url =
+        Url::parse(&(var(URL_ENV)? + &var(PATH_ENV)?)).context("parsing the request's URL")?;
     let token = var(TOKEN_ENV)?;
     let spec: Spec = serde_json::from_str(&var(SPEC_ENV)?).context("reading the request")?;
     tokio::runtime::Builder::new_current_thread()
@@ -475,11 +496,13 @@ mod tests {
         assert_eq!(run.login_url.unwrap().as_str(), "https://app.test/");
         assert!(run.no_rewrite && !run.bridge);
         let env: std::collections::HashMap<_, _> = run.env.into_iter().collect();
-        assert_eq!(env[URL_ENV], "{url}/api/me");
+        assert_eq!(env[URL_ENV], "{url}");
         assert_eq!(env[TOKEN_ENV], "{token}");
-        assert!(env[SPEC_ENV].contains(r#""json":true"#));
-        // No cookie, and not the token, is in the spec the user's arguments make.
-        assert!(!env[SPEC_ENV].contains("{token}"));
+        // What the user sent is not among the values `run` fills.
+        assert_eq!(env.len(), 2);
+        let sent: std::collections::HashMap<_, _> = run.verbatim_env.into_iter().collect();
+        assert_eq!(sent[PATH_ENV], "/api/me");
+        assert!(sent[SPEC_ENV].contains(r#""json":true"#));
         assert_eq!(run.command[1], CHILD);
     }
 

@@ -88,6 +88,123 @@ fn json_sends_a_post_with_the_body_and_the_headers() {
     assert_eq!(echoed["cookie"], "s=1");
 }
 
+/// A server that answers 200 to every request and hands over each one, byte for byte.
+fn recording() -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let whole = |got: &[u8]| {
+        let Some(head) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let length = text(&got[..head])
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: ")?.parse().ok())
+            .unwrap_or(0);
+        got.len() >= head + 4 + length
+    };
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+            while !whole(&got) {
+                match conn.read(&mut buf).unwrap() {
+                    0 => break,
+                    n => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .unwrap();
+            tx.send(got).unwrap();
+        }
+    });
+    (origin, rx)
+}
+
+/// Runs `request`, which must succeed, and returns what the [`recording`] server got.
+fn sent(user: &User, seen: &std::sync::mpsc::Receiver<Vec<u8>>, args: &[&str]) -> Vec<u8> {
+    let out = user.request(args);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    seen.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap()
+}
+
+/// A header given with `-H` goes to the site as written, also one that ssoxy sets itself; for one
+/// not given, ssoxy sets its own.
+#[test]
+fn a_header_given_with_dash_h_goes_as_written() {
+    const GIVEN: [(&str, &str); 7] = [
+        ("origin", "https://elsewhere.test"),
+        ("referer", "https://elsewhere.test/page"),
+        ("x-requested-with", "mine"),
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-user", "?1"),
+    ];
+    let (origin, seen) = recording();
+    let user = User::new();
+    let headers = GIVEN.map(|(name, value)| format!("{name}: {value}"));
+    let mut args = vec![origin.as_str()];
+    for header in &headers {
+        args.extend(["-H", header]);
+    }
+    let got = text(&sent(&user, &seen, &args));
+    for (name, header) in GIVEN.map(|(name, _)| name).into_iter().zip(&headers) {
+        let lines: Vec<_> = got.lines().filter(|l| l.starts_with(name)).collect();
+        assert_eq!(lines, [header], "{got}");
+    }
+
+    let got = text(&sent(&user, &seen, &[&origin]));
+    for header in [
+        format!("origin: {origin}"),
+        format!("referer: {origin}/"),
+        "x-requested-with: XMLHttpRequest".to_owned(),
+    ] {
+        assert!(got.contains(&format!("\r\n{header}\r\n")), "{got}");
+    }
+    assert!(!got.contains("sec-fetch-"), "{got}");
+
+    // `--sapisid-origin` signs for its origin, which therefore wins.
+    let signing = ["--sapisid-origin", "https://app.test", "-H", &headers[0]];
+    let got = text(&sent(&user, &seen, &[&[&*origin], &signing[..]].concat()));
+    assert!(got.contains("\r\norigin: https://app.test\r\n"), "{got}");
+    assert!(!got.contains("elsewhere"), "{got}");
+}
+
+/// ssoxy's placeholders are text in what the user sends: the site gets them as written, not the
+/// proxy's address, the per-run token or the CA's path.
+#[test]
+fn what_is_sent_reaches_the_site_as_written() {
+    const TEXT: &str = "{url} {token} {proxy} {ca} %7Btoken%7D";
+    let (origin, seen) = recording();
+    let user = User::new();
+    let sent = |args: &[&str]| sent(&user, &seen, args);
+
+    let got = text(&sent(&[
+        &format!("{origin}/{{url}}?a={{url}}&b={{token}}&c={{proxy}}&d={{ca}}&e=%7Btoken%7D"),
+        "-H",
+        &format!("X-Text: {TEXT}"),
+        "--data",
+        TEXT,
+    ]));
+    // The `url` crate escapes braces in a path and leaves them in a query.
+    assert_eq!(
+        got.lines().next().unwrap(),
+        "POST /%7Burl%7D?a={url}&b={token}&c={proxy}&d={ca}&e=%7Btoken%7D HTTP/1.1"
+    );
+    assert!(got.contains(&format!("x-text: {TEXT}\r\n")), "{got}");
+    assert!(got.ends_with(&format!("\r\n\r\n{TEXT}")), "{got}");
+
+    // A file whose name has placeholders, holding bytes that are no text.
+    let file = user.home.path().join("{url}{token}.bin");
+    let bytes = b"\x00\xff\r\n{token}{url}\x80";
+    std::fs::write(&file, bytes).unwrap();
+    let got = sent(&[&origin, "--data", &format!("@{}", file.display())]);
+    assert!(got.ends_with(bytes), "{}", text(&got));
+}
+
 #[test]
 fn a_body_comes_from_a_file_and_the_method_from_dash_x() {
     let up = common::start();

@@ -151,7 +151,8 @@ no restart.
 
 - It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
   cookie-authenticated writes. It turns `Location` headers that point at the site back into local
-  URLs.
+  URLs. [`ssoxy request`](/guides/request/) keeps an `Origin` or `Referer` you give with `-H`,
+  unless `--sapisid-origin` sets them.
 - For `mcp` it sends no `Origin`. MCP servers check it against DNS rebinding and refuse one they
   don't expect.
 - Writes also get the CSRF token the site's own pages send: its `XSRF-TOKEN` or Django `csrftoken`
