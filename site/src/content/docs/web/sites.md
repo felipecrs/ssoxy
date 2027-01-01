@@ -99,14 +99,31 @@ A catalog file looks like this:
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `index` | For a `cashback` site whose store pages have no rule a URL can follow (CompareMania names Hoteis.com `hoteiscom` and Booking.com `Booking`): `{ "url", "ready", "each" }`, the page that lists its stores, as `cashback` reads it when a store's own page has no offers. It needs only one page: a site that lists the rest on more pages (CompareMania lists its most popular stores) gets an error that says its list may leave the store out. `each` is a CSS selector for each store's link: its text is the store's name, its `href` the store's page. The store is looked up there by its letters and digits, as given and then without a domain at the end, and the error for a store that isn't there names the closest ones and the pages tried. |
 | `history` | For a `cashback` site with a page of what each program paid at a store, day by day, which `cashback` reads with `history: true`: `{ "link", "query", "cashback", "points", "date", "value" }`. `link` is a rule that reads, on the store's page, the link to that page (only one to the same host is followed); `query` is added to it to ask for a period, `{from}` and `{to}` being its first and last day, written as a stay's dates are; `cashback` and `points` are regular expressions that end right before the object, in one of the page's scripts, that holds each program's days at its name (`{"Méliuz": [...]}`), for offers in percent and in points per real; `date` (`yyyy-mm-dd`) and `value` are JSON Pointers into a day. [CompareMania's definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/comparemania.jsonc) has one. |
-| `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
+| `product` | For a `shop` whose product pages say little in schema.org: `{ "paths", "fields", "drop", "capture" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product where its schema.org says nothing, as result fields read a result, under the whole page (its `url` defaults to the page's); `capture` lists its variants (below); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. Give `fields`, `capture` or both. |
 | `links` | How `fetch` cuts the tracking off the links on the site's pages: a rule or a list of them, and the first whose `matches` fits a link's address (one without `matches` fits any) rewrites it, by `matches`, `prefix`, `suffix`, `unwrap`, `strip_path_from`, `strip_query` and `strip_params`. Only links on the `session` hosts are touched, and a link no rule fits stays as it is. Keep every parameter that changes what opens: the built-in ones drop only known trackers, so a seller, a condition or a variant stays. |
 | `actions` | What ssoxy can do for you on the site ([Act for you](/web/actions/)). An entry can have only `actions`, without `kind`, `url` and `each`. The format is in [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
+A page that draws only the variant it shows, but gets them all from a request of its own, has a
+`product.capture`: `{ "path", "each", "fields" }`, as a `page_request` has. Where `page_request`
+calls the request again, this one records the answer the page gets, for a request that can't be
+asked twice: a script the page loads with a `callback=` in its address (JSONP), on any host, whose
+path ends with `path`. In your browser, the extension watches each document of the tab from its
+first script, keeps what the page's callback is handed (the last answer, up to 4,194,304
+characters of JSON) and waits up to 5 seconds for it. The page gets its answer as before. `each`
+is the JSON Pointer of the array of variants in it, and `fields` read each one: `title`, `url`,
+`price`, `currency`, `variant` (its option names), `stock` (how many are left, so `InStock` or
+`OutOfStock`) and `id`. Prices are read as the site's pages write them. The variants then stand in
+`products` in place of the one the page describes, up to 100. A browser that can't record it
+(ssoxy's own, an older extension, a page that made no such request) lists what the page describes,
+and the answer's `warnings` say so. [AliExpress's
+definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/aliexpress.jsonc)
+has one.
+
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `card_price`, `was_price`, `currency`,
-`availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
-`interest_free`, `sponsored`, `unavailable`, `unpriced` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `taxes` (listed apart, added into `total`), `nights` (the
+`availability`, `stock` (read when `availability` is not: how many are left), `seller`, `brand`,
+`rating`, `reviews`, `sold`, `shipping`, `installments`, `interest_free`, `sponsored`,
+`unavailable`, `unpriced`, `variant` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `taxes` (listed apart, added into `total`), `nights` (the
 nights the site priced, checked against the trip's; a count, so `units` apply), `currency`, `provider`, `stars`, `rating`,
 `reviews`, `sponsored` and `id`; `flight` reads `title` (the airline), `url` (the results page
 when it has none), `price`, `points`, `program`, `taxes`, `currency`, `depart`, `arrive`,
@@ -152,7 +169,9 @@ or a list of these, where the first that finds a value wins.
 | `attr` | Read this attribute instead of the text. |
 | `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each with at most 4 groups and compiling to at most 256 KiB (a file of the largest takes about 25 MB); ASCII classes such as `(?-u:\w)` are far smaller than Unicode `\w`. |
 | `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text; on JSON items, `{/pointer}` the value there. |
-| `pointer` | A [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into a JSON item: `/offers/price`, and `/image/2` is the third entry of `image`. One addition: a key on a list takes the first entry that has it (schema.org's `offers` may be one offer or a list). |
+| `pointer` | A [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into a JSON item: `/offers/price`, and `/image/2` is the third entry of `image`. Two additions: a key on a list takes the first entry that has it (schema.org's `offers` may be one offer or a list), and `key=value` takes the entry whose `key` is `value` (`/values/id=173/name`). |
+| `lookup` | In the `fields` of a `page_request` or a `product.capture`: a pointer into the whole answer, for what a result names only by an id. `{/pointer}` is filled from the result, as in `/prices/{/skuId}/price`. |
+| `split` | With `lookup`, and a `pointer` or `template` whose value holds several ids: what separates the pieces and the parts of one. With `[";", ":"]`, `14:173;5:9` is two pieces of two parts, `{0}` and `{1}` of each in `lookup`, and what is found is joined with `, `. Nothing unless every piece is found. |
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |

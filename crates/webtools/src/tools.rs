@@ -1592,24 +1592,42 @@ impl<B: Browse> Web<B> {
             return Err(self.loaded_failure(f).await.into());
         }
         // The page's own request is the full list; its HTML often holds a few results only.
-        if site.page_request.is_some() && !got.requested {
-            note(got.problem.unwrap_or_else(|| self.no_request(site)));
+        if let Some(req) = &site.page_request
+            && !got.requested
+        {
+            let instead = "so ssoxy read the page's HTML, which may hold only some of the results";
+            note((got.problem).unwrap_or_else(|| self.no_request(&req.path, &page, instead)));
         }
         Ok((got.items, got.about, page.url, got.requested))
     }
 
-    /// Why a browser returned none of the page's own request, as a note: it was not asked or did
-    /// not answer (an older extension, or ssoxy's own browser, which doesn't read it).
-    fn no_request(&self, site: &Site) -> String {
-        let path = site.page_request.as_ref().map_or("", |r| r.path.as_str());
-        let why = match self.browser.via() {
-            Via::Own => "ssoxy's own browser doesn't read it",
-            Via::User => "the ssoxy extension in the browser is too old for that step: update it",
+    /// Why a browser returned none of the page's own request to `path`, as a note that says what
+    /// stands `instead`: it was not asked or did not answer (an older extension, or ssoxy's own
+    /// browser or quiet client, which don't read it).
+    fn no_request(&self, path: &str, page: &Page, instead: &str) -> String {
+        let own = page.anonymous || page.tier == Tier::Quiet || self.browser.via() == Via::Own;
+        let why = match own {
+            true => "ssoxy's own browser doesn't read it",
+            false => "the ssoxy extension in the browser is too old for that step: update it",
         };
-        format!(
-            "the browser did not return the page's own request to `{path}` ({why}), so ssoxy read \
-             the page's HTML, which may hold only some of the results"
-        )
+        format!("the browser did not return the page's own request to `{path}` ({why}), {instead}")
+    }
+
+    /// The variants a store's product page got from its own script request (ADR 0110), or none,
+    /// with a note saying why.
+    fn variants(&self, site: &Site, page: &Page) -> Option<(Vec<Product>, usize)> {
+        let req = site.capture()?;
+        let instead = "so `products` lists only what the page itself describes";
+        let why = match site.variants(req, page, instead) {
+            Ok(Some(found)) => match items::products(found, &site.id, site.style_of(false)) {
+                found if found.1 > 0 => return Some(found),
+                _ => format!("`{}` answered with no variant, {instead}", req.path),
+            },
+            Ok(None) => self.no_request(&req.path, page, instead),
+            Err(why) => why,
+        };
+        note(why);
+        None
     }
 
     /// Loads `url` in the browser the config picked and reads it with `read`, which also says
@@ -3256,8 +3274,10 @@ impl<B: Browse> Web<B> {
     async fn render(&self, url: &Url, extract: Extract, show_private: bool) -> Result<Rendered> {
         // A page of a defined site loads in the browser its definition names.
         let backend = self.sites.backend(url);
+        let capture = (self.sites.product_page(url)).and_then(|s| s.capture());
         let load = Load {
             ready: self.sites.ready(url),
+            capture: capture.map(|r| r.path.as_str().into()),
             show_private,
             body: true,
             ..Load::default()
@@ -3310,15 +3330,18 @@ impl<B: Browse> Web<B> {
             Some(doc) => doc,
             None => self.pdf_doc(url, &page).await?,
         };
-        let (products, listed) = sites::described(&page);
-        // A store's product page that says nothing in schema.org, read with its definition.
-        let products = match self.sites.product_page(&page.url) {
-            Some(s) if products.is_empty() => {
+        let (described, listed) = sites::described(&page);
+        let site = self.sites.product_page(&page.url);
+        // Every variant, in place of the one the page describes; else a store's product page that
+        // says nothing in schema.org is read with its definition.
+        let variants = site.and_then(|s| self.variants(s, &page));
+        let products = variants.unwrap_or_else(|| match site {
+            Some(s) if described.is_empty() => {
                 let found = s.product(&page).into_iter().collect();
                 items::products(found, &s.id, s.style_of(false))
             }
-            _ => items::products(products, page.host(), Default::default()),
-        };
+            _ => items::products(described, page.host(), Default::default()),
+        });
         // Results a tab in the background never drew: the site's definition reads them from the
         // page's data, as `products` does.
         let products = match self.sites.owner(&page.url) {
@@ -5042,6 +5065,8 @@ pub(crate) mod tests {
         readies: Mutex<Vec<Option<String>>>,
         /// Whether each load asked for the body as it was sent (`Load::body`).
         bodies: Mutex<Vec<bool>>,
+        /// What each load asked the extension to record (`Load::capture`).
+        captures: Mutex<Vec<Option<Box<str>>>>,
         /// Whether each load asked for the browser in front (`Load::front`).
         fronts: Mutex<Vec<bool>>,
         /// The gap each load was told to leave (`Load::pace`).
@@ -5107,6 +5132,7 @@ pub(crate) mod tests {
             lock(&self.vetted).push(load.vetted);
             lock(&self.readies).push(load.ready.clone());
             lock(&self.bodies).push(load.body);
+            lock(&self.captures).push(load.capture.clone());
             lock(&self.fronts).push(load.front);
             lock(&self.kept_public).push(load.public_outside_scope);
             if let Some(shoot) = &load.shoot {
@@ -9189,6 +9215,84 @@ pub(crate) mod tests {
         assert!(
             line.contains(": BRL 1149.99 (list 1352.93) (was 1499.00) · kabum"),
             "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_product_page_lists_every_variant_from_its_own_script_request() {
+        // The answer of the listing of #461, cut to what is read.
+        let answer = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/aliexpress-variants.json"
+        ))
+        .unwrap();
+        let url = "https://pt.aliexpress.com/item/1005005292676126.html";
+        let html = r#"<script type="application/ld+json">{"@context":"https://schema.org",
+            "@type":"Product","name":"Adapter","offers":{"price":"22.62","priceCurrency":"BRL"}}
+            </script><main><p>Adapter</p></main>"#;
+        let fetch = |via, request: Option<Result<String, String>>| async move {
+            let mut page = Page::from_html(url, html);
+            page.request = request;
+            let pages = [("pt.aliexpress.com", page)].into();
+            let w = web_with(
+                via,
+                Fake {
+                    pages,
+                    ..Fake::default()
+                },
+            );
+            let got = w.fetch(url, Extract::Auto, 0, 10_000).await.unwrap();
+            let asked = lock(&w.browser.captures).clone();
+            assert_eq!(asked, [Some("/mtop.aliexpress.pdp.pc.query/1.0/".into())]);
+            got
+        };
+
+        let got = fetch(Via::User, Some(Ok(answer))).await;
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        assert_eq!(got.products_total, Some(9));
+        let listed: Vec<_> = (got.products.iter())
+            .map(|p| (p.variant.as_deref().unwrap(), p.price.unwrap()))
+            .collect();
+        assert_eq!(listed.len(), 9);
+        assert_eq!(listed[..2], [("Micro F", 22.81), ("Mini M", 22.69)]);
+        assert!(listed.contains(&("Typec F", 27.81)), "{listed:?}");
+        let p = &got.products[1];
+        assert!(p.title.starts_with("Usb 2.0 fêmea"), "{}", p.title);
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.availability.as_deref(), Some("InStock"));
+        assert_eq!(p.store, "aliexpress");
+        // Its own id, not `skuId`, which JavaScript rounded to its neighbor's.
+        assert_eq!(
+            p.url,
+            format!("{url}?pdp_ext_f=%7B%22sku_id%22%3A%2212000032517102405%22%7D")
+        );
+
+        // No answer, one that lists nothing, and ssoxy's own browser: what the page describes,
+        // and why.
+        let one = |got: &Fetched, why: &str| {
+            assert_eq!(got.products.len(), 1, "{:?}", got.products);
+            assert_eq!(got.products[0].title, "Adapter");
+            let notice = got.warnings.join(" ");
+            assert!(notice.contains(why), "{notice}");
+            assert!(
+                notice.contains("only what the page itself describes"),
+                "{notice}"
+            );
+        };
+        let got = fetch(Via::User, Some(Err("the page got no answer".into()))).await;
+        one(&got, "the page got no answer");
+        let token = r#"{"ret":["FAIL_SYS_TOKEN_EMPTY::"],"data":{}}"#.to_owned();
+        let got = fetch(Via::User, Some(Ok(token))).await;
+        one(&got, "no list of results at `/data/result/SKU/skuPaths`");
+        let empty = r#"{"data":{"result":{"SKU":{"skuPaths":[]}}}}"#.to_owned();
+        one(
+            &fetch(Via::User, Some(Ok(empty))).await,
+            "answered with no variant",
+        );
+        one(&fetch(Via::User, None).await, "update it");
+        one(
+            &fetch(Via::Own, None).await,
+            "ssoxy's own browser doesn't read it",
         );
     }
 

@@ -915,6 +915,17 @@
       "additionalProperties": false,
       "description": "A site's product pages: where they are, and how to read their product.",
       "properties": {
+        "capture": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PageRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The product's variants, each with its price and stock, from the answer to a request the page itself makes with a script (JSONP), for a page that only draws the selected one (docs/adr/0110-record-the-pages-own-script-request.md). `path` is what that script's address ends with, on any host; the answer is what it hands its `callback`. `fields` read each variant as a `page_request`'s do: `url`, `title`, `price`, `currency`, `variant` (its option names), `stock` (how many are left) and `id`. Prices are read as the site writes them. Only the ssoxy extension can: elsewhere `products` lists what the page describes."
+        },
         "drop": {
           "default": [],
           "description": "CSS selectors of what its text leaves out, such as a hidden template its scripts show.",
@@ -939,8 +950,7 @@
         }
       },
       "required": [
-        "paths",
-        "fields"
+        "paths"
       ],
       "type": "object"
     },
@@ -1038,6 +1048,13 @@
           "description": "Only elements with no child elements.",
           "type": "boolean"
         },
+        "lookup": {
+          "description": "For the answer of a `page_request` or a `product.capture`: a JSON Pointer into the whole answer, for what a result names only by an id. `{/path}` is filled from the result; with `split`, `{0}`, `{1}`, ... are the parts of one piece of the result's value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "matches": {
           "description": "A regular expression the value must match. When it has a group, the first group's text is the value; else the whole value is.",
           "type": [
@@ -1046,7 +1063,7 @@
           ]
         },
         "pointer": {
-          "description": "A JSON Pointer (RFC 6901) into a JSON item: `/offers/price`, `/images/0`. A key on an array takes its first element that has it, as schema.org's `offers` may be one offer or a list.",
+          "description": "A JSON Pointer (RFC 6901) into a JSON item: `/offers/price`, `/images/0`. A key on an array takes its first element that has it, as schema.org's `offers` may be one offer or a list; `key=value` takes the element whose `key` is `value`.",
           "type": [
             "string",
             "null"
@@ -1056,6 +1073,18 @@
           "description": "Text to put before the value, once `matches` has cut it: a site's address before an id.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "split": {
+          "description": "With `lookup`, and a `pointer` or `template` whose value holds several ids: what separates the pieces, and the parts within one. `14:173;5:9` is split by `[\";\", \":\"]`, each piece is looked up, and what is found is joined with \", \". Nothing unless every piece is found.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
             "null"
           ]
         },

@@ -28,6 +28,30 @@
         { "strip_params": ["algo_pvid", "algo_exp_id", "pdp_npi", "curPageLogUid", "utparam-url", "search_p4p_id", "aem_p4p_detail", "pvid"] }
       ],
       "ready": "a.search-card-item",
+      // A product page describes only the variant it shows. Its own request for the rest is
+      // signed, so the extension records the answer the page gets (2027-01-01).
+      "product": {
+        "paths": ["/item"],
+        "capture": {
+          "path": "/mtop.aliexpress.pdp.pc.query/1.0/",
+          "each": "/data/result/SKU/skuPaths",
+          "fields": {
+            // `skuId` is a number that JavaScript has rounded, so two variants can share one.
+            "id": "/skuIdStr",
+            "title": { "lookup": "/data/result/PRODUCT_TITLE/text" },
+            // `path` is `14:173` or `14:173;200007763:201336100`: a property and a value each.
+            "variant": {
+              "pointer": "/path",
+              "split": [";", ":"],
+              "lookup": "/data/result/SKU/skuProperties/skuPropertyId={0}/skuPropertyValues/propertyValueIdLong={1}/propertyValueDisplayName"
+            },
+            "price": { "lookup": "/data/result/PRICE/skuPriceInfoMap/{/skuIdStr}/salePriceString" },
+            "currency": { "lookup": "/data/result/GLOBAL_DATA/globalData/currencyCode" },
+            "stock": "/skuStock",
+            "url": { "pointer": "/skuIdStr", "prefix": "?pdp_ext_f=%7B%22sku_id%22%3A%22", "suffix": "%22%7D" }
+          }
+        }
+      },
       // Cards past the first screen load as the page scrolls.
       "scroll": 3,
       "each": "a.search-card-item",

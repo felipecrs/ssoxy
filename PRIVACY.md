@@ -85,7 +85,10 @@ allowed, and you can remove them from the same popup or from the browser's exten
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read
 an allowed page, and makes no network requests besides loading that page, the search description it
 links, a redrawn response it asks for again (above), and the page's own request that a site
-definition or `ssoxy web probe` has it make again.
+definition or `ssoxy web probe` has it make again. When a site definition asks, that script also
+notes the answer the page gets for one of its own script requests, on whatever host the page asks
+it of (a product's variants, say), and hands it to the program with the page; it makes no request
+for it.
 
 ## The list of allowed sites
 

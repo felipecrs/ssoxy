@@ -1,0 +1,169 @@
+{
+ "api": "mtop.aliexpress.pdp.pc.query",
+ "ret": [
+  "SUCCESS::调用成功"
+ ],
+ "data": {
+  "result": {
+   "PRODUCT_TITLE": {
+    "text": "Usb 2.0 fêmea b micro usb mini usb tipo-c macho para 5 pinos parafuso fêmea conector com cabo adaptador de tomada terminal protetor 1ft"
+   },
+   "GLOBAL_DATA": {
+    "globalData": {
+     "currencyCode": "BRL"
+    }
+   },
+   "SKU": {
+    "skuPaths": [
+     {
+      "path": "14:173",
+      "salable": true,
+      "skuAttr": "14:173#Micro F",
+      "skuId": 12000032517102404,
+      "skuIdStr": "12000032517102404",
+      "skuStock": 4992
+     },
+     {
+      "path": "14:175",
+      "salable": true,
+      "skuAttr": "14:175#Mini M",
+      "skuId": 12000032517102404,
+      "skuIdStr": "12000032517102405",
+      "skuStock": 2
+     },
+     {
+      "path": "14:366",
+      "salable": true,
+      "skuAttr": "14:366#Mini F",
+      "skuId": 12000032517102406,
+      "skuIdStr": "12000032517102406",
+      "skuStock": 4992
+     },
+     {
+      "path": "14:1052",
+      "salable": true,
+      "skuAttr": "14:1052#Typec M",
+      "skuId": 12000032517102408,
+      "skuIdStr": "12000032517102407",
+      "skuStock": 4990
+     },
+     {
+      "path": "14:350852",
+      "salable": true,
+      "skuAttr": "14:350852#USB Male",
+      "skuId": 12000032517102400,
+      "skuIdStr": "12000032517102401",
+      "skuStock": 4986
+     },
+     {
+      "path": "14:10",
+      "salable": true,
+      "skuAttr": "14:10#USB Female",
+      "skuId": 12000032517102402,
+      "skuIdStr": "12000032517102402",
+      "skuStock": 4988
+     },
+     {
+      "path": "14:29",
+      "salable": true,
+      "skuAttr": "14:29#Micro M",
+      "skuId": 12000032517102404,
+      "skuIdStr": "12000032517102403",
+      "skuStock": 4984
+     },
+     {
+      "path": "14:496",
+      "salable": true,
+      "skuAttr": "14:496#Typec F",
+      "skuId": 12000032517102408,
+      "skuIdStr": "12000032517102408",
+      "skuStock": 4991
+     },
+     {
+      "path": "14:100016652",
+      "salable": true,
+      "skuAttr": "14:100016652#USB B Male",
+      "skuId": 12000032517102408,
+      "skuIdStr": "12000032517102409",
+      "skuStock": 4986
+     }
+    ],
+    "skuProperties": [
+     {
+      "skuPropertyId": 14,
+      "skuPropertyName": "cor",
+      "skuPropertyValues": [
+       {
+        "propertyValueIdLong": 175,
+        "propertyValueDisplayName": "Mini M"
+       },
+       {
+        "propertyValueIdLong": 29,
+        "propertyValueDisplayName": "Micro M"
+       },
+       {
+        "propertyValueIdLong": 350852,
+        "propertyValueDisplayName": "USB Male"
+       },
+       {
+        "propertyValueIdLong": 366,
+        "propertyValueDisplayName": "Mini F"
+       },
+       {
+        "propertyValueIdLong": 100016652,
+        "propertyValueDisplayName": "USB B Male"
+       },
+       {
+        "propertyValueIdLong": 10,
+        "propertyValueDisplayName": "USB Female"
+       },
+       {
+        "propertyValueIdLong": 1052,
+        "propertyValueDisplayName": "Typec M"
+       },
+       {
+        "propertyValueIdLong": 173,
+        "propertyValueDisplayName": "Micro F"
+       },
+       {
+        "propertyValueIdLong": 496,
+        "propertyValueDisplayName": "Typec F"
+       }
+      ]
+     }
+    ]
+   },
+   "PRICE": {
+    "skuPriceInfoMap": {
+     "12000032517102404": {
+      "salePriceString": "R$22,81"
+     },
+     "12000032517102405": {
+      "salePriceString": "R$22,69"
+     },
+     "12000032517102406": {
+      "salePriceString": "R$22,81"
+     },
+     "12000032517102407": {
+      "salePriceString": "R$27,49"
+     },
+     "12000032517102401": {
+      "salePriceString": "R$22,99"
+     },
+     "12000032517102402": {
+      "salePriceString": "R$23,05"
+     },
+     "12000032517102403": {
+      "salePriceString": "R$22,62"
+     },
+     "12000032517102408": {
+      "salePriceString": "R$27,81"
+     },
+     "12000032517102409": {
+      "salePriceString": "R$22,99"
+     }
+    }
+   }
+  }
+ }
+}

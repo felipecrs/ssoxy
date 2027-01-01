@@ -56,7 +56,8 @@ pub struct Page {
     /// The text of [`Load::linked`](crate::browser::Load)'s target, when the page fetched it.
     pub linked: Option<String>,
     /// What replaying [`Load::page_request`](crate::browser::Load) in the page gave: the body of
-    /// the site's own request as text, or why the browser couldn't. `None` when it was not asked,
+    /// the site's own request as text, or why the browser couldn't; or the answer
+    /// [`Load::capture`](crate::browser::Load) recorded, as JSON. `None` when neither was asked,
     /// or the browser did not answer it (an older extension).
     pub request: Option<Result<String, String>>,
     /// What the page reported of itself when [`Load::probe`](crate::browser::Load) asked, exactly
