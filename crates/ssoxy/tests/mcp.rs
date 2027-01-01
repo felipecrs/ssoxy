@@ -235,6 +235,28 @@ fn bridges_a_session() {
     );
 }
 
+/// ssoxy's placeholders are text in the server's URL: its query reaches the server as written.
+#[test]
+fn the_server_s_query_reaches_it_as_written() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let url = format!("{origin}/mcp?a={{url}}&b={{token}}&c={{proxy}}&d={{ca}}");
+    let mut host = Host::start(&url, &cookie());
+    host.send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let (conn, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(conn).read_line(&mut line).unwrap();
+        tx.send(line).unwrap();
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(15))
+            .expect("the server got no request"),
+        "POST /mcp?a={url}&b={token}&c={proxy}&d={ca} HTTP/1.1\r\n"
+    );
+}
+
 /// A stream that says `retry: 0` is not asked for again at once: the bridge waits at least half a
 /// second, before it resumes a response and before it opens the GET stream again.
 #[test]

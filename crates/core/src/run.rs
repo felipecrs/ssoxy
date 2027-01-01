@@ -720,6 +720,7 @@ fn build_child(
     for (k, v) in mirrored_proxies(&args.env) {
         cmd.env(k, fill(v));
     }
+    cmd.envs(args.verbatim_env.iter().cloned());
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
         cmd.env(k, v);
     }

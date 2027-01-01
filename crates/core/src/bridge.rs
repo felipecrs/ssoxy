@@ -43,8 +43,10 @@ use sign_in::{Asked, ELICITING};
 
 /// The argument that starts the bridge half (see [`serve_if_child`]).
 const CHILD: &str = "mcp-bridge";
-/// The proxy's URL for the MCP endpoint: `{url}` with the remote endpoint's path and query.
+/// The proxy's URL, which `run` puts here.
 const URL_ENV: &str = "SSOXY_MCP_URL";
+/// The remote endpoint's path and query.
+const PATH_ENV: &str = "SSOXY_MCP_PATH";
 /// The proxy's per-run token, which `run` puts here.
 const TOKEN_ENV: &str = "SSOXY_MCP_TOKEN";
 /// Where a 2026-07-28 request carries its protocol version.
@@ -133,12 +135,13 @@ impl McpArgs {
             // The whole URL, not just the origin, so cookies scoped to the endpoint's path are read.
             target: url.clone(),
             env: vec![
-                (
-                    URL_ENV.to_owned(),
-                    format!("{{url}}{}", &url[url::Position::BeforePath..]),
-                ),
+                (URL_ENV.to_owned(), "{url}".to_owned()),
                 (TOKEN_ENV.to_owned(), "{token}".to_owned()),
             ],
+            verbatim_env: vec![(
+                PATH_ENV.to_owned(),
+                url[url::Position::BeforePath..].to_owned(),
+            )],
             allow_anonymous: false, // the bridge sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
@@ -182,7 +185,7 @@ pub fn serve_if_child() {
 
 fn child() -> Result<()> {
     let var = |name| std::env::var(name).with_context(|| format!("{name} is not set; run `mcp`"));
-    let url = Url::parse(&var(URL_ENV)?).context("parsing the bridge's URL")?;
+    let url = Url::parse(&(var(URL_ENV)? + &var(PATH_ENV)?)).context("parsing the bridge's URL")?;
     let token = var(TOKEN_ENV)?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -123,6 +123,10 @@ pub struct RunArgs {
     /// which expand `{...}`.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
+    /// Set by `mcp` and `request`, not a flag: variables the child gets as they are, with no
+    /// placeholder filled, for what the user or an agent sent, which may say `{token}` as text.
+    #[arg(skip)]
+    pub verbatim_env: Vec<(String, String)>,
     /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
     /// the site's `Set-Cookie` is dropped. For a command that calls a public endpoint, such as a
     /// status check, without the token. A wrong token is still refused.
