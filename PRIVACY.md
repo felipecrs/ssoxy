@@ -24,7 +24,7 @@ name, directly or through the proxy server your system is configured with.
   is requested twice. It doesn't ask again after an error, and follows no redirect there. When the
   page is at a captcha or sign-in address instead, the program can ask it to keep that tab, bring it
   to the front for you to answer, read it again, and close it after; the extension closes a kept tab
-  after six minutes in any case. While it reads, a browser rule on
+  six minutes after the program last asked about it. While it reads, a browser rule on
   that tab blocks its top-level loads (a redirect, a script or a meta refresh) to any host the
   program didn't ask for, and the extension closes the tab unread. Three things still go out with
   your cookies: a load to a host the program asked for but you haven't allowed in the extension

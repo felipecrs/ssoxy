@@ -232,8 +232,8 @@ MCP host declared form elicitation
    it asked for if the user's answer led elsewhere, and answers.
 
 Through the extension, a tab is kept only when its page is at one of the marks' paths, and the
-extension closes a kept tab after six minutes in any case (a `chrome.alarms` alarm per tab, which
-outlives the service worker). While the user is on a page the extension can't see, such as
+extension closes a kept tab six minutes after ssoxy last asked about it (a `chrome.alarms` alarm per
+tab, which outlives the service worker; each request renews it, amended 2027-01-01). While the user is on a page the extension can't see, such as
 another site's sign-in, a look answers "busy" and the tab stays; it goes when the user closes it
 or the alarm fires. Five minutes in all, the question
 included, without an answer end the call with "don't retry right away", and the tab closes
