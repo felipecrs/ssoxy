@@ -181,6 +181,8 @@ fn lab() -> (u16, Hits) {
                         std::thread::sleep(std::time::Duration::from_millis(ms));
                         "<main>late</main>".into()
                     }
+                    // Its content is there at once, and its `load` only 20 s later.
+                    "/slowload" => "<main id=in>there</main><img src='/late?20000'>".into(),
                     "/opener" => format!(
                         "<button id=open onclick=\"window.open('{base}/page?new')\">Open</button>\
                          <button id=later onclick=\"const w = window.open(''); setTimeout(() => w.location.href = '{base}/page?later', 100)\">Later</button>\
@@ -1937,7 +1939,8 @@ async fn a_click_lands_on_an_icon_and_on_a_page_that_scrolls_smoothly() {
 }
 
 /// A kept tab sent back to the page asked for is read once it is there, however slow its server
-/// and wherever the user's answer left it, and each request about it keeps it six minutes more.
+/// and wherever the user's answer left it, and not held for a late `load`. Each request about it
+/// keeps it six minutes more, unless it is frozen.
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn a_kept_tab_is_read_where_it_was_sent_and_kept_while_asked_about() {
@@ -1959,7 +1962,12 @@ async fn a_kept_tab_is_read_where_it_was_sent_and_kept_while_asked_about() {
   out.hash = await back("BASE/late?3000#part");
   // The user's answer took the tab to a site they allowed, outside the read's hosts.
   await loaded(tab, () => chrome.tabs.update(tab, { url: "BTEST/page" }));
+  // Which rewrites its address all along, as a single-page app can.
+  await run(tab, () => void setInterval(() => history.pushState(null, "", "#" + Date.now()), 100), [], 10000, "MAIN");
   out.elsewhere = await back("BASE/late?2000");
+  const start = Date.now();
+  const early = await ask("BASE/slowload", { op: "read", settle: true, goto: "BASE/slowload", ready: "#in" });
+  out.early = { there: html(early).includes(">there<"), quick: Date.now() - start < 10000 };
   // Each request, with a minute left on the alarm, renews it.
   out.left = {};
   for (const op of ["front", "check", "read"]) {
@@ -1968,6 +1976,13 @@ async fn a_kept_tab_is_read_where_it_was_sent_and_kept_while_asked_about() {
     const alarm = await chrome.alarms.get(`keep:${tab}`);
     out.left[op] = Math.round((alarm?.scheduledTime - Date.now()) / 60000);
   }
+  // A frozen tab answers no look, and none renews it.
+  const get = chrome.tabs.get;
+  chrome.tabs.get = async (i) => ({ ...(await get.call(chrome.tabs, i)), frozen: i === tab });
+  await chrome.alarms.create(`keep:${tab}`, { when: Date.now() + 60000 });
+  out.frozen = (await ask("BASE/page", { op: "check" })).code;
+  out.left.frozen = Math.round(((await chrome.alarms.get(`keep:${tab}`))?.scheduledTime - Date.now()) / 60000);
+  chrome.tabs.get = get;
   await ask("BASE/page", { op: "close" });
   await until(async () => !(await exists(tab)));
   out.closed = { tab: await exists(tab), alarm: !!(await chrome.alarms.get(`keep:${tab}`)) };
@@ -1983,7 +1998,9 @@ async fn a_kept_tab_is_read_where_it_was_sent_and_kept_while_asked_about() {
             "slow": late("/late?3000"),
             "hash": late("/late?3000#part"),
             "elsewhere": late("/late?2000"),
-            "left": { "front": 6, "check": 6, "read": 6 },
+            "early": { "there": true, "quick": true },
+            "frozen": "tab_busy",
+            "left": { "front": 6, "check": 6, "read": 6, "frozen": 1 },
             "closed": { "tab": false, "alarm": false },
         }),
         "{out:#}"
