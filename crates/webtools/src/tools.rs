@@ -1596,7 +1596,7 @@ impl<B: Browse> Web<B> {
             && !got.requested
         {
             let instead = "so ssoxy read the page's HTML, which may hold only some of the results";
-            note((got.problem).unwrap_or_else(|| self.no_request(&req.path, &page, instead)));
+            note((got.problem).unwrap_or_else(|| self.no_request(&req.path, url, &page, instead)));
         }
         Ok((got.items, got.about, page.url, got.requested))
     }
@@ -1604,11 +1604,16 @@ impl<B: Browse> Web<B> {
     /// Why a browser returned none of the page's own request to `path`, as a note that says what
     /// stands `instead`: it was not asked or did not answer (an older extension, or ssoxy's own
     /// browser or quiet client, which don't read it).
-    fn no_request(&self, path: &str, page: &Page, instead: &str) -> String {
+    fn no_request(&self, path: &str, given: &Url, page: &Page, instead: &str) -> String {
         let own = page.anonymous || page.tier == Tier::Quiet || self.browser.via() == Via::Own;
         let why = if own {
             "ssoxy's own browser doesn't read it"
-        } else if self.limits.path_scoped(page.host()) {
+        } else if [given.host_str(), Some(page.host())]
+            .iter()
+            .flatten()
+            .any(|h| self.limits.path_scoped(h))
+        {
+            // The requested host's limit drops the step, and a redirect may end on another host.
             "`limits` keeps this host to its `paths`"
         } else {
             "the ssoxy extension in the browser is too old for that step: update it"
@@ -1616,15 +1621,19 @@ impl<B: Browse> Web<B> {
         format!("the browser did not return the page's own request to `{path}` ({why}), {instead}")
     }
 
-    /// The variants a store's product page got from its own script request (ADR 0110), or none,
-    /// with a note saying why. `asked` is the path the load was asked to record.
+    /// The variants a store's product page got from its own script request (ADR 0110), in place
+    /// of `own`, the products the page describes; or `own`, with a note saying why. `asked` is
+    /// the path the load of `given` was asked to record.
     fn variants(
         &self,
         site: &Site,
+        (given, asked): (&Url, Option<&str>),
         page: &Page,
-        asked: Option<&str>,
-    ) -> Option<(Vec<Product>, usize)> {
-        let req = site.capture()?;
+        own: (Vec<Product>, usize),
+    ) -> (Vec<Product>, usize) {
+        let Some(req) = site.capture() else {
+            return own;
+        };
         let instead = "so `products` lists only what the page itself describes";
         // The address asked for was no product page, and led to one: its answer wasn't recorded.
         if asked != Some(req.path.as_str()) {
@@ -1632,18 +1641,27 @@ impl<B: Browse> Web<B> {
                 "the address redirected here, {instead}: fetch {} to list its variants",
                 page.url
             ));
-            return None;
+            return own;
         }
         let why = match site.variants(req, page, instead) {
             Ok(Some(found)) => match items::products(found, &site.id, site.style_of(false)) {
-                found if found.0.iter().any(|p| p.price.is_some()) => return Some(found),
+                found if found.0.iter().any(|p| p.price.is_some()) => return found,
+                // No product of the page's own to keep: variants without a price beat nothing.
+                found if own.0.is_empty() && !found.0.is_empty() => {
+                    note(format!(
+                        "`{}` answered with no price for any variant, so `products` lists them \
+                         without one",
+                        req.path
+                    ));
+                    return found;
+                }
                 _ => format!("`{}` answered with no priced variant, {instead}", req.path),
             },
-            Ok(None) => self.no_request(&req.path, page, instead),
+            Ok(None) => self.no_request(&req.path, given, page, instead),
             Err(why) => why,
         };
         note(why);
-        None
+        own
     }
 
     /// Loads `url` in the browser the config picked and reads it with `read`, which also says
@@ -3351,16 +3369,19 @@ impl<B: Browse> Web<B> {
         };
         let (described, listed) = sites::described(&page);
         let site = self.sites.product_page(&page.url);
-        // Every variant, in place of the one the page describes; else a store's product page that
-        // says nothing in schema.org is read with its definition.
-        let variants = site.and_then(|s| self.variants(s, &page, capture));
-        let products = variants.unwrap_or_else(|| match site {
+        // A store's product page that says nothing in schema.org is read with its definition.
+        let products = match site {
             Some(s) if described.is_empty() => {
                 let found = s.product(&page).into_iter().collect();
                 items::products(found, &s.id, s.style_of(false))
             }
             _ => items::products(described, page.host(), Default::default()),
-        });
+        };
+        // Every variant, in place of the one the page describes.
+        let products = match site {
+            Some(s) => self.variants(s, (url, capture), &page, products),
+            None => products,
+        };
         // Results a tab in the background never drew: the site's definition reads them from the
         // page's data, as `products` does.
         let products = match self.sites.owner(&page.url) {
@@ -9324,7 +9345,7 @@ pub(crate) mod tests {
         );
         let unpriced = answer.replace("skuPriceInfoMap", "elsewhere");
         one(
-            &fetch(Via::User, Some(Ok(unpriced))).await,
+            &fetch(Via::User, Some(Ok(unpriced.clone()))).await,
             "answered with no priced variant",
         );
         one(&fetch(Via::User, None).await, "update it");
@@ -9351,6 +9372,30 @@ pub(crate) mod tests {
         let (got, captures) = load(Via::User, url, None, limits).await;
         assert_eq!(captures, [None]);
         one(&got, "keeps this host to its `paths`");
+
+        // The limit is on the host asked for, and the page ends on another one of the site.
+        let asked = "https://www.aliexpress.com/item/1005005292676126.html";
+        let mut config = ssoxy_core::settings::Config::default();
+        let limit = ssoxy_core::limits::Limit {
+            paths: vec!["/item/*".to_owned()],
+            ..Default::default()
+        };
+        config.limits.insert("www.aliexpress.com".into(), limit);
+        let w = web_user(vec![("www.aliexpress.com", Page::from_html(url, html))])
+            .with_limits(ssoxy_core::limits::Limits::of(&config));
+        let got = w.fetch(asked, Extract::Auto, 0, 10_000).await.unwrap();
+        assert_eq!(*lock(&w.browser.captures), [None]);
+        one(&got, "keeps this host to its `paths`");
+
+        // No product of the page's own to keep: the variants are listed without their prices.
+        let mut page = Page::from_html(url, "<main><p>Adapter</p></main>");
+        page.request = Some(Ok(unpriced));
+        let w = web_user(vec![("pt.aliexpress.com", page)]);
+        let got = w.fetch(url, Extract::Auto, 0, 10_000).await.unwrap();
+        assert_eq!(got.products_total, Some(9));
+        assert!(got.products.iter().all(|p| p.price.is_none()));
+        let notice = got.warnings.join(" ");
+        assert!(notice.contains("lists them without one"), "{notice}");
     }
 
     #[tokio::test]

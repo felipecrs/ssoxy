@@ -115,7 +115,8 @@ is the JSON Pointer of the array of variants in it, and `fields` read each one: 
 `OutOfStock`) and `id`. Prices are read as the site's pages write them. The variants then stand in
 `products` in place of the one the page describes, up to 100. A browser that can't record it
 (ssoxy's own, an older extension, a page that made no such request) lists what the page describes,
-and the answer's `warnings` say so. [AliExpress's
+and the answer's `warnings` say so. An answer with no price for any variant does the same, unless
+the page describes no product: then `products` lists the variants without prices. [AliExpress's
 definition](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/aliexpress.jsonc)
 has one.
 

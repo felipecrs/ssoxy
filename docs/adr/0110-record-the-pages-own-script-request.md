@@ -66,7 +66,8 @@ page without a `sku_id` as the control: it selected `Micro M` and held a bot-che
 - The page can see the wrapper, and can change what is kept: the answer is untrusted, as the
   page's HTML is. It is never logged.
 - The field names are those of one listing. A listing that keeps its variants or prices elsewhere
-  gives a warning and the one variant the page describes, not an error. One that keeps only the
+  gives a warning, not an error. The page's own product stands where it describes one; where it
+  describes none, variants without a price are listed as they are. A listing that keeps only the
   option names elsewhere lists its variants without them.
 
 ## Rejected
