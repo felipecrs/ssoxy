@@ -82,19 +82,12 @@ fn drive(front: &Front, opts: &CaptureOptions) -> Result<Captured> {
     // The browser was just brought to the front (in launch mode, once its window showed). It once
     // had no focused window here on the runner, which probes never reproduced, so the error says
     // what the AX API answered instead.
-    let window = match attr(&app(front.pid), "AXFocusedWindow") {
-        Ok(Some(v)) => v
-            .downcast::<AXUIElement>()
-            .map_err(|_| anyhow!("{name}'s AXFocusedWindow is not a window"))?,
-        asked => bail!(
-            "{name} has no window to drive (AXFocusedWindow answered {}; {})",
-            match asked {
-                Err(e) => format!("error {}", e.0),
-                _ => "no value".into(),
-            },
+    let window = ask_focused_window(front.pid).map_err(|asked| {
+        anyhow!(
+            "{name} has no window to drive (AXFocusedWindow answered {asked}; {})",
             windows_seen(front.pid)
-        ),
-    };
+        )
+    })?;
     front.windows.borrow_mut().push(window.clone());
 
     let before = title(&window).unwrap_or_default();
@@ -645,18 +638,22 @@ impl Front {
                 self.pid,
             );
         }
-        let focused = focused_window(self.pid).or_else(|| {
+        let focused = ask_focused_window(self.pid).or_else(|_| {
             std::thread::sleep(POLL);
-            focused_window(self.pid)
+            ask_focused_window(self.pid)
         });
         match focused {
-            Some(f) if self.windows.borrow().contains(&f) => Ok(()),
-            Some(_) => bail!(
-                "another window of the browser (pid {}) has the focus, not one ssoxy opened, so                  ssoxy stopped rather than send keys or clicks to it; leave the browser alone                  while the capture runs (check at macos.rs:{at})",
+            Ok(f) if self.windows.borrow().contains(&f) => Ok(()),
+            Ok(_) => bail!(
+                "another window of the browser (pid {}) has the focus, not one ssoxy opened, so \
+                 ssoxy stopped rather than send keys or clicks to it; leave the browser alone \
+                 while the capture runs (check at macos.rs:{at})",
                 self.pid,
             ),
-            None => bail!(
-                "the browser (pid {}) did not say which of its windows has the focus, so ssoxy                  stopped rather than send keys or clicks that could reach another window; try                  again (check at macos.rs:{at})",
+            Err(asked) => bail!(
+                "the browser (pid {}) did not say which of its windows has the focus \
+                 (AXFocusedWindow answered {asked}), so ssoxy stopped rather than send keys or \
+                 clicks that could reach another window; try again (check at macos.rs:{at})",
                 self.pid,
             ),
         }
@@ -788,9 +785,19 @@ fn is_frontmost(pid: i32) -> bool {
 }
 
 fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
-    copy_attr(&app(pid), "AXFocusedWindow")?
-        .downcast::<AXUIElement>()
-        .ok()
+    ask_focused_window(pid).ok()
+}
+
+/// App `pid`'s focused window, or what the AX API answered instead, for the errors: `error -25204`
+/// is a browser that did not answer in time, `error -25212` one with no value to give.
+fn ask_focused_window(pid: i32) -> Result<CFRetained<AXUIElement>, String> {
+    match attr(&app(pid), "AXFocusedWindow") {
+        Ok(Some(v)) => v
+            .downcast::<AXUIElement>()
+            .map_err(|_| "something that is not a window".into()),
+        Ok(None) => Err("no value".into()),
+        Err(e) => Err(format!("error {}", e.0)),
+    }
 }
 
 /// The most windows `windows_seen` describes: a browser may list dozens, and each costs the

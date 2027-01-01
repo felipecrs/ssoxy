@@ -1295,16 +1295,20 @@ impl<B: Browse> Web<B> {
     /// Runs `call` as a tool call of its own: the notes made while it runs go to its answer
     /// only. When it fails, they go with its error, as the `warnings` of its answer: a fallback
     /// profile explains a sign-in wall better than the advice to sign in.
-    async fn in_call<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T> {
+    ///
+    /// `call` is boxed before the future exists: an `async fn` kept it in each tool's future
+    /// several times over, and Windows test threads (2 MiB) overflowed.
+    fn in_call<T>(&self, call: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+        // TODO: measure again whether the box is needed once an async fn no longer keeps its
+        // argument twice (https://github.com/rust-lang/rust/issues/62958).
+        let call = Box::pin(call);
         let call = async {
             call.await.map_err(|e| match self.warnings() {
                 notes if notes.is_empty() => e,
                 warnings => Failure::with_warnings(&e, warnings),
             })
         };
-        TIERS
-            .scope(Default::default(), NOTICES.scope(Default::default(), call))
-            .await
+        TIERS.scope(Default::default(), NOTICES.scope(Default::default(), call))
     }
 
     /// The sites this server reads.
@@ -9466,6 +9470,16 @@ pub(crate) mod tests {
             .err()
             .expect("it fails");
         (Failure::of(&e), started.elapsed())
+    }
+
+    /// A tool's future doesn't carry its call's ([`Web::in_call`]): it did, several times over,
+    /// and the test below overflowed its thread's 2 MiB on Windows.
+    #[test]
+    fn a_tools_future_is_small() {
+        let w = web_with(Via::User, Fake::default());
+        let fetch = w.fetch("https://a.example/", Extract::Auto, 0, 100);
+        let bytes = std::mem::size_of_val(&fetch);
+        assert!(bytes < 1024, "{bytes}");
     }
 
     /// #392: a page that never loads (a stuck tab, a silent extension, a wait for a free tab)
