@@ -627,6 +627,12 @@ async function read_(tabId, read, wait, watch, since = Date.now()) {
     // The tab may have just left the scope, with the guard still waiting for its address.
     await chrome.tabs.get(tabId).then(watch.look, () => {});
     if (watch.escaped) return escaped();
+    // A hop through a host the user didn't allow, already on its way back: the script fails on
+    // that host's page while the tab shows the way back, which is no hop. Read where it lands.
+    if (/Cannot access contents/.test(e.message) && Date.now() < end) {
+      await sleep(200);
+      return read_(tabId, read, wait, watch, since);
+    }
     throw e;
   }
 }
