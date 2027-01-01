@@ -49,7 +49,9 @@ point its own domain at `127.0.0.1` (DNS rebinding).
   an `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page at
   `{url}/.ssoxy/sign-in`, which has its own checks (see [Serving over HTTP](#serving-over-http)). Browsers send these on
   cross-origin requests and on most same-origin ones; a command usually sends neither, though a tool
-  that imitates a browser may, and then gets `403` there. Inside the tunnel to the site, those
+  that imitates a browser may, and then gets `403` there. `ssoxy request`'s own call is the other
+  exception: it carries the token, which no page has, and sends the headers its caller gave with
+  `-H`. Inside the tunnel to the site, those
   headers decide instead (see [HTTPS through the proxy](#https-through-the-proxy)), and an `http://`
   request through `{proxy}` to any other host, or to the site's own `http://` URL, goes out as it
   came, without the session, except to a loopback, private or other special-use address, which ssoxy

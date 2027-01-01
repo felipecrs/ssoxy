@@ -127,6 +127,10 @@ pub struct RunArgs {
     /// placeholder filled, for what the user or an agent sent, which may say `{token}` as text.
     #[arg(skip)]
     pub verbatim_env: Vec<(String, String)>,
+    /// Set by `request`, not a flag: the `Origin`, `Referer`, `Sec-Fetch-*` and `X-Requested-With`
+    /// the command sends are the ones its caller gave with -H, so the site gets them as sent.
+    #[arg(skip)]
+    pub headers_as_written: bool,
     /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
     /// the site's `Set-Cookie` is dropped. For a command that calls a public endpoint, such as a
     /// status check, without the token. A wrong token is still refused.

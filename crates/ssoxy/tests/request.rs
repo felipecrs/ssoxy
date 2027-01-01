@@ -122,6 +122,51 @@ fn recording() -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
     (origin, rx)
 }
 
+/// Runs `request`, which must succeed, and returns what the [`recording`] server got.
+fn sent(user: &User, seen: &std::sync::mpsc::Receiver<Vec<u8>>, args: &[&str]) -> Vec<u8> {
+    let out = user.request(args);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    seen.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap()
+}
+
+/// A header given with `-H` goes to the site as written, also one that ssoxy sets itself; for one
+/// not given, ssoxy sets its own.
+#[test]
+fn a_header_given_with_dash_h_goes_as_written() {
+    const GIVEN: [(&str, &str); 7] = [
+        ("origin", "https://elsewhere.test"),
+        ("referer", "https://elsewhere.test/page"),
+        ("x-requested-with", "mine"),
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-user", "?1"),
+    ];
+    let (origin, seen) = recording();
+    let user = User::new();
+    let headers = GIVEN.map(|(name, value)| format!("{name}: {value}"));
+    let mut args = vec![origin.as_str()];
+    for header in &headers {
+        args.extend(["-H", header]);
+    }
+    let got = text(&sent(&user, &seen, &args));
+    for (name, header) in GIVEN.map(|(name, _)| name).into_iter().zip(&headers) {
+        let lines: Vec<_> = got.lines().filter(|l| l.starts_with(name)).collect();
+        assert_eq!(lines, [header], "{got}");
+    }
+
+    let got = text(&sent(&user, &seen, &[&origin]));
+    for header in [
+        format!("origin: {origin}"),
+        format!("referer: {origin}/"),
+        "x-requested-with: XMLHttpRequest".to_owned(),
+    ] {
+        assert!(got.contains(&format!("\r\n{header}\r\n")), "{got}");
+    }
+    assert!(!got.contains("sec-fetch-"), "{got}");
+}
+
 /// ssoxy's placeholders are text in what the user sends: the site gets them as written, not the
 /// proxy's address, the per-run token or the CA's path.
 #[test]
@@ -129,12 +174,7 @@ fn what_is_sent_reaches_the_site_as_written() {
     const TEXT: &str = "{url} {token} {proxy} {ca} %7Btoken%7D";
     let (origin, seen) = recording();
     let user = User::new();
-    let sent = |args: &[&str]| {
-        let out = user.request(args);
-        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        seen.recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap()
-    };
+    let sent = |args: &[&str]| sent(&user, &seen, args);
 
     let got = text(&sent(&[
         &format!("{origin}/{{url}}?a={{url}}&b={{token}}&c={{proxy}}&d={{ca}}&e=%7Btoken%7D"),

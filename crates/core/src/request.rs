@@ -135,6 +135,7 @@ impl RequestArgs {
                 ),
                 (SPEC_ENV.to_owned(), serde_json::to_string(&spec)?),
             ],
+            headers_as_written: true,
             allow_anonymous: false, // the child sends the token on every request
             limits: Default::default(),
             // The endpoint itself is no page to log in on.

@@ -571,8 +571,14 @@ fn security_reject<U>(
         );
         return refuse(StatusCode::FORBIDDEN, "bad_host", &msg);
     };
-    // Browsers always attach Origin / Sec-Fetch-Site; the legitimate client does not.
-    if req.headers().contains_key(header::ORIGIN) || req.headers().contains_key("sec-fetch-site") {
+    // Browsers always attach Origin / Sec-Fetch-Site; the legitimate client does not, but for
+    // `request`, which sends what its caller gave. No page has its token.
+    let own = state.args.headers_as_written
+        && carries(req.headers(), header::AUTHORIZATION, &state.secret);
+    if !own
+        && (req.headers().contains_key(header::ORIGIN)
+            || req.headers().contains_key("sec-fetch-site"))
+    {
         return refuse(
             StatusCode::FORBIDDEN,
             "browser_request",
@@ -1701,7 +1707,8 @@ async fn peek(body: &mut RespBody) -> Vec<u8> {
 
 /// Headers forwarded upstream: inbound minus hop-by-hop, Host, Cookie and ssoxy's token, plus
 /// Origin/Referer/XHR rewrites. A browser's request through a tunnel keeps its own Origin, Referer
-/// and `Sec-Fetch-*`, which it sets for the site as it would without ssoxy.
+/// and `Sec-Fetch-*`, which it sets for the site as it would without ssoxy. `request` keeps what
+/// its caller gave with -H, and gets the rewrites for the rest.
 fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap, browser: bool) -> HeaderMap {
     let mut h = inbound.clone();
     strip_hop_by_hop(&mut h);
@@ -1714,24 +1721,27 @@ fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap, browser: boo
     if browser {
         return h;
     }
-    for k in [header::ORIGIN, header::REFERER] {
-        h.remove(k);
+    let written = state.args.headers_as_written;
+    if !written {
+        for k in [header::ORIGIN, header::REFERER] {
+            h.remove(k);
+        }
+        h.remove("sec-fetch-site");
+        h.remove("sec-fetch-mode");
+        h.remove("sec-fetch-dest");
+        h.remove("sec-fetch-user");
     }
-    h.remove("sec-fetch-site");
-    h.remove("sec-fetch-mode");
-    h.remove("sec-fetch-dest");
-    h.remove("sec-fetch-user");
     // The site's own pages send its origin. The `mcp` bridge is no page, and MCP servers must
     // refuse an Origin they do not expect, against DNS rebinding: mcp-grafana's default is none.
     if !state.args.bridge
         && let Ok(v) = HeaderValue::from_str(&state.target_origin)
     {
-        h.insert(header::ORIGIN, v);
+        h.entry(header::ORIGIN).or_insert(v);
     }
     if let Ok(v) = HeaderValue::from_str(&format!("{}/", state.target_origin)) {
-        h.insert(header::REFERER, v);
+        h.entry(header::REFERER).or_insert(v);
     }
-    if !state.args.no_xhr_header {
+    if !state.args.no_xhr_header && !(written && h.contains_key("x-requested-with")) {
         h.insert(
             "x-requested-with",
             HeaderValue::from_static("XMLHttpRequest"),
@@ -1935,6 +1945,7 @@ mod tests {
         Run,
         Bridge,
         Serve,
+        Request,
     }
 
     /// [`serve_with`] for `front`.
@@ -1960,6 +1971,7 @@ mod tests {
         // Not from the environment: these tests count the pages opened, and none opens for real.
         cli.run.no_open = flags.contains(&"--no-open");
         cli.run.bridge = front == Front::Bridge;
+        cli.run.headers_as_written = front == Front::Request;
         let proxy = match front {
             Front::Serve => start_for_serve(&cli.run, upstream, "s3cret".into()).await,
             _ => start(&cli.run, upstream, "s3cret".into()).await,
@@ -4724,6 +4736,27 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), 502);
         assert_eq!(seen.sent.load(SeqCst), 0);
+    }
+
+    /// `request` may send an `Origin` its caller gave, with its token: a page has none, and any
+    /// other front's command may not.
+    #[tokio::test]
+    async fn only_request_s_own_call_may_name_an_origin() {
+        for (front, with_token) in [(Front::Request, 200), (Front::Run, 403)] {
+            let site = Fake::new(200);
+            let (proxy, _dir) = serve_for(front, "https://app.test", site, &[]).await;
+            let get = || {
+                client()
+                    .get(format!("http://127.0.0.1:{}/data", proxy.port))
+                    .header(header::ORIGIN, "https://elsewhere.test")
+            };
+            let resp = within(get().send()).await.unwrap();
+            assert_eq!(resp.status(), 403, "{front:?}");
+            let body = within(resp.text()).await.unwrap();
+            assert!(body.contains("browser_request"), "{body}");
+            let resp = within(get().bearer_auth("s3cret").send()).await.unwrap();
+            assert_eq!(resp.status(), with_token, "{front:?}");
+        }
     }
 
     #[tokio::test]

@@ -12,7 +12,8 @@ more. It defends against callers that don't share your access:
   own names, a loopback `Host` or `ssoxy.invalid` as the command's proxy, ssoxy rejects any request
   that carries a browser `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page,
   which has its own checks ([`mcp --port`](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#serving-over-http)),
-  and it refuses a request for any other host unless it comes through `{proxy}` with the token.
+  and from `ssoxy request` itself, which has the token and sends the headers you give it, and it
+  refuses a request for any other host unless it comes through `{proxy}` with the token.
   Inside the HTTPS tunnel to the site, those headers decide whether a request gets your session, and
   an `http://` request through `{proxy}` to another host goes out as it came, without your session,
   except to a loopback, private or other special-use address, which ssoxy refuses. A request another

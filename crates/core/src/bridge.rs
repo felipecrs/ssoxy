@@ -142,6 +142,7 @@ impl McpArgs {
                 PATH_ENV.to_owned(),
                 url[url::Position::BeforePath..].to_owned(),
             )],
+            headers_as_written: false,
             allow_anonymous: false, // the bridge sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
