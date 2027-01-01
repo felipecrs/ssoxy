@@ -318,8 +318,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     );
 
     // ssoxy reads a page of an allowed site in a background tab, with the session, and
-    // the tab closes. The tabs counted are web pages: the first read also opens the ssoxy group's
-    // explainer tab (group.html), which stays.
+    // the tab closes. The tabs counted are web pages.
     let pages = |browser: &mut cdp::Browser| {
         browser
             .session

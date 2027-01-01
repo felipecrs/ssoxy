@@ -38,16 +38,13 @@ name, directly or through the proxy server your system is configured with.
   reading only the answer's headers. When it leads to a file, no tab opens, so the browser doesn't
   save it to your downloads.
   For a site you haven't allowed the extension answers with an error and opens nothing. Its tabs
-  sit in a tab group named ssoxy at the end of the tab strip, after your own tabs, led by a first
-  tab that says what the group is for. That first tab, and so the group, stay after a read; close
-  the tab to remove them, and the next read makes them again.
-  A tab kept for you leaves the group. To find that group the extension asks the browser for the
-  groups with that name in the tab's window, and skips one you collapsed or shared; it doesn't
-  read or change your other groups. The browser saves every tab group, and tab group sync can
-  carry it to your account and other devices: the saved ssoxy group holds the first tab's
-  address, and during a read the page's address and title too. If the tab, its window or the
-  browser closes during a read, the page can stay in that saved group; you can delete it from the
-  saved groups.
+  open at the end of the tab strip, after your own tabs, and a page read's tab joins no tab group.
+- The tabs of an action (below) sit in a tab group named ssoxy while it runs, so that the
+  extension can tell a tab the action's page opens by itself and close it. The browser saves every
+  tab group, and tab group sync can carry it to your account and other devices, with the addresses
+  and titles of the action's tabs. The group is deleted with its last tab. If its window or the
+  browser closes during the action, the group can stay in your saved groups, where you can delete
+  it. The extension doesn't read or change your other groups.
 - Actions you start in `ssoxy web` (such as activating coupons) on the sites you allow.
   The extension opens a tab in the ssoxy group, loads the action's pages there, reads them, and
   clicks one element at a time after the program has checked what it is; it never types into a
@@ -79,7 +76,7 @@ a page read or an action in the extension's local storage, cleared when the brow
 those kept for you in the browser's session storage, with an alarm each; all go with the tab. It
 also keeps the list of sites you allowed (see below).
 After the extension's background worker restarts, it closes the read and action tabs it left;
-after the extension updates, only those still in the ssoxy group. After the browser restarts,
+after the extension updates, only the action tabs still in the ssoxy group. After the browser restarts,
 when tab numbers start over, it drops the list and closes nothing; the browser remembers which sites you
 allowed, and you can remove them from the same popup or from the browser's extension settings.
 It has no content scripts that run on their own: it runs a script only in a tab it opened to read

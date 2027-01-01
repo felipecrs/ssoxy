@@ -922,7 +922,7 @@ async fn the_pages_follow_the_system_theme() {
         return;
     };
     let s = state(ready("chrome"), GRAFANA, &[], &[]);
-    for page in ["popup.html", "options.html", "welcome.html", "group.html"] {
+    for page in ["popup.html", "options.html", "welcome.html"] {
         for (dark, bg, fg) in [
             (false, "rgb(255, 255, 255)", "rgb(31, 35, 40)"),
             (true, "rgb(13, 17, 23)", "rgb(230, 237, 243)"),
@@ -1103,7 +1103,6 @@ async fn screenshots() {
             ("options-dark", "options.html", &state2, true),
             ("welcome", "welcome.html", &down, false),
             ("welcome-dark", "welcome.html", &restore, true),
-            ("group", "group.html", &restore, false),
         ] {
             let tab = chrome.open(page, state, dark, (900, 640, 1)).await;
             tab.wait("document.querySelector('#status, #sites, h1')")
