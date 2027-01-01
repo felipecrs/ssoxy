@@ -35,9 +35,9 @@ The flags are curl's, so a call you tried with curl reads the same:
 
 A header you give with `-H` goes to the site as written, also in place of the `Origin`, `Referer` and
 `X-Requested-With` that ssoxy sets itself, except that ssoxy silently drops `Connection` (with the
-headers it names), `Keep-Alive`, `TE`, `Transfer-Encoding`, `Upgrade`, `Proxy-Authenticate`,
-`Proxy-Connection` and its own `ssoxy-sign-in`, and with `--sapisid-origin` sets `Origin` and
-`Referer` to that origin.
+headers it names), `Keep-Alive`, `TE`, `Transfer-Encoding`, `Upgrade` (but `Upgrade: websocket`
+gets a `501` `websocket_unsupported`), `Proxy-Authenticate`, `Proxy-Connection` and its own
+`ssoxy-sign-in`, and with `--sapisid-origin` sets `Origin` and `Referer` to that origin.
 
 `--method`, `--browser`, `--profile`, `--login-url`, `--ask` and `--notify` are the ones `run`
 takes. `request` takes the `cookies` and `extension` methods: the `capture` method takes the screen,

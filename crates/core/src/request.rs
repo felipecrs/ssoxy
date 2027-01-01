@@ -116,7 +116,13 @@ impl RequestArgs {
     /// The `run` behind `request`: the proxy attaches the session for the URL, and the command is
     /// this binary's own request half, pointed at the proxy.
     pub fn into_run(self) -> Result<RunArgs> {
-        let spec = self.spec()?;
+        let mut spec = self.spec()?;
+        // A page's headers go around the child: see `RunArgs::headers_as_written`.
+        let as_written = spec
+            .headers
+            .extract_if(.., |(name, _)| of_a_page(name))
+            .map(|(name, value)| Ok((name.parse()?, value.parse()?)))
+            .collect::<Result<_>>()?;
         let origin = Url::parse(&self.url.origin().ascii_serialization())?;
         let exe = std::env::current_exe()
             .context("finding ssoxy's own path")?
@@ -135,7 +141,7 @@ impl RequestArgs {
                 ),
                 (SPEC_ENV.to_owned(), serde_json::to_string(&spec)?),
             ],
-            headers_as_written: true,
+            headers_as_written: as_written,
             allow_anonymous: false, // the child sends the token on every request
             limits: Default::default(),
             // The endpoint itself is no page to log in on.
@@ -179,6 +185,14 @@ impl RequestArgs {
             include: self.include,
         })
     }
+}
+
+/// Whether a browser sets the header `name` on a page's requests, and the proxy its own for the
+/// site: `Origin`, `Referer`, `X-Requested-With` or a `Sec-Fetch-*`.
+fn of_a_page(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "origin" | "referer" | "x-requested-with")
+        || name.starts_with("sec-fetch-")
 }
 
 /// `'Name: value'` as a name and a value, refusing the headers the user can't set.

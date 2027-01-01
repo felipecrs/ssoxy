@@ -45,7 +45,8 @@ pub fn http_client() -> reqwest::ClientBuilder {
 
 /// One request to fulfill upstream. Headers are already sanitized by core (hop-by-hop, `Host`, the
 /// client's `Origin`/`Cookie`/`Authorization` removed; the target `Origin`/`Referer` and the XHR
-/// header set). `path_and_query` is appended to the target origin.
+/// header set, or those `request`'s caller gave). `path_and_query` is appended to the target
+/// origin.
 #[derive(Clone)]
 pub struct UpstreamRequest {
     pub method: Method,

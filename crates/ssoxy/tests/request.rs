@@ -165,6 +165,12 @@ fn a_header_given_with_dash_h_goes_as_written() {
         assert!(got.contains(&format!("\r\n{header}\r\n")), "{got}");
     }
     assert!(!got.contains("sec-fetch-"), "{got}");
+
+    // `--sapisid-origin` signs for its origin, which therefore wins.
+    let signing = ["--sapisid-origin", "https://app.test", "-H", &headers[0]];
+    let got = text(&sent(&user, &seen, &[&[&*origin], &signing[..]].concat()));
+    assert!(got.contains("\r\norigin: https://app.test\r\n"), "{got}");
+    assert!(!got.contains("elsewhere"), "{got}");
 }
 
 /// ssoxy's placeholders are text in what the user sends: the site gets them as written, not the
