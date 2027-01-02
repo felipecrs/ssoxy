@@ -2900,15 +2900,15 @@ pub(crate) fn holds_every_word(title: &str, query: &str) -> bool {
         .all(|i| held(want.get(i)) || held(joined(i)) || held(i.checked_sub(1).and_then(joined)))
 }
 
-/// Whether `word` is the digits of `number` with a unit of two letters or more: one letter is
-/// likelier a model's, as in "iPhone 6s". Three digits or more: a shorter number is likelier
-/// another size than the one with the unit, as a "60Hz" TV of 43 inches for "tv 60".
+/// Whether `word` is the digits of `number` with one of the units sizes are written with. A list,
+/// as other letters after a number are a model's ("5600GT", "3060Ti"). Three digits or more: a
+/// shorter number is likelier another thing than the one with the unit, as a phone's "12GB" for
+/// "iphone 12".
 fn with_unit(word: &str, number: &str) -> bool {
     number.len() > 2
         && number.chars().all(|c| c.is_ascii_digit())
-        && word.strip_prefix(number).is_some_and(|unit| {
-            unit.chars().nth(1).is_some() && unit.chars().all(char::is_alphabetic)
-        })
+        && (word.strip_prefix(number))
+            .is_some_and(|unit| ["btu", "btus", "gb", "mah", "ml"].contains(&unit))
 }
 
 /// Whether `many` is `one` with a plural's "s" or "es". Letters only: an "iPhone 6s" is not a 6.
@@ -4491,6 +4491,10 @@ mod tests {
             ("Ar Condicionado 12000BTU/h", "ar condicionado 1200", false),
             ("SSD 120GB", "ssd 12", false),
             ("Smart TV 43 Polegadas 4K 60Hz", "smart tv 60", false),
+            ("SSD 240GB 500MB/s", "ssd 500", false),
+            ("Ryzen 5 5600GT", "ryzen 5 5600", false),
+            ("GeForce RTX 3060Ti", "rtx 3060", false),
+            ("Celular 12GB 256GB", "iphone 12", false),
         ];
         for (title, query, held) in cases {
             assert_eq!(holds_every_word(title, query), held, "{title} / {query}");
