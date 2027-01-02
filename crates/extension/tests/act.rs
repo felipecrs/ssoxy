@@ -1319,12 +1319,26 @@ async fn a_read_goes_on_after_a_hop_that_comes_straight_back() {
     return exec.call(chrome.scripting, spec);
   };
   const r = await readPage("BASE/page", { scope: ["127.0.0.1", "localhost"] });
+  // With no scope there is nothing to wait for: it says why at once.
+  chrome.scripting.executeScript = async (spec) => {
+    if (spec.func.name !== "snapshot") return exec.call(chrome.scripting, spec);
+    throw new Error("Cannot access contents of the page. Extension manifest must request permission.");
+  };
+  const refused = await readPage("BASE/page", {});
   chrome.scripting.executeScript = exec;
-  return { hopped, read: r.page ? new URL(r.page.url).pathname : r.error };
+  return {
+    hopped,
+    read: r.page ? new URL(r.page.url).pathname : r.error,
+    why: refused.error.includes("isn't allowed to read"),
+  };
 "##,
         )
         .await;
-    assert_eq!(out, json!({ "hopped": true, "read": "/late" }), "{out:#}");
+    assert_eq!(
+        out,
+        json!({ "hopped": true, "read": "/late", "why": true }),
+        "{out:#}"
+    );
 }
 
 /// ADR 0043: `open` takes the run's id from the host, so a `close` ends a run whose answer was
