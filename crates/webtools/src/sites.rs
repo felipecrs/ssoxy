@@ -2872,8 +2872,9 @@ fn words(text: &str, ascii: bool) -> Vec<String> {
 }
 
 /// Whether `title` holds every word of `query`, however either writes it: case and accents aside,
-/// two words written as one ("1 TB" holds "1tb", "AIRFRYER" holds "air fryer"), and a plural in
-/// "s" or "es". A number stays whole: "1,5" is neither "15" nor "5".
+/// two words written as one ("1 TB" holds "1tb", "AIRFRYER" holds "air fryer"), a plural in "s"
+/// or "es", and a number written as one with a unit ("12.000BTU/h" holds "12000"). A number stays
+/// whole: "1,5" is neither "15" nor "5".
 pub(crate) fn holds_every_word(title: &str, query: &str) -> bool {
     // Word `i` written as one with the next, unless that would run two numbers together.
     let pairs = |w: &[String]| {
@@ -2891,10 +2892,21 @@ pub(crate) fn holds_every_word(title: &str, query: &str) -> bool {
     let joined = pairs(&want);
     let joined = |i: usize| joined.get(i).and_then(Option::as_ref);
     let held = |w: Option<&String>| {
-        w.is_some_and(|w| have.iter().any(|h| h == w || plural(h, w) || plural(w, h)))
+        w.is_some_and(|w| {
+            (have.iter()).any(|h| h == w || plural(h, w) || plural(w, h) || with_unit(h, w))
+        })
     };
     (0..want.len())
         .all(|i| held(want.get(i)) || held(joined(i)) || held(i.checked_sub(1).and_then(joined)))
+}
+
+/// Whether `word` is the digits of `number` with a unit of two letters or more: one letter is
+/// likelier a model's, as in "iPhone 6s".
+fn with_unit(word: &str, number: &str) -> bool {
+    number.chars().all(|c| c.is_ascii_digit())
+        && word.strip_prefix(number).is_some_and(|unit| {
+            unit.chars().nth(1).is_some() && unit.chars().all(char::is_alphabetic)
+        })
 }
 
 /// Whether `many` is `one` with a plural's "s" or "es". Letters only: an "iPhone 6s" is not a 6.
@@ -4465,6 +4477,8 @@ mod tests {
             ("Balde 1,5L", "balde 1.5l", true),
             ("Panela 1.5 L", "panela 1,5l", true),
             ("Power Bank 10.000mAh", "power bank 10000mah", true),
+            ("Ar Condicionado 12.000BTU/h", "ar condicionado 12000", true),
+            ("Power Bank 10000mAh", "power bank 10000", true),
             // Another size or model.
             ("Balde 1,5L", "balde 15l", false),
             ("Panela 15L", "panela 1.5l", false),
@@ -4472,6 +4486,8 @@ mod tests {
             ("Balde kit 1 5L", "balde 15l", false),
             ("Caixa JBL Flip 7 Bluetooth 6.0", "jbl flip 6", false),
             ("iPhone 6s", "iphone 6", false),
+            ("Ar Condicionado 12000BTU/h", "ar condicionado 1200", false),
+            ("SSD 120GB", "ssd 12", false),
         ];
         for (title, query, held) in cases {
             assert_eq!(holds_every_word(title, query), held, "{title} / {query}");
