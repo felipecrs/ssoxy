@@ -3210,7 +3210,8 @@ impl<B: Browse> Web<B> {
                     let variants = r.products.0.iter().any(|p| p.variant.is_some());
                     // To pick a variant takes them all.
                     let most = if variants { items::ITEMS_MAX } else { PRODUCTS };
-                    let (shown, total) = first(&r.products, most);
+                    let (mut shown, total) = first(&r.products, most);
+                    shorten_repeated_titles(&mut shown);
                     (shown, (!r.products.0.is_empty()).then_some(total))
                 }
                 _ => (Vec::new(), None),
@@ -4254,6 +4255,17 @@ impl Fetched {
 /// The first `n` of `list`, and its total.
 fn first<T: Clone>((list, total): &(Vec<T>, usize), n: usize) -> (Vec<T>, usize) {
     (list[..list.len().min(n)].to_vec(), *total)
+}
+
+/// A product's variants repeat its title, often a long one: only the first gives it whole.
+fn shorten_repeated_titles(products: &mut [Product]) {
+    let Some((first, rest)) = products.split_first_mut() else {
+        return;
+    };
+    let repeats = |p: &&mut Product| p.variant.is_some() && p.title == first.title;
+    for p in rest.iter_mut().filter(repeats) {
+        p.title = crate::page::cut(&p.title, 30);
+    }
 }
 
 /// " (the first `shown` of `total`)", when the list is cut short.
@@ -9304,7 +9316,14 @@ pub(crate) mod tests {
         assert_eq!(listed[..2], [("Micro F", 22.81), ("Mini M", 22.69)]);
         assert!(listed.contains(&("Typec F", 27.81)), "{listed:?}");
         let p = &got.products[1];
-        assert!(p.title.starts_with("Usb 2.0 fêmea"), "{}", p.title);
+        // Only the first variant says the product's long title whole.
+        let (whole, cut) = (&got.products[0].title, &p.title);
+        assert!(
+            cut.starts_with("Usb 2.0 fêmea") && cut.ends_with('…'),
+            "{cut}"
+        );
+        assert!(whole.chars().count() > cut.chars().count(), "{whole}");
+        assert!(whole.starts_with(cut.trim_end_matches('…')), "{whole}");
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.availability.as_deref(), Some("InStock"));
         assert_eq!(p.store, "aliexpress");
