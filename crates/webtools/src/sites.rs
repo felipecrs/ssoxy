@@ -382,7 +382,8 @@ impl History {
 #[schemars(deny_unknown_fields)]
 pub struct ProductPage {
     /// Path segments that mark a product page, anywhere in its path: `/dp` is in
-    /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`.
+    /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`. One ending in `*` is how a segment starts: `/MLB-*` is in
+    /// `/MLB-4513718097-ar-condicionado-_JM`.
     paths: Vec<String>,
     /// How to read each field of the product, under the page. Its URL is the page's.
     #[serde(default)]
@@ -399,6 +400,19 @@ pub struct ProductPage {
     /// CSS selectors of what its text leaves out, such as a hidden template its scripts show.
     #[serde(default)]
     pub drop: Vec<String>,
+}
+
+impl ProductPage {
+    /// Whether `path` is a product page's.
+    fn at(&self, path: &str) -> bool {
+        self.paths.iter().any(|m| match m.strip_suffix('*') {
+            Some(start) => {
+                let start = format!("/{}", start.trim_start_matches('/')).to_ascii_lowercase();
+                path.to_ascii_lowercase().contains(&start)
+            }
+            None => crate::page::at_path(m, path),
+        })
+    }
 }
 
 /// A `stay` site's page of one place, which a result's `url` opens: the offers of the booking
@@ -1499,7 +1513,7 @@ impl Sites {
         let host = url.host_str()?;
         let path = crate::page::decode_unreserved(url.path());
         self.0.iter().find(|s| {
-            (s.product.iter().flat_map(|p| &p.paths)).any(|m| crate::page::at_path(m, &path))
+            s.product.iter().any(|p| p.at(&path))
                 && s.session().iter().any(|p| browser::matches(p, host))
         })
     }

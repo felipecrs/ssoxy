@@ -466,9 +466,8 @@ impl Quiet {
                     let ok = response.status().is_success();
                     // With no type, one with no `/` or `*/*`, a browser sniffs the body and shows
                     // what looks like a page (Chromium's `IsUnknownMimeType`).
-                    let kind = (response.headers().get(wreq::header::CONTENT_TYPE))
-                        .and_then(|v| v.to_str().ok())
-                        .map(media_type)
+                    let kind = content_type(response.headers())
+                        .map(|v| media_type(&v))
                         .filter(|k| k.contains('/') && k != "*/*");
                     // A `.pdf` address has a page of its own only where HTML is said to be there:
                     // not where it sends a visitor (a sign-in), nor with no known type.
@@ -545,10 +544,28 @@ pub(crate) fn is_attachment(response: &wreq::Response) -> bool {
         .is_some_and(|v| v.as_bytes().to_ascii_lowercase().starts_with(b"attachment"))
 }
 
-/// The media type of a `Content-Type` header, without its parameters.
+/// The media type of a `Content-Type` header, without its parameters. Of several in one header
+/// (`application/octet-stream,application/pdf`), the last, as a browser takes it (the Fetch
+/// standard's "extract a MIME type"). A comma inside quotes, as in a file's name, separates nothing.
 pub(crate) fn media_type(header: &str) -> String {
-    let kind = header.split(';').next().unwrap_or_default();
-    kind.trim().to_ascii_lowercase()
+    let mut quoted = false;
+    let values = header.split(|c| {
+        quoted ^= c == '"';
+        c == ',' && !quoted
+    });
+    let kinds: Vec<&str> = values
+        .map(|v| v.split(';').next().unwrap_or_default().trim())
+        .collect();
+    let last = kinds.iter().rfind(|k| k.contains('/') && **k != "*/*");
+    (last.or(kinds.first())).map_or_else(String::new, |k| k.to_ascii_lowercase())
+}
+
+/// Every `Content-Type` of a response as one value: sent on several lines, they are one list.
+fn content_type(headers: &wreq::header::HeaderMap) -> Option<String> {
+    let lines: Vec<&str> = (headers.get_all(wreq::header::CONTENT_TYPE).iter())
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
 }
 
 /// Whether a tab shows a response of this media type as a page, and no download follows: what
@@ -802,10 +819,7 @@ impl Resolve for PublicOnly {
 /// The [`Page`] a response is: the HTML as sent, or no HTML for a response that isn't a web page.
 pub(crate) async fn page(response: wreq::Response, url: Url) -> Result<Page> {
     let status = response.status().as_u16();
-    let raw = (response.headers().get(wreq::header::CONTENT_TYPE))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("text/html")
-        .to_owned();
+    let raw = content_type(response.headers()).unwrap_or_else(|| "text/html".to_owned());
     let content_type = media_type(&raw);
     let html = content_type.contains("html");
     // Its bytes are kept for its text (ADR 0098); `ssoxy pdf-text` reads them.
@@ -1382,12 +1396,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_pdf_is_kept_up_to_its_own_cap() {
+        for (header, kind) in [
+            (
+                "application/octet-stream,application/pdf",
+                "application/pdf",
+            ),
+            ("text/plain, application/zip; name=a", "application/zip"),
+            ("text/html; x=\"a,b\"", "text/html"),
+            ("application/pdf, */*", "application/pdf"),
+            (
+                "application/pdf; name=\"Fatura, 01/2027.pdf\"",
+                "application/pdf",
+            ),
+            ("*/*", "*/*"),
+        ] {
+            assert_eq!(media_type(header), kind, "{header}");
+        }
         let big = vec![b'a'; MAX_BODY + 1];
         let port = serve_raw(move |path| match path {
             "/huge" => Raw::Bytes(
                 b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 70000000\r\n\r\n"
                     .to_vec(),
             ),
+            "/twice" => Raw::Bytes(response(
+                &["Content-Type: text/html", "Content-Type: application/pdf"],
+                b"%PDF-1.7",
+            )),
             _ => Raw::Bytes(response(&["Content-Type: application/pdf"], &big)),
         })
         .await;
@@ -1395,6 +1429,8 @@ mod tests {
         let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
         let got = load(&q, &at("/doc"), &Load::default()).await.unwrap();
         assert_eq!(got.pdf.unwrap().0.len(), MAX_BODY + 1);
+        let got = load(&q, &at("/twice"), &Load::default()).await.unwrap();
+        assert_eq!(got.content_type, "application/pdf");
         let e = load(&q, &at("/huge"), &Load::default()).await.unwrap_err();
         assert!(format!("{e:#}").contains("(64 MiB)"), "{e:#}");
     }
