@@ -68,7 +68,7 @@ async function closeListed(left, grouped = false) {
 // install, update, reload or enabling) on. A worker with it is a restart within this session: the
 // list is this session's, and its tabs close wherever they are. One without it can't tell yet, so
 // it lists them as UNSURE instead (what is listed from then on is this session's): on
-// `onInstalled` (an update or reload, maybe at a browser start) the tabs still in an ssoxy group
+// `onInstalled` (an update or reload, maybe at a browser start) the action tabs still in an ssoxy group
 // close, and on `onStartup` (a browser start) none does. After a disabling and enabling, neither
 // comes, and they wait for the next. The tabs close before the rules go, so none is left
 // unguarded.
@@ -85,9 +85,16 @@ const cleanup = (async () => {
   const old = await dnr.getSessionRules();
   await dnr.updateSessionRules({ removeRuleIds: old.map((r) => r.id) });
 })().catch(() => {});
-chrome.runtime.onInstalled.addListener(
-  ({ reason }) => reason === "update" && cleanup.then(async () => closeListed(await listed(UNSURE), true)),
-);
+async function updated() {
+  await cleanup;
+  await closeListed(await listed(UNSURE), true);
+  // A version before ADR 0112 kept a page in its group. Chrome closes it as it updates this
+  // extension, but a browser start may bring it back after that.
+  const info = chrome.runtime.getURL("group.html");
+  const old = (await chrome.tabs.query({})).filter((t) => t.url === info || t.pendingUrl === info);
+  await Promise.all(old.map((t) => closeTab(t.id)));
+}
+chrome.runtime.onInstalled.addListener(({ reason }) => reason === "update" && updated());
 chrome.runtime.onStartup.addListener(() => cleanup.then(async () => chrome.storage.local.remove(await listed(UNSURE))));
 
 async function act(a) {
@@ -420,7 +427,7 @@ async function actClick(r, a) {
   // A tab the page opens itself, not through the hook, has no rule of its own: it closes. Its
   // `openerTabId` is the window's active tab (Chrome 158), but it opens in the clicking tab's
   // group. A tab the user adds to the group from the tab strip has no opener, and one this
-  // extension made (a run's, a page read's, the group's first tab) isn't the page's.
+  // extension made (a run's, a page read's) isn't the page's.
   const { groupId } = await chrome.tabs.get(a.tab);
   const opened = [];
   const created = (t) =>

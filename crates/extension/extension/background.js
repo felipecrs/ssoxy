@@ -12,9 +12,8 @@
 // it are blocked, redirect hops included, by a declarativeNetRequest rule on the tab that is in
 // place before the page loads (as act.js guards an action's tabs), and the tab is watched: the
 // moment it is on a host outside the scope, or on one this extension may not see, it closes
-// unread. Its tabs sit in an "ssoxy" tab group at the end of their window's tab strip, apart from
-// the user's tabs and groups, behind a first tab that says what the group is for; a tab kept for
-// the user leaves the group. With `read.request` (a URL path), the page's own request to a path
+// unread. Its tab joins no tab group: the browser would save and sync it (`group`, which an
+// action's tabs need). With `read.request` (a URL path), the page's own request to a path
 // ending with it is called again in the page once it has loaded, and its body comes back as
 // `page.data`, or the reason it could not as `page.data_error`. With `read.probe`, what the page
 // does and holds comes back as
@@ -336,47 +335,41 @@ async function letGo(id) {
   if (mine) closeTab(id);
 }
 
-// The group of ssoxy's tabs in each window: found by its title, so a group the user renames is
-// theirs from then on. Its first tab is always INFO, a page that says what the group is for.
+// The group of the running actions' tabs in each window: a tab a run's page opens by itself lands
+// in its opener's group, which is how a click tells it apart (act.js). Chrome saves and syncs every
+// tab group, and no extension can stop that, so page reads, which need none, get none, and this one
+// goes with its last tab (docs/adr/0112-group-only-an-actions-tabs.md).
 const GROUP = "ssoxy";
-const INFO = chrome.runtime.getURL("group.html");
+const groups = new Map(); // window id -> the group this worker made there
 let grouping = Promise.resolve();
-// Puts `tab` in its window's group, made when there is none, with INFO first and the group last
-// in the tab strip: a tab opens at the end, so a read adds its tab where it opens, and the user's
-// tabs never shift for it (they would at the start, by a tab for each read). One tab at a time,
-// so two reads at once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed
-// group, and a frozen tab can't be read. Only the tab strip shows the group: a tab that can't be
-// grouped is read all the same.
+// Puts `tab` in its window's group, made when there is none, last in the tab strip so that the
+// user's tabs never shift. One tab at a time, so two runs at once don't make two groups. Not
+// collapsed: Chrome freezes the tabs of a collapsed group, and a frozen tab can't be read. Only a
+// group this worker made: one the user happens to call ssoxy is theirs, and so is this worker's
+// once they rename it or take it to another window. A tab that can't be grouped is driven all the
+// same.
 function group(tab) {
   const windowId = tab.windowId;
   grouping = grouping
     .then(async () => {
+      const known = groups.get(windowId);
+      const g = known == null ? null : await chrome.tabGroups.get(known).catch(() => null);
       // Not one the user collapsed (its tabs freeze) or shared (its collaborators see its tabs).
-      // `shared` is only in Chrome 137 and later, so it isn't in the query.
-      const groups = await chrome.tabGroups.query({ title: GROUP, windowId });
-      let id = groups.find((g) => !g.collapsed && !g.shared)?.id;
+      let id = g && !g.collapsed && !g.shared && g.windowId === windowId && g.title === GROUP ? g.id : null;
       // Its last tab may have left it since: then it is gone, and a new one is made.
       if (id == null || !(await edit(() => chrome.tabs.group({ groupId: id, tabIds: tab.id })).catch(() => null))) {
         id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId } }));
+        groups.set(windowId, id);
         await edit(() => chrome.tabGroups.update(id, { title: GROUP, color: "grey" }));
       }
-      const inGroup = await chrome.tabs.query({ groupId: id });
-      let info = inGroup.find((t) => t.url === INFO || t.pendingUrl === INFO);
-      if (!info) {
-        info = await makeTab({ url: INFO, active: false, windowId });
-        await edit(() => chrome.tabs.group({ groupId: id, tabIds: info.id }));
-      }
-      const first = Math.min(...inGroup.map((t) => t.index));
-      if (info.index !== first) await edit(() => chrome.tabs.move(info.id, { index: first }));
       await edit(() => chrome.tabGroups.move(id, { index: -1 }));
     })
     .catch(() => {});
   return grouping;
 }
 
-// Closes tab `id`, out of its group first. Chrome saves every tab group: one whose last tab
-// closes stays in the user's saved groups, synced to their devices; one whose last tab leaves it
-// is deleted. (The group keeps INFO, but the user may have closed it.)
+// Closes tab `id`, out of its group first: a group whose last tab leaves it is deleted, while one
+// that closes with its window stays in the user's saved groups, synced to their devices.
 function closeTab(id) {
   return edit(() => chrome.tabs.ungroup(id))
     .catch(() => {})
@@ -395,7 +388,7 @@ function guard(tabId, scope) {
   const hidden = (tab) => tab.pendingUrl === undefined && tab.url === undefined;
   w.look = async (tab) => {
     // A hidden address counts only if it lasts: an event can carry an older snapshot (the blank
-    // tab's, from grouping it), and a loading tab shows none for a moment on a busy machine (#394).
+    // tab's), and a loading tab shows none for a moment on a busy machine (#394).
     for (const end = Date.now() + HIDDEN_MS; hidden(tab) && !w.escaped; await sleep(50)) {
       tab = await chrome.tabs.get(tabId).catch(() => tab);
       if (Date.now() >= end) break;
@@ -436,7 +429,6 @@ async function readPage(url, read) {
     tab = await makeTab({ url: "about:blank", active: false });
     await track(tab.id);
     if (read.scope && !read.scope.includes("*")) allow = await guardRead(tab.id, read.scope);
-    await group(tab);
     // A page started while the blank tab still loads can show no address for a moment, as a page
     // on a host the user didn't allow does: let the blank load end first.
     await loaded(tab.id, null, 2000, true);
@@ -452,7 +444,6 @@ async function readPage(url, read) {
       await dropRead(tab.id, allow);
       allow = null;
       keepTab(tab.id);
-      await edit(() => chrome.tabs.ungroup(tab.id)).catch(() => {});
       page.tab = tab.id;
       keep = true;
     }

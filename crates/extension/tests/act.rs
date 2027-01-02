@@ -509,8 +509,7 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
   await chrome.storage.local.set({ [`unsure:${mine.id}`]: true });
   await closeListed(await listed(UNSURE), true);
   out.stale = { tab: await exists(mine.id), listed: await listed(UNSURE) };
-  // Within the browser session, a listed tab closes even out of the group (a read's that couldn't
-  // be grouped).
+  // Within the browser session, a listed tab closes even out of any group (a read's).
   const loose = await chrome.tabs.create({ url: "BASE/page", active: false });
   await track(loose.id);
   await closeListed();
@@ -626,13 +625,14 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   // A tab the user adds to the group from the tab strip during the click is theirs: it stays.
   await pause(500);
   const g = (await chrome.tabs.get(tab)).groupId;
-  const info = (await chrome.tabs.query({ groupId: g })).find((t) => t.url.endsWith("/group.html"));
   // Between two of the group's tabs, so it is in the group as it opens.
-  const fromInfo = await chrome.tabs.create({ url: "BASE/page", index: info.index + 1, active: false });
-  out.fromInfoGrouped = (await chrome.tabs.get(fromInfo.id)).groupId === g;
+  const other = await chrome.tabs.create({ url: "BASE/page", active: false });
+  await chrome.tabs.group({ groupId: g, tabIds: other.id });
+  const added = await chrome.tabs.create({ url: "BASE/page", index: (await chrome.tabs.get(other.id)).index, active: false });
+  out.addedGrouped = (await chrome.tabs.get(added.id)).groupId === g;
   out.hang = await hanging;
-  out.fromInfo = await exists(fromInfo.id);
-  await chrome.tabs.remove(fromInfo.id);
+  out.added = await exists(added.id);
+  await chrome.tabs.remove([added.id, other.id]);
   // Its jump came 1.5 s after it loaded, while the click waited 5 s for an address.
   await pause(500);
   await chrome.tabs.remove(user.id);
@@ -694,8 +694,8 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
     assert_eq!(out["coveredGuarded"], true, "{out:#}");
     assert_eq!(out["afterRefused"]["blocked"], true, "{out:#}");
     assert_eq!(out["hang"], json!({ "opened": null }), "{out:#}");
-    assert_eq!(out["fromInfoGrouped"], true, "{out:#}");
-    assert_eq!(out["fromInfo"], true, "{out:#}");
+    assert_eq!(out["addedGrouped"], true, "{out:#}");
+    assert_eq!(out["added"], true, "{out:#}");
     for (id, query) in [("open", "new"), ("later", "later"), ("link", "link")] {
         assert_eq!(
             out[id],
@@ -1413,9 +1413,8 @@ async fn the_extension_names_the_browser_it_runs_in() {
 #[tokio::test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 async fn a_read_leaves_the_users_tabs_where_they_are() {
-    // The ssoxy group sits at the end of the tab strip, so a read adds its tab where tabs open
-    // and the user's tabs never shift: at the start of the strip every one of them moved by a
-    // tab for the length of each read (measured: 7 of 7, in 75 to 100 % of 5 ms samples).
+    // A read's tab opens at the end of the strip, so the user's tabs never shift, and joins no
+    // tab group, which the browser would save and sync (ADR 0112). An action's group goes with it.
     let Some(lab) = start().await else { return };
     let out = lab
         .run(
@@ -1435,26 +1434,55 @@ async fn a_read_leaves_the_users_tabs_where_they_are() {
       await pause(5);
     }
   })();
+  let groupsMadeByReads = 0;
+  const counted = () => groupsMadeByReads++;
+  chrome.tabGroups.onCreated.addListener(counted);
   const reads = [await readPage("BASE/page", {})];
   reads.push(...(await Promise.all([1, 2, 3].map(() => readPage("BASE/page", {})))));
   stop = true;
   await sampler;
-  const tabs = await chrome.tabs.query({ windowId: win });
-  const group = tabs.filter((t) => t.groupId > 0);
+  chrome.tabGroups.onCreated.removeListener(counted);
+  const run = await act({ op: "open", scope: ["127.0.0.1"] });
+  const during = (await chrome.tabGroups.query({})).map((g) => g.title);
+  const tabsDuring = await chrome.tabs.query({ windowId: win });
+  const last = tabsDuring.at(-1).id === run.tab;
+  await act({ op: "close", run: run.run });
+  // A group the user renamed, or took to another window, is theirs from then on.
+  const groupOf = async (r) => (await chrome.tabs.get(r.tab)).groupId;
+  const open = () => act({ op: "open", scope: ["127.0.0.1"] });
+  const first = await open();
+  const renamed = await groupOf(first);
+  await chrome.tabGroups.update(renamed, { title: "Work" });
+  const second = await open();
+  const rejoined = (await groupOf(second)) === renamed;
+  const away = await chrome.windows.create({ focused: false });
+  await chrome.tabGroups.move(await groupOf(second), { windowId: away.id, index: -1 });
+  const third = await open();
+  const followed = (await chrome.tabs.get(third.tab)).windowId === away.id;
+  for (const r of [first, second, third]) await act({ op: "close", run: r.run });
+  await chrome.windows.remove(away.id);
+  // The page a version before ADR 0112 left in its group goes on an update.
+  const old = await chrome.tabs.create({ url: chrome.runtime.getURL("group.html"), active: false });
+  await updated();
+  const oldLeft = await exists(old.id);
   return {
+    rejoined,
+    followed,
+    oldLeft,
     read: reads.every((r) => r.page?.html?.includes("<main>page</main>")),
     moved: moved.size,
-    mine: mine.length,
-    groupLast: group.length > 0 && group.every((t, i) => t.index === tabs.length - group.length + i),
-    infoFirst: group[0]?.url.endsWith("/group.html"),
-    leftOver: group.length,
+    leftOver: (await chrome.tabs.query({ windowId: win })).length - mine.length,
+    groupsMadeByReads,
+    during,
+    last,
+    groupsAfterRun: (await chrome.tabGroups.query({})).length,
   };
 "#,
         )
         .await;
     assert_eq!(
         out,
-        json!({ "read": true, "moved": 0, "mine": out["mine"], "groupLast": true, "infoFirst": true, "leftOver": 1 })
+        json!({ "read": true, "moved": 0, "leftOver": 0, "groupsMadeByReads": 0, "during": ["ssoxy"], "last": true, "groupsAfterRun": 0, "rejoined": false, "followed": false, "oldLeft": false })
     );
 }
 

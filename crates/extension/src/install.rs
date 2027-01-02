@@ -23,14 +23,13 @@ pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 pub(crate) const SUFFIXES: &str = include_str!("../extension/suffixes.js");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &[u8]); 19] = [
+const EXTENSION_FILES: [(&str, &[u8]); 18] = [
     ("manifest.json", MANIFEST.as_bytes()),
     (
         "background.js",
         include_bytes!("../extension/background.js"),
     ),
     ("act.js", include_bytes!("../extension/act.js")),
-    ("group.html", include_bytes!("../extension/group.html")),
     ("popup.html", include_bytes!("../extension/popup.html")),
     ("popup.js", include_bytes!("../extension/popup.js")),
     ("sites.js", include_bytes!("../extension/sites.js")),

@@ -1,5 +1,4 @@
-/* The look of the extension's own pages: the popup, the options and welcome pages, and the tab
-   group's first tab. The pages ssoxy serves (crates/core/src/serve/theme.rs) carry the same palette,
+/* The look of the extension's own pages: the popup and the options and welcome pages. The pages ssoxy serves (crates/core/src/serve/theme.rs) carry the same palette,
    and a test there fails when the two differ: change a color in both. The pages follow the system's
    light or dark setting, with no switch. */
 :root {
