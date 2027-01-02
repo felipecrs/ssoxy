@@ -1,6 +1,6 @@
 # ADR 0033: The ssoxy tab group goes last, and the allowed sites are kept in sync storage
 
-Status: accepted (2026-12-09). Amends ADR 0017's tab group (ADR 0017 doesn't say where it sits).
+Status: accepted (2026-12-09). Amends ADR 0017's tab group (ADR 0017 doesn't say where it sits). Amended by [ADR 0112](0112-group-only-an-actions-tabs.md) (2027-01-01): only an action's tabs are grouped.
 
 ## Context
 

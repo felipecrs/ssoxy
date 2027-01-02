@@ -44,7 +44,8 @@ name, directly or through the proxy server your system is configured with.
   tab group, and tab group sync can carry it to your account and other devices, with the addresses
   and titles of the action's tabs. The group is deleted with its last tab. If its window or the
   browser closes during the action, the group can stay in your saved groups, where you can delete
-  it. The extension doesn't read or change your other groups.
+  it, and a browser that restores your tabs brings the action's tabs back, which ssoxy then leaves
+  alone. The extension doesn't read or change your other groups.
 - Actions you start in `ssoxy web` (such as activating coupons) on the sites you allow.
   The extension opens a tab in the ssoxy group, loads the action's pages there, reads them, and
   clicks one element at a time after the program has checked what it is; it never types into a

@@ -18,7 +18,7 @@ In Chromium (read at 159.0.8154.113):
 - A group whose last tab leaves it is
   [deleted](https://github.com/chromium/chromium/blob/159.0.8154.113/components/saved_tab_groups/internal/saved_tab_group_model.cc#L458-L465).
   One that closes with its window [stays in the saved
-  groups](https://github.com/chromium/chromium/blob/159.0.8154.113/chrome/browser/ui/unload_controller.cc#L213-L216).
+  groups](https://github.com/chromium/chromium/blob/159.0.8154.113/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc#L217-L230).
 - An update or reload [closes the extension's own
   tabs](https://github.com/chromium/chromium/blob/159.0.8154.113/chrome/browser/extensions/extension_browser_window_helper.cc#L108-L152),
   so the group with only the explainer goes then.
@@ -30,8 +30,10 @@ In Chromium (read at 159.0.8154.113):
 - An action's tabs are still grouped while it runs: a tab a clicked page opens by itself lands in
   its opener's group, which is how a click finds and closes it (`actClick`, `act.js`).
 - The explainer page (`group.html`) goes, so the group goes with the action's last tab.
-- The extension reuses only a group it made itself, never one by name: a user's own group called
-  `ssoxy` stays theirs.
+- The extension reuses only a group it made itself, never one found by name: a user's own group
+  called `ssoxy` stays theirs. One of its own that the user renamed or took to another window does
+  too.
+- After an update, it closes a `group.html` tab the browser brought back.
 
 ## Consequences
 
@@ -44,6 +46,10 @@ In Chromium (read at 159.0.8154.113):
   no extension can.
 
 ## Not done
+
+- Closing an action's tabs that the browser restores after it was closed during the action. Tab and
+  group ids don't survive a restart, so only the group's name would tell them apart, and that may be
+  the user's group. Reads, which are nearly everything ssoxy opens, are in no group.
 
 - A window of its own for ssoxy's tabs (ADR 0033, option 3): still not measured.
 - Closing the group some seconds after the last read, as the owner first suggested: it would still

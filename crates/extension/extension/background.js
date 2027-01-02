@@ -345,8 +345,9 @@ let grouping = Promise.resolve();
 // Puts `tab` in its window's group, made when there is none, last in the tab strip so that the
 // user's tabs never shift. One tab at a time, so two runs at once don't make two groups. Not
 // collapsed: Chrome freezes the tabs of a collapsed group, and a frozen tab can't be read. Only a
-// group this worker made: one the user happens to call ssoxy is theirs. A tab that can't be
-// grouped is driven all the same.
+// group this worker made: one the user happens to call ssoxy is theirs, and so is this worker's
+// once they rename it or take it to another window. A tab that can't be grouped is driven all the
+// same.
 function group(tab) {
   const windowId = tab.windowId;
   grouping = grouping
@@ -354,7 +355,7 @@ function group(tab) {
       const known = groups.get(windowId);
       const g = known == null ? null : await chrome.tabGroups.get(known).catch(() => null);
       // Not one the user collapsed (its tabs freeze) or shared (its collaborators see its tabs).
-      let id = g && !g.collapsed && !g.shared ? g.id : null;
+      let id = g && !g.collapsed && !g.shared && g.windowId === windowId && g.title === GROUP ? g.id : null;
       // Its last tab may have left it since: then it is gone, and a new one is made.
       if (id == null || !(await edit(() => chrome.tabs.group({ groupId: id, tabIds: tab.id })).catch(() => null))) {
         id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId } }));
@@ -387,7 +388,7 @@ function guard(tabId, scope) {
   const hidden = (tab) => tab.pendingUrl === undefined && tab.url === undefined;
   w.look = async (tab) => {
     // A hidden address counts only if it lasts: an event can carry an older snapshot (the blank
-    // tab's, from grouping it), and a loading tab shows none for a moment on a busy machine (#394).
+    // tab's), and a loading tab shows none for a moment on a busy machine (#394).
     for (const end = Date.now() + HIDDEN_MS; hidden(tab) && !w.escaped; await sleep(50)) {
       tab = await chrome.tabs.get(tabId).catch(() => tab);
       if (Date.now() >= end) break;

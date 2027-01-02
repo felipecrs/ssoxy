@@ -85,9 +85,16 @@ const cleanup = (async () => {
   const old = await dnr.getSessionRules();
   await dnr.updateSessionRules({ removeRuleIds: old.map((r) => r.id) });
 })().catch(() => {});
-chrome.runtime.onInstalled.addListener(
-  ({ reason }) => reason === "update" && cleanup.then(async () => closeListed(await listed(UNSURE), true)),
-);
+async function updated() {
+  await cleanup;
+  await closeListed(await listed(UNSURE), true);
+  // A version before ADR 0112 kept a page in its group. Chrome closes it as it updates this
+  // extension, but a browser start may bring it back after that.
+  const info = chrome.runtime.getURL("group.html");
+  const old = (await chrome.tabs.query({})).filter((t) => t.url === info || t.pendingUrl === info);
+  await Promise.all(old.map((t) => closeTab(t.id)));
+}
+chrome.runtime.onInstalled.addListener(({ reason }) => reason === "update" && updated());
 chrome.runtime.onStartup.addListener(() => cleanup.then(async () => chrome.storage.local.remove(await listed(UNSURE))));
 
 async function act(a) {
