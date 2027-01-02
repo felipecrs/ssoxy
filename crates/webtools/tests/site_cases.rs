@@ -95,6 +95,21 @@ fn github_waits_for_a_result_not_the_filters() {
     assert!(is_ready(html) && !is_ready(filters));
 }
 
+#[test]
+fn googles_own_links_carry_no_token_of_the_session() {
+    let sites = Sites::built_in().unwrap();
+    for (id, udm) in [("google", "vids"), ("google_shopping", "28")] {
+        let clean = sites.iter().find(|s| s.id == id).unwrap().cleaner();
+        let link = format!(
+            "https://www.google.com/search?sca_esv=f4&udm={udm}&sxsrf=AK:1&q=a+b&sa=X&ved=2a"
+        );
+        assert_eq!(
+            clean(&url::Url::parse(&link).unwrap()),
+            Some(format!("https://www.google.com/search?udm={udm}&q=a+b"))
+        );
+    }
+}
+
 /// ADR 0081: Google's first response is a page of scripts with nothing in it that asks for them,
 /// so the quiet fetch's empty read would be the answer (`ok`, no results) unless its entry says its
 /// pages need rendering.
