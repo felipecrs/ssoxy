@@ -996,7 +996,7 @@
           "type": "object"
         },
         "paths": {
-          "description": "Path segments that mark a product page, anywhere in its path: `/dp` is in `/Disjuntor-Elgin/dp/B0B2K9M1G4`.",
+          "description": "Path segments that mark a product page, anywhere in its path: `/dp` is in `/Disjuntor-Elgin/dp/B0B2K9M1G4`. One ending in `*` is how a segment starts: `/MLB-*` is in `/MLB-4513718097-ar-condicionado-_JM`.",
           "items": {
             "type": "string"
           },

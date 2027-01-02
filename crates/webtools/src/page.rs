@@ -524,7 +524,10 @@ impl Mark {
             .iter()
             .find(|m| page.headers.contains(m.as_str()))?;
         let blocked = matches!(page.status, 401 | 403 | 405 | 429 | 503);
-        let bare = (200..300).contains(&page.status) && own_characters(&scripted(&page.html)) == 0;
+        // A PDF has no HTML to be bare of: ssoxy got the file, cookie or not.
+        let bare = (200..300).contains(&page.status)
+            && !page.content_type.ends_with("pdf")
+            && own_characters(&scripted(&page.html)) == 0;
         (blocked || bare).then(|| format!("response {m:?}"))
     }
 
@@ -748,7 +751,7 @@ pub fn needs_scripts(
     }
     // A check, a sign-in, a consent page or a block vetoes it first, whatever the content type: a
     // JSON answer that carries a bot-management cookie is a check as much as a page is.
-    if page.content_type.starts_with("application/pdf")
+    if page.content_type.ends_with("pdf")
         || !matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. }))
     {
         return false;
@@ -1042,6 +1045,7 @@ mod tests {
             &Ok(true),
             &Ok(())
         ));
+        assert!(!needs(&quiet(200, "application/x-pdf", "")));
         // Unless a mark calls it a check: that vetoes it, whatever the content type.
         let json = Page {
             headers: "cookie _abck".into(),
@@ -1133,6 +1137,12 @@ mod tests {
         );
         assert!(marks.check(&b, false).is_ok());
         assert!(marks.check(&page(404, "cookie _abck", stub), false).is_ok());
+        // A PDF is no bare page: Akamai sets its cookies on one too.
+        let b = Page {
+            content_type: "application/pdf".into(),
+            ..page(200, "cookie _abck", "")
+        };
+        assert!(marks.check(&b, false).is_ok());
         // A page whose content was found is never one.
         assert!(
             marks

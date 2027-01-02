@@ -153,8 +153,17 @@ pub async fn text(exe: &Path, pdf: Arc<Vec<u8>>, within: Duration, name: &str) -
             ))
         }
         (None, Some(why)) => Err(fail(&format!("{why} before any text of it"))),
-        (None, None) => Err(fail(
-            "it has no text: its pages are pictures, such as a scan, which ssoxy cannot read",
-        )),
+        (None, None) => Err(Failure::new(
+            Code::Unsupported,
+            format!(
+                "{name} is a PDF, and it has no text: its pages are pictures, such as a scan, \
+                 which ssoxy cannot read"
+            ),
+        )
+        .agent(
+            "Save it with `download` and open the file with a tool that shows a page as a \
+             picture, if you have one, or use another source.",
+        )
+        .into()),
     }
 }
