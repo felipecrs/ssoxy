@@ -92,6 +92,7 @@ pub fn convert_cleaned(
     keep_table_cells(&doc);
     unhide_the_page(&doc);
     unhide_labelled_images(&doc);
+    space_numbers(&doc);
     let hollow = hollow(&doc);
     lift_captions(&doc);
     absolutize(&doc, &base, clean);
@@ -119,6 +120,36 @@ pub fn convert_cleaned(
         title,
         markdown: to_markdown(&html),
         hollow,
+    }
+}
+
+/// Pages set inline elements apart with CSS, which Markdown doesn't carry, so two numbers in
+/// neighbouring elements, as a price and its discount, would read as one: they get a space.
+/// Text split within one element stays whole, and so does code.
+fn space_numbers(doc: &Document) {
+    // What starts a line of its own, where no space is due.
+    const LINES: &str = "address, article, aside, blockquote, body, caption, dd, details, \
+                         dialog, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, \
+                         header, li, main, nav, ol, p, section, summary, table, td, th, tr, ul";
+    let line = |n: &NodeRef| n.ancestors_it(None).find(|a| a.is(LINES)).map(|a| a.id);
+    let parent = |n: &NodeRef| n.parent().map(|p| p.id);
+    // The last text, when it ends in a digit.
+    let mut digit: Option<NodeRef> = None;
+    let texts: Vec<_> = (doc.root().descendants_it())
+        .filter(|n| n.is_text())
+        .collect();
+    for n in texts {
+        let text = n.text();
+        if text.is_empty() {
+            continue;
+        }
+        if text.starts_with(|c: char| c.is_ascii_digit())
+            && digit.is_some_and(|d| parent(&d) != parent(&n) && line(&d) == line(&n))
+            && !n.ancestors_it(None).any(|a| a.is("pre, code"))
+        {
+            n.insert_before(&doc.tree.new_text(" "));
+        }
+        digit = text.ends_with(|c: char| c.is_ascii_digit()).then_some(n);
     }
 }
 
@@ -602,6 +633,18 @@ mod tests {
 
     fn url() -> Url {
         Url::parse("https://blog.test/posts/a").unwrap()
+    }
+
+    #[test]
+    fn numbers_in_neighbouring_elements_stay_apart() {
+        let html = "<p><span>R$3.499,99</span><span>9% OFF</span> <span>5.0</span><b>3 reviews</b> \
+                    <span>12,</span><sup>50</sup> 1<!-- -->0 <code><span>4</span><span>2</span></code></p>\
+                    <div>7</div><div><span>8</span></div>";
+        let md = convert(html, &url(), Extract::Page, &[]).markdown;
+        assert_eq!(
+            md,
+            "R\\$3.499,99 9% OFF 5.0 **3 reviews** 12,50 10 `42`\n\n7\n\n8"
+        );
     }
 
     #[test]
