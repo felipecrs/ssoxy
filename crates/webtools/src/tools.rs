@@ -2055,8 +2055,9 @@ impl<B: Browse> Web<B> {
             // The quiet tier's response says it needs its scripts (a `<noscript>` that asks for
             // them, an empty app root), and holds no check, sign-in or other refusal. Anything
             // else it said is the answer (ADR 0058).
-            // Once: a load that renders can still answer from the quiet client (a PDF).
-            if !load.render && crate::page::needs_scripts(&page, &found, &verdict) {
+            // Only in ssoxy's own browser. The user's gets a quiet page only where the first look
+            // saw a file, or from a read that renders by itself: a tab here would download it.
+            if via == Via::Own && crate::page::needs_scripts(&page, &found, &verdict) {
                 let what = "needs its scripts: loading it in ssoxy's own browser";
                 trace_line(host, by, what);
                 load.render = true;
@@ -3379,12 +3380,12 @@ impl<B: Browse> Web<B> {
         };
         let (mut described, listed) = sites::described(&page);
         let site = self.sites.product_page(&page.url);
-        // What the page's schema.org leaves out, such as a delivery date, from the store's
-        // definition: only where the page describes one product, so that it is that one's.
-        if let (Some(s), [one]) = (site, described.as_mut_slice()) {
-            for (field, value) in s.product(&page).unwrap_or_default() {
-                one.entry(field).or_insert(value);
-            }
+        // The delivery estimate, which schema.org seldom says, from the store's definition: only
+        // where the page describes one product, so that it is that one's.
+        if let (Some(s), [one]) = (site, described.as_mut_slice())
+            && let Some(shipping) = s.product(&page).and_then(|mut p| p.remove("shipping"))
+        {
+            one.entry("shipping".into()).or_insert(shipping);
         }
         // A store's product page that says nothing in schema.org is read with its definition.
         let products = match site {
@@ -9022,7 +9023,8 @@ pub(crate) mod tests {
     async fn a_product_page_adds_what_its_schema_leaves_out() {
         let html = r#"<script type="application/ld+json">{"@type": "Product", "name": "Split",
             "offers": {"price": "2849", "priceCurrency": "BRL"}}</script>
-            <div class="ui-pdp-container__col"><ul><li>Compra Garantida</li></ul><ul><li>
+            <div class="ui-pdp-container__col"><ul><li>Compra Garantida</li>
+            <li>Chega de calor no verão</li></ul><ul><li>
             <span>Chegará entre 10 e 12/fev</span><a href="/x">Mais detalhes e formas de entrega</a>
             </li></ul></div>"#;
         for url in [
@@ -9038,35 +9040,45 @@ pub(crate) mod tests {
             let shipping = got.products[0].shipping.as_deref();
             assert_eq!(shipping, Some("Chegará entre 10 e 12/fev"), "{url}");
         }
+        // Where the page describes two products, the date is nobody's in particular.
+        let url = "https://www.mercadolivre.com.br/split/p/MLB2";
+        let two = format!(
+            r#"<script type="application/ld+json">{{"@type": "Product", "name": "Other",
+                "offers": {{"price": "1"}}}}</script>{html}"#
+        );
+        let w = web(vec![("www.mercadolivre.com.br", Page::from_html(url, two))]);
+        let got = w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
+        assert_eq!(got.products[0].shipping, None);
     }
 
-    /// A PDF sent under two types was loaded again in a tab, which the browser downloaded, over
-    /// and over.
+    /// A PDF was loaded again in a tab of the user's browser, which downloaded it, without end.
     #[tokio::test]
-    async fn a_pdf_is_loaded_once_however_its_type_is_written() {
-        for kind in [
-            "application/octet-stream,application/pdf",
-            "application/x-pdf",
-        ] {
-            let mut pdf = Page::from_html("https://example.org/manual.pdf", "");
-            pdf.content_type = kind.into();
-            pdf.tier = Tier::Quiet;
-            let w = web(vec![("example.org", pdf)]);
-            let got = w.fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100);
-            assert!(got.await.is_err());
-            assert_eq!(lock(&w.browser.vetted).len(), 1, "{kind}");
-        }
+    async fn the_users_browser_never_loads_a_quiet_page_again() {
+        let mut page = Page::from_html("https://example.org/data", "");
+        page.content_type = "application/json".into();
+        page.tier = Tier::Quiet;
+        let fake = Fake {
+            pages: [("example.org", page)].into_iter().collect(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::User, fake);
+        let _ = w
+            .fetch("https://example.org/data", Extract::Auto, 0, 100)
+            .await;
+        assert_eq!(lock(&w.browser.vetted).len(), 1);
     }
 
     #[tokio::test]
     async fn a_pdf_says_what_to_do() {
-        let mut pdf = Page::from_html("https://example.org/manual.pdf", "");
-        pdf.content_type = "application/pdf".into();
-        let w = web(vec![("example.org", pdf)]);
-        let got = w.fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100);
-        let f = Failure::of(&got.await.err().unwrap());
-        assert_eq!(f.code, Code::Unsupported);
-        assert!(f.agent.unwrap().contains("another source"));
+        for kind in ["application/pdf", "application/x-pdf"] {
+            let mut pdf = Page::from_html("https://example.org/manual.pdf", "");
+            pdf.content_type = kind.into();
+            let w = web(vec![("example.org", pdf)]);
+            let got = w.fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100);
+            let f = Failure::of(&got.await.err().unwrap());
+            assert_eq!(f.code, Code::Unsupported, "{kind}");
+            assert!(f.agent.unwrap().contains("another source"));
+        }
     }
 
     #[tokio::test]

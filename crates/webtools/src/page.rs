@@ -737,8 +737,8 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
 /// no text of its own. On a page with under [`PAGE`] characters in all, what counts is the text
 /// where the content is (`main`, else the body), links included, when a `noscript` in `main` asks
 /// for JavaScript, or an empty custom element there waits for a module script. Any other response
-/// that is no web page is read by the browser its own way (JSON), where a tab shows it: what a tab
-/// would download, such as a PDF or an archive, never gets one. Any other short answer, a blank page, an empty `202` or a script-only stub that
+/// that is no web page (JSON) is read by the browser its own way, except a PDF: a browser with no
+/// window downloads it. Any other short answer, a blank page, an empty `202` or a script-only stub that
 /// says nothing, may be a check no mark knows: it stays the answer, and the caller says it was
 /// short (ADR 0058).
 pub fn needs_scripts(
@@ -751,12 +751,13 @@ pub fn needs_scripts(
     }
     // A check, a sign-in, a consent page or a block vetoes it first, whatever the content type: a
     // JSON answer that carries a bot-management cookie is a check as much as a page is.
-    if !matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. })) {
+    if page.content_type.ends_with("pdf")
+        || !matches!(verdict, Ok(()) | Err(Refusal::Unfinished { .. }))
+    {
         return false;
     }
-    // A tab on what it doesn't show puts the file in the user's downloads.
     if !page.content_type.contains("html") {
-        return crate::quiet::shown(&page.content_type);
+        return true;
     }
     found != &Ok(true) && asks_for_scripts(&page.html)
 }
@@ -1044,16 +1045,7 @@ mod tests {
             &Ok(true),
             &Ok(())
         ));
-        // Nor anything else a tab would download, however it names the type.
-        for kind in [
-            "application/octet-stream,application/pdf",
-            "application/x-pdf",
-            "application/zip",
-            "application/octet-stream",
-            "text/csv",
-        ] {
-            assert!(!needs(&quiet(200, kind, "")), "{kind}");
-        }
+        assert!(!needs(&quiet(200, "application/x-pdf", "")));
         // Unless a mark calls it a check: that vetoes it, whatever the content type.
         let json = Page {
             headers: "cookie _abck".into(),
@@ -1147,7 +1139,7 @@ mod tests {
         assert!(marks.check(&page(404, "cookie _abck", stub), false).is_ok());
         // A PDF is no bare page: Akamai sets its cookies on one too.
         let b = Page {
-            content_type: "application/octet-stream,application/pdf".into(),
+            content_type: "application/pdf".into(),
             ..page(200, "cookie _abck", "")
         };
         assert!(marks.check(&b, false).is_ok());

@@ -545,16 +545,20 @@ pub(crate) fn is_attachment(response: &wreq::Response) -> bool {
         .is_some_and(|v| v.as_bytes().to_ascii_lowercase().starts_with(b"attachment"))
 }
 
-/// The media type of a `Content-Type` header, without its parameters.
+/// The media type of a `Content-Type` header, without its parameters. Of several in one header
+/// (`application/octet-stream,application/pdf`), the last, as a browser takes it (the Fetch
+/// standard's "extract a MIME type").
 pub(crate) fn media_type(header: &str) -> String {
-    let kind = header.split(';').next().unwrap_or_default();
-    kind.trim().to_ascii_lowercase()
+    let mut kinds = (header.split(',')).map(|v| v.split(';').next().unwrap_or_default().trim());
+    let last = kinds.clone().rfind(|k| k.contains('/') && *k != "*/*");
+    let kind = last.or_else(|| kinds.next()).unwrap_or_default();
+    kind.to_ascii_lowercase()
 }
 
 /// Whether a tab shows a response of this media type as a page, and no download follows: what
 /// Chromium shows (`blink::IsSupportedMimeType`), less a PDF, sound and video, which its tab shows
 /// but a download manager takes.
-pub(crate) fn shown(kind: &str) -> bool {
+fn shown(kind: &str) -> bool {
     match kind.split_once('/') {
         // Text, but what Chromium saves (`kUnsupportedTextTypes`).
         Some(("text", name)) => ![
@@ -1382,6 +1386,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_pdf_is_kept_up_to_its_own_cap() {
+        for (header, kind) in [
+            (
+                "application/octet-stream,application/pdf",
+                "application/pdf",
+            ),
+            ("text/plain, application/zip; name=a", "application/zip"),
+            ("text/html; x=\"a,b\"", "text/html"),
+            ("application/pdf, */*", "application/pdf"),
+            ("*/*", "*/*"),
+        ] {
+            assert_eq!(media_type(header), kind, "{header}");
+        }
         let big = vec![b'a'; MAX_BODY + 1];
         let port = serve_raw(move |path| match path {
             "/huge" => Raw::Bytes(
