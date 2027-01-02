@@ -46,25 +46,19 @@
           "matches": "^(Frete grátis)=true$"
         }
       },
-      // A deal's own page: the store link is in its text.
+      // A deal's own page: its data, in the island of its price alert button, holds the deal
+      // apart from the suggestions and alerts beside it. The store link is in the page's text.
       "product": {
         "paths": ["/d"],
+        "data": { "css": "astro-island[component-export=DealAlertAction]", "attr": "props", "pointer": "/deal/1" },
         "fields": {
-          "title": "h1",
-          "price": {
-            "css": "astro-island[component-export=DealAlertAction]",
-            "attr": "props",
-            "matches": "\"price\":\\[0,([0-9.]+)\\]"
-          },
-          "coupon": {
-            "css": "astro-island[component-export=DealAlertAction]",
-            "attr": "props",
-            "matches": "\"couponCode\":\\[0,\"([^\"]+)\"\\]"
-          },
-          "seller": { "css": "body", "attr": "data-deal-store-name" },
-          "votes": { "css": "body", "attr": "data-deal-temperature" },
-          "posted": { "css": "time[datetime]", "attr": "datetime" },
-          "availability": { "css": "body", "attr": "data-deal-status", "matches": "^expired$" }
+          "title": "/title/1",
+          "price": "/price/1",
+          "coupon": "/couponCode/1",
+          "seller": "/store/1/name/1",
+          "votes": "/temperature/1",
+          "posted": "/createdAt/1",
+          "availability": { "pointer": "/status/1", "matches": "^expired$" }
         }
       }
     },

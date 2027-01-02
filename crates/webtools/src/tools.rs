@@ -3388,25 +3388,22 @@ impl<B: Browse> Web<B> {
         };
         let (mut described, listed) = sites::described(&page);
         let site = self.sites.product_page(&page.url);
+        let own = site.and_then(|s| s.product(&page).map(|item| (s, item)));
         // The delivery estimate, which schema.org seldom says, from the store's definition: only
         // where the page describes one product, so that it is that one's.
-        if let (Some(s), [one]) = (site, described.as_mut_slice())
-            && let Some(shipping) = s.product(&page).and_then(|mut p| p.remove("shipping"))
+        if let (Some((_, item)), [one]) = (&own, described.as_mut_slice())
+            && let Some(shipping) = item.get("shipping")
         {
-            one.entry("shipping".into()).or_insert(shipping);
+            one.entry("shipping".into()).or_insert(shipping.clone());
         }
-        // A store's product page is read with its definition, which says where each value is;
-        // with none, or when it reads no product with a price or stock, by its schema.org.
-        let defined = site.and_then(|s| {
-            let item = s.product(&page)?;
-            let whole = item.contains_key("title")
-                && (item.contains_key("price") || item.contains_key("availability"));
-            (whole || described.is_empty()).then_some((s, item))
-        });
-        let products = match defined {
-            Some((s, item)) => items::products(vec![item], &s.id, s.style_of(false)),
-            None => items::products(described, page.host(), Default::default()),
-        };
+        // The definition says where each value of its store's page is, so its product is the one
+        // answered when it has a price, or schema.org's has none (docs/adr/0113).
+        let priced = |p: &(Vec<Product>, usize)| p.0.iter().any(|p| p.price.is_some());
+        let schema = items::products(described, page.host(), Default::default());
+        let products = own
+            .map(|(s, item)| items::products(vec![item], &s.id, s.product_style()))
+            .filter(|own| !own.0.is_empty() && (priced(own) || !priced(&schema)))
+            .unwrap_or(schema);
         let history = (self.sites.owner(&page.url)).and_then(|s| s.price_history(&page));
         // Every variant, in place of the one the page describes.
         let products = match site {
@@ -3750,10 +3747,13 @@ impl<B: Browse> Web<B> {
                             p.by_seller = s.sold_by == sites::SoldBy::Seller;
                         }
                         let matching = found.iter().filter(|p| !p.related).count();
-                        // A store's matches before the other products it shows, and by price, titles
-                        // that hold the query before the rest, so the cut keeps them. Each group
-                        // stays in the store's order.
-                        found.sort_by_key(|p| (p.related, sort == Sort::Price && p.loose));
+                        // A store's matches before the other products it shows, and by price, deals
+                        // still on before expired ones and titles that hold the query before the
+                        // rest, so the cut keeps them. Each group stays in the store's order.
+                        let by_price = sort == Sort::Price;
+                        found.sort_by_key(|p| {
+                            (by_price && p.expired(), p.related, by_price && p.loose)
+                        });
                         found.truncate(per_store);
                         (found, matching, more, None)
                     }
@@ -4726,8 +4726,9 @@ fn boxed<F: Future>(build: impl FnOnce() -> F) -> Pin<Box<F>> {
 }
 
 /// [`merge`] of the stores' products. By price, what may not be the product searched comes last:
-/// titles lacking a word of the query, then what a store marks `related`. A stable sort, so each
-/// group stays in price order.
+/// titles lacking a word of the query, then what a store marks `related`, and after all those
+/// the deals that expired, whose price is gone. A stable sort, so each group stays in price
+/// order.
 fn merge_products(
     lists: Vec<Vec<Product>>,
     sort: Sort,
@@ -4735,7 +4736,7 @@ fn merge_products(
 ) -> Vec<Product> {
     let mut out = merge(lists, sort, price);
     if sort == Sort::Price {
-        out.sort_by_key(|p| (p.related, p.loose));
+        out.sort_by_key(|p| (p.expired(), p.related, p.loose));
     }
     out
 }
@@ -9072,6 +9073,83 @@ pub(crate) mod tests {
         assert!(f.via.as_ref().is_some_and(|v| v.method == "cookies"), "{f}");
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.agent.unwrap().contains("another source"));
+    }
+
+    /// A definition says where each value is, so its product is the one answered over
+    /// schema.org's, but not when it read no price and schema.org did.
+    #[tokio::test]
+    async fn a_definitions_product_wins_over_schema_orgs_only_with_a_price() {
+        let url = "https://www.pelando.com.br/d/exemplo";
+        for (price, read, availability) in
+            [("199.9", 199.9, Some("expired")), ("null", 500.0, None)]
+        {
+            let html = format!(
+                r#"<script type="application/ld+json">{{"@type": "Product", "name": "Air fryer",
+                    "offers": {{"price": "500", "priceCurrency": "BRL"}}}}</script><h1>Air fryer</h1>
+                    <astro-island component-export="DealAlertAction" props='{{"deal": [0, {{
+                    "title": [0, "Air fryer"], "price": [0, {price}], "status": [0, "expired"]}}]}}'>
+                    </astro-island>"#
+            );
+            let w = web(vec![("www.pelando.com.br", Page::from_html(url, html))]);
+            let got = w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
+            let [product] = got.products.as_slice() else {
+                panic!("{price}: {:?}", got.products);
+            };
+            assert_eq!(product.price, Some(read), "{price}");
+            assert_eq!(product.availability.as_deref(), availability, "{price}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_sums_up_a_pages_price_history_in_its_first_part() {
+        let url = "https://www.zoom.com.br/fritadeira/exemplo";
+        let html = concat!(
+            r#"<h1>Air fryer</h1><p>A page long enough to come in two parts.</p>"#,
+            r#"<script id="__NEXT_DATA__">{"priceHistory":{"13":{"days":["#,
+            r#"{"date":"2026-12-01","price":300},{"date":"2026-12-02","price":250}]}}}</script>"#,
+        );
+        let w = web(vec![("www.zoom.com.br", Page::from_html(url, html))]);
+        let first = w.fetch(url, Extract::Auto, 0, 20).await.unwrap();
+        let history = first.price_history.as_ref().unwrap();
+        assert_eq!((history.lowest, history.days), (250.0, 2));
+        assert!(first.markdown().contains("Price history, 2026-12-01"));
+        let next = first.next_start_index.unwrap();
+        let rest = w.fetch(url, Extract::Auto, next, 1000).await.unwrap();
+        assert_eq!(rest.price_history, None);
+    }
+
+    #[test]
+    fn a_price_history_reads_as_a_short_block() {
+        let days = vec![("2026-12-01".into(), 300.0), ("2026-12-02".into(), 250.0)];
+        let h = items::price_history(days, Some("One store's offers are left out.".into()));
+        assert_eq!(
+            history_markdown(&h.unwrap()),
+            "\n\nPrice history, 2026-12-01 to 2026-12-02 (2 days): now 250.00, lowest 250.00 \
+             (2026-12-02), usual 275.00, highest 300.00.\nLows: 2026-12-01 300.00, 2026-12-02 \
+             250.00.\nOne store's offers are left out."
+        );
+    }
+
+    #[test]
+    fn by_price_expired_deals_come_last() {
+        let product = |title: &str, price, expired: bool, loose| Product {
+            title: title.into(),
+            price: Some(price),
+            availability: expired.then(|| "expired".to_owned()),
+            loose,
+            ..Product::default()
+        };
+        let list = vec![
+            product("gone", 1.0, true, false),
+            product("loose", 2.0, false, true),
+            product("on", 3.0, false, false),
+        ];
+        let titles = |sort| {
+            let got = merge_products(vec![list.clone()], sort, |p| p.price);
+            got.into_iter().map(|p| p.title).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(Sort::Price), ["on", "loose", "gone"]);
+        assert_eq!(titles(Sort::Relevance), ["gone", "loose", "on"]);
     }
 
     /// Mercado Livre's schema.org has no delivery date: its definition reads it from the page.

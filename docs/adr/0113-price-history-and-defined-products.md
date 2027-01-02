@@ -30,10 +30,16 @@ An agent that shops asks whether a price is good, which takes past prices. Check
   `product.paths` could mark, and the data itself says whether a page is a product's.
 - `each` may be `{ "css", "attr", "pointer" }`, JSON held in an element's attribute, beside a
   `script`.
-- A definition's `product` is the one `fetch` answers when it read a title and a price or an
-  availability, or when the page describes no product with schema.org. Before, schema.org always
-  won and `product` only filled an empty page. A definition is written for the site and checked
-  against it; schema.org is what the site tells search engines.
+- A definition's `product` is the one `fetch` answers when it has a title and a price ssoxy can
+  read, or when schema.org's has no price. Before, schema.org always won and `product` only filled
+  an empty page. A definition is written for the site and checked against it; schema.org is what
+  the site tells search engines. A definition that read no price must not take a good one away.
+- `product.data` (`css`, `attr`, `pointer`) names one object of the JSON an element holds, and
+  `fields` read only that. Regular expressions over the whole of that JSON did not hold: where an
+  offer's own value was `null` or escaped, the match ran on into the related offers after it, and
+  a live offer read as another store's finished one.
+- With `sort: price`, deals that ran out (`availability: expired`) come after the rest, and no
+  cashback is taken off them.
 - Deal boards are `shop` entries with `sold_by: seller` and `default: false`: a post is a price
   seen on a day, not what a store asks now, so a price comparison names them to include them.
 
@@ -42,6 +48,7 @@ An agent that shops asks whether a price is good, which takes past prices. Check
 - A user's `product` definition that reads a title and a price now replaces schema.org's product
   on its pages, brand and rating included. Write those fields too, or leave the price out to keep
   schema.org's.
+- A page whose data moved has no product by `product.data`, and falls back to schema.org.
 - A history the page draws from a request, or only after a click, is not read. `capture` and
   `page_request` are where that would go.
 - A median over 40 days says what is usual lately, not over a year.

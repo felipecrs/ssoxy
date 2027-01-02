@@ -71,6 +71,22 @@ pub fn attribute(doc: &Document, css: &str, attr: &str, path: &str) -> Result<Va
     empty
 }
 
+/// The object at the JSON Pointer `path` in the JSON that an element `css` matches holds, in its
+/// attribute `attr`, or else as its text.
+pub fn object(doc: &Document, css: &str, attr: Option<&str>, path: &str) -> Option<Value> {
+    let selected = doc.try_select(css)?;
+    selected.nodes().iter().find_map(|node| {
+        let raw = match attr {
+            Some(attr) => node.attr(attr)?,
+            None => node.text(),
+        };
+        let got: Value = serde_json::from_str(&raw).ok()?;
+        crate::sites::lookup(&got, path)
+            .filter(|v| v.is_object())
+            .cloned()
+    })
+}
+
 /// Why a page's scripts gave no list.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unread {

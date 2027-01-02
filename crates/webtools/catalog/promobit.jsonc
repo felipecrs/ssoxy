@@ -42,38 +42,22 @@
         // Only a card that is a link itself has an `href` of its own: an expired one.
         "availability": { "template": "expired {@href}", "matches": "^(expired) " }
       },
-      // An offer's own page: what the board's post says, from the data it is drawn from. The same
-      // data holds other offers, coupons and comments before this one's, so every rule starts at
-      // `serverOffer`. Its likes are left out: that data held 2 where the page showed 22.
+      // An offer's own page. Its data holds other offers, coupons and comments too, so the fields
+      // read `serverOffer` and nothing else. Its likes are left out: that object held 2 where the
+      // page showed 22.
       "product": {
         "paths": ["/oferta"],
+        "data": { "css": "script#__NEXT_DATA__", "pointer": "/props/pageProps/serverOffer" },
         "fields": {
-          "title": "h1",
-          "price": {
-            "css": "script#__NEXT_DATA__",
-            "matches": "\"serverOffer\":\\{.*?\"offerPrice\":([0-9.]+)"
-          },
-          "was_price": {
-            "css": "script#__NEXT_DATA__",
-            "matches": "\"serverOffer\":\\{.*?\"offerOldPrice\":([0-9.]+)"
-          },
+          "title": "/offerTitle",
+          "price": "/offerPrice",
+          "was_price": "/offerOldPrice",
           // Its coupon is "" when it has none.
-          "coupon": {
-            "css": "script#__NEXT_DATA__",
-            "matches": "\"serverOffer\":\\{.*?\"offerCoupon\":\"([^\"\\\\]*)\""
-          },
-          "seller": {
-            "css": "script#__NEXT_DATA__",
-            "matches": "\"serverOffer\":\\{.*?\"storeName\":\"([^\"\\\\]+)\""
-          },
-          "posted": {
-            "css": "script#__NEXT_DATA__",
-            "matches": "\"serverOffer\":\\{.*?\"offerPublished\":\"([^\"]+)\""
-          },
-          "availability": {
-            "css": "script#__NEXT_DATA__",
-            "matches": "\"serverOffer\":\\{.*?\"offerStatusName\":\"(FINISHED)\""
-          }
+          "coupon": "/offerCoupon",
+          "seller": "/storeName",
+          "posted": "/offerPublished",
+          // `FINISHED` is what the search page lists under "Ofertas encerradas".
+          "availability": { "template": "expired {/offerStatusName}", "matches": "^(expired) FINISHED$" }
         }
       },
       // The comment box shows who is signed in.

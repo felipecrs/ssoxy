@@ -673,8 +673,8 @@ impl<B: Acts + 'static> Server<B> {
                     "Search stores for a product and compare offers side by side: {} by \
                      default. Stores (`sources`): {}. Reads each store's first results page. \
                      Deal boards and price comparisons among them also give who sells \
-                     (`seller`), and a deal's day (`posted`), `votes`, `coupon` and whether it \
-                     ran out (`availability`).",
+                     (`seller`), and a deal's day (`posted`), `votes` and whether it ran out \
+                     (`availability`: `expired`). `fetch` a deal's page for its coupon.",
                     sites.names(Kind::Shop),
                     sites.ids(Kind::Shop)
                 ),

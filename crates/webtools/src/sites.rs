@@ -392,6 +392,11 @@ pub struct ProductPage {
     /// `/Disjuntor-Elgin/dp/B0B2K9M1G4`. One ending in `*` is how a segment starts: `/MLB-*` is in
     /// `/MLB-4513718097-ar-condicionado-_JM`.
     paths: Vec<String>,
+    /// The page's own product as data it holds, such as one object of its `__NEXT_DATA__`:
+    /// `fields` then read that object, as they read a result of data, so no value comes from
+    /// another product's. A page without it has no product by this definition.
+    #[serde(default)]
+    data: Option<ProductData>,
     /// How to read each field of the product, under the page. Its URL is the page's.
     #[serde(default)]
     fields: BTreeMap<String, Rules>,
@@ -407,6 +412,18 @@ pub struct ProductPage {
     /// CSS selectors of what its text leaves out, such as a hidden template its scripts show.
     #[serde(default)]
     pub drop: Vec<String>,
+}
+
+/// Where a product page holds its own product as data.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ProductData {
+    /// The element that holds the JSON.
+    css: String,
+    /// Its attribute that holds it; its text without one.
+    attr: Option<String>,
+    /// The JSON Pointer of the product's object.
+    pointer: String,
 }
 
 impl ProductPage {
@@ -1960,6 +1977,12 @@ impl Site {
             if product.fields.is_empty() && product.capture.is_none() {
                 bail!("`product` says how to read it: give `fields` or `capture`");
             }
+            if let Some(d) = &product.data {
+                css(&d.css).context("product.data")?;
+                if !d.pointer.starts_with('/') {
+                    bail!("`product.data.pointer` is a JSON Pointer: it starts with `/`");
+                }
+            }
             for d in &product.drop {
                 css(d).context("product.drop")?;
             }
@@ -1974,11 +1997,8 @@ impl Site {
             .flat_map(|r| &r.fields);
         let fields = (self.fields.iter().map(|f| (f, element, false)))
             .chain(requested.map(|f| (f, false, true)));
-        let product = self
-            .product
-            .iter()
-            .flat_map(|p| &p.fields)
-            .map(|f| (f, true));
+        let product =
+            (self.product.iter()).flat_map(|p| p.fields.iter().map(|f| (f, p.data.is_none())));
         let page = !matches!(self.each, Some(Items::Script { .. } | Items::Attr { .. }));
         let places = (self.place.iter()).flat_map(|p| p.fields.iter().chain(&p.page));
         let history = "history".to_owned();
@@ -2547,6 +2567,11 @@ impl Site {
         crate::items::price_history(days.collect(), def.note.clone())
     }
 
+    /// How the values [`Site::product`] reads write numbers: as JSON does from `product.data`.
+    pub fn product_style(&self) -> dom::Style<'_> {
+        self.style_of(self.product.as_ref().is_some_and(|p| p.data.is_some()))
+    }
+
     /// The product on `page`, one of its product pages, read with its `product` fields.
     pub fn product(&self, page: &Page) -> Option<Item> {
         let def = self.product.as_ref()?;
@@ -2557,8 +2582,23 @@ impl Site {
             caches: Default::default(),
         };
         let root = doc.root();
+        let data = match &def.data {
+            Some(d) => Some(embedded::object(
+                &doc,
+                &d.css,
+                d.attr.as_deref(),
+                &d.pointer,
+            )?),
+            None => None,
+        };
         let mut item: Item = (def.fields.iter())
-            .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
+            .filter_map(|(k, r)| {
+                let value = match &data {
+                    Some(data) => r.on_json(data, &ctx),
+                    None => r.on_node(&root, &ctx),
+                };
+                Some((k.clone(), value?))
+            })
             .collect();
         let url = item.remove("url").unwrap_or_else(|| page.url.to_string());
         item.insert(
@@ -4679,38 +4719,55 @@ mod tests {
             site.product(&crate::page::Page::from_html(url, html))
                 .unwrap()
         };
-        let data = concat!(
-            r#"{"serverCoupons":[{"storeName":"Outra","couponCode":"OUTRA10","offerCoupon":"NAO"}],"#,
-            r#""serverOffer":{"offerPrice":199.9,"offerOldPrice":250,"offerCoupon":"","storeName":"KaBuM!","#,
-            r#""offerPublished":"2026-12-23T11:03:08-0300","offerStatusName":"FINISHED"}}"#,
-        );
-        let item = read(
-            "promobit",
-            "https://www.promobit.com.br/oferta/exemplo-1/",
-            &format!(r#"<h1>Exemplo</h1><script id="__NEXT_DATA__">{data}</script>"#),
+        // A live offer with no old price, no coupon and a store written with an escape, before
+        // another store's finished one that has all of them.
+        let promobit = |own: &str| {
+            let data = format!(
+                r#"{{"props":{{"pageProps":{{"serverCoupons":[{{"couponCode":"OUTRA10"}}],
+                "serverOffer":{own},"relatedOffers":[{{"offerTitle":"Outro","offerPrice":1,
+                "offerOldPrice":999,"offerCoupon":"OUTRO","storeName":"Outra",
+                "offerStatusName":"FINISHED"}}]}}}}}}"#
+            );
+            read(
+                "promobit",
+                "https://www.promobit.com.br/oferta/exemplo-1/",
+                &format!(r#"<script id="__NEXT_DATA__">{data}</script>"#),
+            )
+        };
+        let item = promobit(
+            r#"{"offerTitle":"Exemplo","offerPrice":199.9,"offerOldPrice":null,"offerCoupon":"",
+            "storeName":"C\u0026A","offerPublished":"2026-12-23T11:03:08-0300",
+            "offerStatusName":"APPROVED"}"#,
         );
         let at = |k: &str| item.get(k).map(String::as_str);
-        assert_eq!(at("price"), Some("199.9"));
-        assert_eq!(at("seller"), Some("KaBuM!"));
-        assert_eq!(at("coupon"), None, "{item:?}");
-        assert_eq!(at("availability"), Some("FINISHED"));
+        assert_eq!((at("title"), at("price")), (Some("Exemplo"), Some("199.9")));
+        assert_eq!(at("seller"), Some("C&A"));
         assert_eq!(at("posted"), Some("2026-12-23T11:03:08-0300"));
+        for gone in ["was_price", "coupon", "availability"] {
+            assert_eq!(at(gone), None, "{item:?}");
+        }
+        let item = promobit(r#"{"offerTitle":"Exemplo","offerStatusName":"FINISHED"}"#);
+        assert_eq!(
+            item.get("availability").map(String::as_str),
+            Some("expired")
+        );
 
-        let props =
-            r#"{&quot;price&quot;:[0,363.15],&quot;couponCode&quot;:[0,&quot;CUPOM5&quot;]}"#;
+        // The deal apart from the suggestions beside it.
+        let props = r#"{"suggestions":[1,[[0,{"price":[0,1],"couponCode":[0,"OUTRO"]}]]],
+            "deal":[0,{"title":[0,"Exemplo"],"price":[0,363.15],"couponCode":[0,null],
+            "store":[0,{"name":[0,"Amazon"]}],"temperature":[0,230],"status":[0,"active"],
+            "createdAt":[0,"2027-01-01T10:00:00Z"]}]}"#;
         let item = read(
             "pelando",
             "https://www.pelando.com.br/d/exemplo",
             &format!(
-                r#"<body data-deal-store-name="Amazon" data-deal-temperature="230" data-deal-status="active"><h1>Exemplo</h1><time datetime="2027-01-01T10:00:00Z">1/1</time><astro-island component-export="DealAlertAction" props="{props}"></astro-island></body>"#
+                r#"<astro-island component-export="DealAlertAction" props='{props}'></astro-island>"#
             ),
         );
         let at = |k: &str| item.get(k).map(String::as_str);
-        assert_eq!(
-            (at("price"), at("coupon")),
-            (Some("363.15"), Some("CUPOM5"))
-        );
+        assert_eq!((at("price"), at("coupon")), (Some("363.15"), None));
         assert_eq!((at("seller"), at("votes")), (Some("Amazon"), Some("230")));
+        assert_eq!(at("posted"), Some("2027-01-01T10:00:00Z"));
         assert_eq!(at("availability"), None);
     }
 

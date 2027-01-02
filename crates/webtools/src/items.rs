@@ -314,6 +314,11 @@ pub enum Detail {
 }
 
 impl Product {
+    /// Whether it is a deal whose price is gone, as a deal board marks its post.
+    pub fn expired(&self) -> bool {
+        self.availability.as_deref() == Some("expired")
+    }
+
     /// Keeps only what [`Detail::Brief`] returns.
     pub fn brief(&mut self) {
         if !self.by_seller {
@@ -483,7 +488,6 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
             continue;
         };
         let snippet = i.remove("snippet");
-        i.remove("id");
         out.push(Hit {
             title,
             url,
@@ -686,10 +690,12 @@ pub fn price_history(days: Vec<(String, f64)>, note: Option<String>) -> Option<P
     let cents = |x: f64| (x * 100.0).round() / 100.0;
     let mut by_day = std::collections::BTreeMap::new();
     for (date, price) in days {
-        let date = date_only(date);
-        if date.parse::<jiff::civil::Date>().is_ok() && price.is_finite() && price > 0.0 {
+        let Ok(date) = date_only(date).parse::<jiff::civil::Date>() else {
+            continue;
+        };
+        if price.is_finite() && price > 0.0 {
             let price = cents(price);
-            let at = by_day.entry(date).or_insert(price);
+            let at = by_day.entry(date.to_string()).or_insert(price);
             *at = at.min(price);
         }
     }
@@ -2399,7 +2405,7 @@ mod tests {
         let (found, total) = hits(items);
         assert_eq!((found.len(), total), (6, 6), "{found:#?}");
         assert_eq!(found[0].fields["code"], "EXEMPLO1");
-        assert!(!found[0].fields.contains_key("id"), "{found:#?}");
+        assert_eq!(found[0].fields["id"], "101");
     }
 
     #[test]
@@ -2444,5 +2450,8 @@ mod tests {
         assert_eq!(lows.len(), 4, "{lows:?}");
         assert_eq!(lows[3], ("2026-12-28", 79.99));
         assert!(price_history(Vec::new(), None).is_none());
+        // A date written another way is kept as `yyyy-mm-dd`.
+        let h = price_history(vec![("20261202".into(), 5.0)], None).unwrap();
+        assert_eq!(h.from, "2026-12-02");
     }
 }

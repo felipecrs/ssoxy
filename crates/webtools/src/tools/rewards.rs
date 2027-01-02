@@ -271,13 +271,15 @@ impl<B: Browse> Web<B> {
             Ok(s) if s.sold_by == SoldBy::Seller => p.seller.clone(),
             _ => Some(p.store.clone()),
         };
+        // An expired deal's price is gone, and so is what a program would pay on it.
+        let buyable = |p: &Product| p.price.filter(|_| !p.expired());
         let sellers = (got.products.iter())
-            .filter(|p| p.price.is_some())
+            .filter(|p| buyable(p).is_some())
             .filter_map(seller);
         let l = self.best_at(sellers.collect()).await;
         for p in &mut got.products {
             let b = seller(p).and_then(|s| l.best.get(&s));
-            if let (Some(price), Some(b)) = (p.price, b) {
+            if let (Some(price), Some(b)) = (buyable(p), b) {
                 (p.cashback, p.effective_price) = b.on(price, price);
             }
         }
@@ -556,6 +558,11 @@ mod tests {
             products: vec![
                 product("google_shopping", "Mercado Livre"),
                 product("mercadolivre", "Loja X"),
+                // An expired deal: nothing is paid on a price that is gone.
+                Product {
+                    availability: Some("expired".into()),
+                    ..product("google_shopping", "Mercado Livre")
+                },
             ],
             stores: Vec::<StoreAnswer>::new(),
             skipped: Vec::new(),
@@ -564,7 +571,7 @@ mod tests {
         };
         w.shop_cashback(&mut got, Sort::Relevance).await;
         let after: Vec<_> = got.products.iter().map(|p| p.effective_price).collect();
-        assert_eq!(after, [Some(98.0), Some(98.0)]);
+        assert_eq!(after, [Some(98.0), Some(98.0), None]);
     }
 
     #[tokio::test]
