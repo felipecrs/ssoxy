@@ -553,10 +553,11 @@ function hook(key) {
     return stub();
   };
   const links = (e) => {
-    const a = e.composedPath().find((n) => n.localName === "a" && n.target === "_blank" && n.href);
+    // An SVG link's `target` and `href` are objects, so the attribute and `baseVal` are read.
+    const a = e.composedPath().find((n) => n.localName === "a" && n.getAttribute("target") === "_blank" && n.href);
     if (!a) return;
     e.preventDefault();
-    send(a.href);
+    send(a.href.baseVal ?? a.href);
   };
   document.addEventListener("click", links, true);
   got.undo = () => {
