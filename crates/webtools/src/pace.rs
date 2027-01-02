@@ -1,6 +1,8 @@
 //! What every ssoxy process of this user shares about a host (ADR 0109), in files in the data
-//! folder: `<host>`, locked while one of its paced pages loads and written when the load ends, and
-//! `<host>.check`, written when a bot check on it reached the user. Their times are the state.
+//! folder: `<host>`, locked while one of its paced pages loads and written when the load ends,
+//! `<host>.check`, written when a bot check on it reached the user, and `<host>.ask`, locked while
+//! a check waits for the user and written when they gave no answer (ADR 0111). Their times, locks
+//! and lengths are the state.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -13,7 +15,7 @@ use std::time::{Duration, SystemTime};
 pub(crate) const REST: Duration = Duration::from_secs(30 * 60);
 
 /// How often a load that waits for another's turn looks again.
-const LOOK: Duration = Duration::from_millis(200);
+pub(crate) const LOOK: Duration = Duration::from_millis(200);
 
 /// How far ahead of the clock a file's time may be. Past it the clock was set back, and the time
 /// counts for nothing rather than stretch a wait or a rest by as much.
@@ -91,6 +93,38 @@ pub(crate) fn resting(dir: &Path, host: &str) -> Option<Duration> {
         .filter(|left| !left.is_zero())
 }
 
+/// A bot check of a host while it waits for the user, in this process or another: paced loads of
+/// the host wait for that one answer instead of opening a tab of their own (ADR 0111). Dropping it
+/// says the wait is over, and they load.
+pub(crate) struct Asking(File);
+
+impl Asking {
+    /// Marks `host`'s check as waiting. None when another one already is, or the file can't be
+    /// used.
+    pub(crate) fn start(dir: &Path, host: &str) -> Option<Asking> {
+        let file = open(dir, &format!("{host}.ask"))?;
+        file.try_lock().ok()?;
+        file.set_len(0).ok()?;
+        Some(Asking(file))
+    }
+
+    /// The user gave no answer: the loads that waited give up too.
+    pub(crate) fn unanswered(mut self) {
+        let _ = self.0.write_all(b".");
+    }
+}
+
+/// Whether a check of `host` waits for the user now.
+pub(crate) fn asking(dir: &Path, host: &str) -> bool {
+    File::open(dir.join(format!("{host}.ask")))
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
+/// Whether the last check of `host` that waited got no answer.
+pub(crate) fn unanswered(dir: &Path, host: &str) -> bool {
+    std::fs::metadata(dir.join(format!("{host}.ask"))).is_ok_and(|m| m.len() > 0)
+}
+
 fn open(dir: &Path, name: &str) -> Option<File> {
     std::fs::create_dir_all(dir).ok()?;
     let mut options = OpenOptions::new();
@@ -139,6 +173,24 @@ mod tests {
         let file = open(dir.path(), "a.example.check").unwrap();
         file.set_modified(SystemTime::now() - REST - GAP).unwrap();
         assert_eq!(resting(dir.path(), "a.example"), None);
+    }
+
+    /// Each call opens the file anew, so the two lock it as two processes do.
+    #[test]
+    fn one_check_of_a_host_waits_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!asking(dir.path(), "a.example"));
+        let first = Asking::start(dir.path(), "a.example").unwrap();
+        assert!(asking(dir.path(), "a.example"));
+        assert!(asking(dir.path(), "a.example"), "looking takes nothing");
+        assert!(!asking(dir.path(), "b.example"));
+        assert!(Asking::start(dir.path(), "a.example").is_none());
+        first.unanswered();
+        assert!(!asking(dir.path(), "a.example"));
+        assert!(unanswered(dir.path(), "a.example"));
+        // The next one starts clean, and one that ends answered leaves nothing behind.
+        drop(Asking::start(dir.path(), "a.example").unwrap());
+        assert!(!unanswered(dir.path(), "a.example"));
     }
 
     /// A clock set back would otherwise stretch a rest, and a wait, by as much.
