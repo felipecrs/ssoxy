@@ -68,6 +68,15 @@
         "shipping": { "pointer": "/polycard/components/shipping_v2/values/pill/text", "matches": "\\} ([^{}]+?)\\s*(?:\\{|$)" },
         "sponsored": "/polycard/metadata/signal/ads"
       },
+      // A product page's schema.org says nothing of the delivery date. It is the first list item
+      // in the product's columns that reads as one (recommendation cards are no list items).
+      "product": {
+        // Catalog pages, and a single listing's own (`produto.mercadolivre.com.br/MLB-123-…`).
+        "paths": ["/p", "/up", "/MLB-*"],
+        "fields": {
+          "shipping": { "css": ".ui-pdp-container__col li", "words": true, "matches": "^(Chega(?:rá)? .+?)(?: Mais detalhes.*)?$" }
+        }
+      },
       "actions": {
         "activate_coupons": {
           "title": "Activate the coupons on Mercado Livre",

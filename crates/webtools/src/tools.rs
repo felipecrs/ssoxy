@@ -3376,8 +3376,15 @@ impl<B: Browse> Web<B> {
             Some(doc) => doc,
             None => self.pdf_doc(url, &page).await?,
         };
-        let (described, listed) = sites::described(&page);
+        let (mut described, listed) = sites::described(&page);
         let site = self.sites.product_page(&page.url);
+        // What the page's schema.org leaves out, such as a delivery date, from the store's
+        // definition: only where the page describes one product, so that it is that one's.
+        if let (Some(s), [one]) = (site, described.as_mut_slice()) {
+            for (field, value) in s.product(&page).unwrap_or_default() {
+                one.entry(field).or_insert(value);
+            }
+        }
         // A store's product page that says nothing in schema.org is read with its definition.
         let products = match site {
             Some(s) if described.is_empty() => {
@@ -9007,6 +9014,29 @@ pub(crate) mod tests {
         assert!(f.via.as_ref().is_some_and(|v| v.method == "cookies"), "{f}");
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.agent.unwrap().contains("another source"));
+    }
+
+    /// Mercado Livre's schema.org has no delivery date: its definition reads it from the page.
+    #[tokio::test]
+    async fn a_product_page_adds_what_its_schema_leaves_out() {
+        let html = r#"<script type="application/ld+json">{"@type": "Product", "name": "Split",
+            "offers": {"price": "2849", "priceCurrency": "BRL"}}</script>
+            <div class="ui-pdp-container__col"><ul><li>Compra Garantida</li></ul><ul><li>
+            <span>Chegará entre 10 e 12/fev</span><a href="/x">Mais detalhes e formas de entrega</a>
+            </li></ul></div>"#;
+        for url in [
+            "https://www.mercadolivre.com.br/split/p/MLB1",
+            "https://produto.mercadolivre.com.br/MLB-1-split-_JM",
+        ] {
+            let host = match url.contains("produto.") {
+                true => "produto.mercadolivre.com.br",
+                false => "www.mercadolivre.com.br",
+            };
+            let w = web(vec![(host, Page::from_html(url, html))]);
+            let got = w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
+            let shipping = got.products[0].shipping.as_deref();
+            assert_eq!(shipping, Some("Chegará entre 10 e 12/fev"), "{url}");
+        }
     }
 
     #[tokio::test]

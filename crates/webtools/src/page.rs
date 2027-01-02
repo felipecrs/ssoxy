@@ -524,7 +524,10 @@ impl Mark {
             .iter()
             .find(|m| page.headers.contains(m.as_str()))?;
         let blocked = matches!(page.status, 401 | 403 | 405 | 429 | 503);
-        let bare = (200..300).contains(&page.status) && own_characters(&scripted(&page.html)) == 0;
+        // A PDF has no HTML to be bare of: ssoxy got the file, cookie or not.
+        let bare = (200..300).contains(&page.status)
+            && !page.content_type.ends_with("pdf")
+            && own_characters(&scripted(&page.html)) == 0;
         (blocked || bare).then(|| format!("response {m:?}"))
     }
 
@@ -1133,6 +1136,12 @@ mod tests {
         );
         assert!(marks.check(&b, false).is_ok());
         assert!(marks.check(&page(404, "cookie _abck", stub), false).is_ok());
+        // A PDF is no bare page: Akamai sets its cookies on one too.
+        let b = Page {
+            content_type: "application/octet-stream,application/pdf".into(),
+            ..page(200, "cookie _abck", "")
+        };
+        assert!(marks.check(&b, false).is_ok());
         // A page whose content was found is never one.
         assert!(
             marks

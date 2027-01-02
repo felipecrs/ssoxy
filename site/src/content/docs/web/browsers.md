@@ -264,7 +264,8 @@ its pages: `quiet`, `browser`, or both.
 - It is never a way around a check. A captcha, a bot check, a sign-in, a consent page, a rate
   limit or any HTTP error is judged as a browser's page is, and stays `needs_user` or the error it
   is: ssoxy doesn't load it again another way. Neither is a bot-management product's header or
-  cookie on a response that is an error or shows no text: that is a check too, and a blank page
+  cookie on a response that is an error or a page that shows no text (a PDF is a file, not a blank
+  page): that is a check too, and a blank page
   with no sign of scripts may be one, so it is the answer, with a warning.
 - It goes at the pace of the browser (one page load per host every 1.5 seconds, four at a time),
   sends the cookies your session holds for the hosts that may see it (and none elsewhere), reads
@@ -329,7 +330,8 @@ down. The answer starts with the number of pages, and each page with text is und
   20 seconds of reading and, on Windows and Linux, 1 GiB of memory. When a limit stops the reading,
   the first line says at which page.
 - **Not read:** a file that needs a password, one whose pages are only pictures (a scan, as there
-  is no OCR), one served as another type, such as `application/octet-stream`, and any PDF with
+  is no OCR: the error says to save it with `download` and look at its pages), one served as
+  another type, such as `application/octet-stream`, and any PDF with
   `"web": {"quiet": false}` or behind a proxy.
 
 ([ADR 0098](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0098-pdf-text.md).)
