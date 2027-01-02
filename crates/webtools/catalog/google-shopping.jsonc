@@ -13,6 +13,8 @@
       "session_paths": ["/search"],
       // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
       "units": { "mil": 1000, "mi": 1000000 },
+      // As Google's: click tracking and a token of the signed-in session on its own links.
+      "links": { "strip_params": ["sxsrf", "ved", "sca_esv", "sa"] },
       "url": "https://www.google.com/search?q={query}&udm=28",
       "ready": "[data-cid][data-oid]",
       "scroll": 1,
