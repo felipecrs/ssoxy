@@ -2055,7 +2055,8 @@ impl<B: Browse> Web<B> {
             // The quiet tier's response says it needs its scripts (a `<noscript>` that asks for
             // them, an empty app root), and holds no check, sign-in or other refusal. Anything
             // else it said is the answer (ADR 0058).
-            if crate::page::needs_scripts(&page, &found, &verdict) {
+            // Once: a load that renders can still answer from the quiet client (a PDF).
+            if !load.render && crate::page::needs_scripts(&page, &found, &verdict) {
                 let what = "needs its scripts: loading it in ssoxy's own browser";
                 trace_line(host, by, what);
                 load.render = true;
@@ -3330,7 +3331,7 @@ impl<B: Browse> Web<B> {
         };
         let (doc, page) = self
             .visit(url, load, backend, |p| {
-                if p.content_type.starts_with("application/pdf") {
+                if p.content_type.ends_with("pdf") {
                     return (None, Ok(true));
                 }
                 let drop = (self.sites.product_page(&p.url))
@@ -9036,6 +9037,24 @@ pub(crate) mod tests {
             let got = w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
             let shipping = got.products[0].shipping.as_deref();
             assert_eq!(shipping, Some("Chegará entre 10 e 12/fev"), "{url}");
+        }
+    }
+
+    /// A PDF sent under two types was loaded again in a tab, which the browser downloaded, over
+    /// and over.
+    #[tokio::test]
+    async fn a_pdf_is_loaded_once_however_its_type_is_written() {
+        for kind in [
+            "application/octet-stream,application/pdf",
+            "application/x-pdf",
+        ] {
+            let mut pdf = Page::from_html("https://example.org/manual.pdf", "");
+            pdf.content_type = kind.into();
+            pdf.tier = Tier::Quiet;
+            let w = web(vec![("example.org", pdf)]);
+            let got = w.fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100);
+            assert!(got.await.is_err());
+            assert_eq!(lock(&w.browser.vetted).len(), 1, "{kind}");
         }
     }
 

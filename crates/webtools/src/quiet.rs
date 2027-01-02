@@ -554,7 +554,7 @@ pub(crate) fn media_type(header: &str) -> String {
 /// Whether a tab shows a response of this media type as a page, and no download follows: what
 /// Chromium shows (`blink::IsSupportedMimeType`), less a PDF, sound and video, which its tab shows
 /// but a download manager takes.
-fn shown(kind: &str) -> bool {
+pub(crate) fn shown(kind: &str) -> bool {
     match kind.split_once('/') {
         // Text, but what Chromium saves (`kUnsupportedTextTypes`).
         Some(("text", name)) => ![
