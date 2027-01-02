@@ -173,6 +173,12 @@ none is, and neither is one holding a tab ssoxy left open for you, so that calli
 up. A check that passes by itself doesn't count
 ([ADR 0109](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0109-pace-a-site-and-rest-it-after-a-check.md)).
 
+On a site with a [`pace`](/web/sites/), while a call waits for you to answer a bot check, other
+loads of that site wait behind it without opening a tab, however many agents are searching, and go
+on once you have answered. If you don't, they end as `needs_user` too. A call that stopped waiting
+no longer holds them back, so a later one can open a tab of its own
+([ADR 0111](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0111-one-bot-check-at-a-time.md)).
+
 ### A site the extension isn't allowed on
 
 The same rule holds for the extension's own permission, which only you can give (from a click on
