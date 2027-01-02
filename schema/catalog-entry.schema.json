@@ -399,9 +399,29 @@
             "pointer"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "attr": {
+              "type": "string"
+            },
+            "css": {
+              "type": "string"
+            },
+            "pointer": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "css",
+            "attr",
+            "pointer"
+          ],
+          "type": "object"
         }
       ],
-      "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, or `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON)."
+      "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON), or `{\"css\": selector, \"attr\": name, \"pointer\": to the array}` for the JSON an element's attribute holds."
     },
     "Kind": {
       "description": "Which tool a site serves.",
@@ -911,6 +931,40 @@
       ],
       "type": "object"
     },
+    "PriceSeries": {
+      "additionalProperties": false,
+      "description": "A product's price on each day, which a page of the site keeps as data (docs/adr/0113).",
+      "properties": {
+        "each": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Items"
+            }
+          ],
+          "description": "The array of days: `{\"script\": ...}` or `{\"css\": ..., \"attr\": ...}`, as a results `each`."
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "`date` (a date or a timestamp) and `price` of one day, as pointers.",
+          "type": "object"
+        },
+        "note": {
+          "default": null,
+          "description": "What the history leaves out, such as one store's offers: given with it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "each",
+        "fields"
+      ],
+      "type": "object"
+    },
     "ProductPage": {
       "additionalProperties": false,
       "description": "A site's product pages: where they are, and how to read their product.",
@@ -1372,6 +1426,17 @@
             }
           ],
           "description": "For a `stay`: how to read a place's own page, which a result's `url` opens."
+        },
+        "price_history": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PriceSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A product's price on each of the days, which one of its pages keeps as data, summed up in `fetch`'s `price_history` (docs/adr/0113)."
         },
         "private": {
           "default": [],

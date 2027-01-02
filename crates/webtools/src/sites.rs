@@ -49,6 +49,9 @@ pub const BUILT_IN: &[(&str, &str)] = &[
         "facebook-marketplace",
         include_str!("../catalog/facebook-marketplace.jsonc"),
     ),
+    ("pelando", include_str!("../catalog/pelando.jsonc")),
+    ("promobit", include_str!("../catalog/promobit.jsonc")),
+    ("zoom", include_str!("../catalog/zoom.jsonc")),
     (
         "google-shopping",
         include_str!("../catalog/google-shopping.jsonc"),
@@ -256,6 +259,10 @@ pub struct Site {
     /// Its product pages, whose product it reads with fields of their own.
     #[serde(default)]
     pub product: Option<ProductPage>,
+    /// A product's price on each of the days, which one of its pages keeps as data, summed up in
+    /// `fetch`'s `price_history` (docs/adr/0113).
+    #[serde(default)]
+    price_history: Option<PriceSeries>,
     /// How to cut the tracking off the links on its pages, for `fetch`: the first rule whose
     /// `matches` fits a link's address (a rule without one fits any) rewrites it, by `matches`,
     /// `prefix`, `suffix`, `unwrap`, `strip_path_from`, `strip_query` and `strip_params`. Only
@@ -399,6 +406,19 @@ pub struct ProductPage {
     /// CSS selectors of what its text leaves out, such as a hidden template its scripts show.
     #[serde(default)]
     pub drop: Vec<String>,
+}
+
+/// A product's price on each day, which a page of the site keeps as data (docs/adr/0113).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PriceSeries {
+    /// The array of days: `{"script": ...}` or `{"css": ..., "attr": ...}`, as a results `each`.
+    each: Items,
+    /// `date` (a date or a timestamp) and `price` of one day, as pointers.
+    fields: BTreeMap<String, Rules>,
+    /// What the history leaves out, such as one store's offers: given with it.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// A `stay` site's page of one place, which a result's `url` opens: the offers of the booking
@@ -616,12 +636,31 @@ pub enum Items {
         script: Regex,
         pointer: String,
     },
+    /// The entries at `pointer` in the JSON an attribute of an element `css` matches holds.
+    Attr {
+        css: String,
+        attr: String,
+        pointer: String,
+    },
 }
 
 impl Items {
     /// Whether the results are JSON values, which write their numbers as JSON does.
     fn json(&self) -> bool {
         !matches!(self, Items::Css(_))
+    }
+
+    /// The data these entries come from, on a page that keeps it as data, and where in it they
+    /// are: `None` for `css` and `schema`.
+    fn data(&self, doc: &Document) -> Option<Result<(Value, &str), embedded::Unread>> {
+        let (got, pointer) = match self {
+            Items::Script { script, pointer } => (embedded::data(doc, script, pointer), pointer),
+            Items::Attr { css, attr, pointer } => {
+                (embedded::attribute(doc, css, attr, pointer), pointer)
+            }
+            Items::Css(_) | Items::Schema(_) => return None,
+        };
+        Some(got.map(|v| (v, pointer.as_str())))
     }
 }
 
@@ -632,7 +671,7 @@ impl JsonSchema for Items {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, or `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON).",
+            "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON), or `{\"css\": selector, \"attr\": name, \"pointer\": to the array}` for the JSON an element's attribute holds.",
             "anyOf": [
                 { "type": "string" },
                 {
@@ -647,6 +686,15 @@ impl JsonSchema for Items {
                         "pointer": { "type": "string", "minLength": 1 }
                     },
                     "required": ["script", "pointer"]
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "css": { "type": "string" },
+                        "attr": { "type": "string" },
+                        "pointer": { "type": "string", "minLength": 1 }
+                    },
+                    "required": ["css", "attr", "pointer"]
                 }
             ]
         })
@@ -659,6 +707,8 @@ impl<'de> Deserialize<'de> for Items {
         struct Object {
             schema: Option<String>,
             script: Option<String>,
+            css: Option<String>,
+            attr: Option<String>,
             pointer: Option<String>,
         }
         use serde::de::Error;
@@ -668,19 +718,31 @@ impl<'de> Deserialize<'de> for Items {
                 Object {
                     schema: Some(ty),
                     script: None,
+                    css: None,
+                    attr: None,
                     pointer: None,
                 } => Items::Schema(ty),
                 Object {
                     schema: None,
                     script: Some(re),
+                    css: None,
+                    attr: None,
                     pointer: Some(pointer),
                 } if !pointer.is_empty() => Items::Script {
                     script: counted(&re).map_err(D::Error::custom)?,
                     pointer,
                 },
+                Object {
+                    schema: None,
+                    script: None,
+                    css: Some(css),
+                    attr: Some(attr),
+                    pointer: Some(pointer),
+                } if !pointer.is_empty() => Items::Attr { css, attr, pointer },
                 _ => {
                     return Err(D::Error::custom(
-                        "`each` is a CSS selector, {\"schema\": type} or {\"script\": pattern, \
+                        "`each` is a CSS selector, {\"schema\": type}, {\"script\": pattern, \
+                         \"pointer\": to the array} or {\"css\": selector, \"attr\": name, \
                          \"pointer\": to the array}",
                     ));
                 }
@@ -1830,7 +1892,7 @@ impl Site {
         if self.rating_max.is_some_and(|m| !(m.is_finite() && m > 0.0)) {
             bail!("`rating_max` is a number above 0");
         }
-        if let Some(Items::Css(s)) = &self.each {
+        if let Some(Items::Css(s) | Items::Attr { css: s, .. }) = &self.each {
             css(s).context("each")?;
         }
         let capture = self.capture();
@@ -1848,6 +1910,18 @@ impl Site {
             }
             if req.fields.is_empty() {
                 bail!("`{key}.fields` says how to read a result: give at least `title`");
+            }
+        }
+        if let Some(h) = &self.price_history {
+            match &h.each {
+                Items::Script { .. } => {}
+                Items::Attr { css: s, .. } => css(s).context("price_history.each")?,
+                Items::Css(_) | Items::Schema(_) => {
+                    bail!("`price_history.each` names data: a `script` or an `attr`")
+                }
+            }
+            if !["date", "price"].iter().all(|f| h.fields.contains_key(*f)) {
+                bail!("`price_history.fields` reads `date` and `price`");
             }
         }
         if let Some(place) = &self.place {
@@ -1890,7 +1964,7 @@ impl Site {
             .iter()
             .flat_map(|p| &p.fields)
             .map(|f| (f, true));
-        let page = !matches!(self.each, Some(Items::Script { .. }));
+        let page = !matches!(self.each, Some(Items::Script { .. } | Items::Attr { .. }));
         let places = (self.place.iter()).flat_map(|p| p.fields.iter().chain(&p.page));
         let history = "history".to_owned();
         let history = self.history.iter().map(|h| ((&history, &h.link), true));
@@ -1899,6 +1973,10 @@ impl Site {
             .chain(product)
             .chain(places.map(|f| (f, true)));
         let on_pages = on_pages.map(|(f, element)| (f, element, false));
+        let series = (self.price_history.iter())
+            .flat_map(|h| &h.fields)
+            .map(|f| (f, false, false));
+        let on_pages = on_pages.chain(series);
         for ((name, rules), element, request) in fields.chain(on_pages) {
             for r in &rules.0 {
                 let checked = || -> Result<()> {
@@ -2300,9 +2378,12 @@ impl Site {
             caches: Default::default(),
         };
         let root = doc.root();
-        let data = match &self.each {
-            Some(Items::Script { script, pointer }) => Some(embedded::data(&doc, script, pointer)?),
-            _ => None,
+        let (data, pointer) = match self.each.as_ref().and_then(|e| e.data(&doc)) {
+            Some(got) => {
+                let (v, p) = got?;
+                (Some(v), p)
+            }
+            None => (None, ""),
         };
         // Page fields read the data the results come from, when they come from data.
         let history = "history".to_owned();
@@ -2332,9 +2413,9 @@ impl Site {
                 }
                 items
             }
-            Some(Items::Schema(_) | Items::Script { .. }) => {
+            Some(Items::Schema(_) | Items::Script { .. } | Items::Attr { .. }) => {
                 let (objects, defaults): (_, &[(&str, &[&str])]) = match &self.each {
-                    Some(Items::Script { pointer, .. }) => {
+                    Some(Items::Script { .. } | Items::Attr { .. }) => {
                         let data = data.as_ref().expect("read above");
                         let list = lookup(data, pointer).and_then(Value::as_array);
                         (list.cloned().unwrap_or_default(), &[])
@@ -2427,6 +2508,28 @@ impl Site {
     ) -> Result<Option<Vec<Item>>, String> {
         let got = req.list(page, instead)?;
         Ok(got.map(|got| self.read_list(req, &got, page, "")))
+    }
+
+    /// The price history `page`, a page of the site, keeps as data, by its `price_history`:
+    /// `None` with none, or when the page holds no day with a price.
+    pub fn price_history(&self, page: &Page) -> Option<crate::items::PriceHistory> {
+        let def = self.price_history.as_ref()?;
+        let doc = Document::from(page.html.as_str());
+        let (data, pointer) = def.each.data(&doc)?.ok()?;
+        let ctx = Ctx {
+            query: "",
+            whole: None,
+            caches: Default::default(),
+        };
+        let days = lookup(&data, pointer)?
+            .as_array()?
+            .iter()
+            .filter_map(|day| {
+                let read = |k: &str| def.fields.get(k)?.on_json(day, &ctx);
+                let price = dom::money(&read("price")?, self.style_of(true))?.0;
+                Some((read("date")?, price))
+            });
+        crate::items::price_history(days.collect(), def.note.clone())
     }
 
     /// The product on `page`, one of its product pages, read with its `product` fields.
@@ -4097,6 +4200,11 @@ mod tests {
                 "shopee",
                 "olx",
                 "facebook_marketplace",
+                "pelando",
+                "pelando_store_coupons",
+                "promobit",
+                "promobit_store_coupons",
+                "zoom",
                 "google_shopping",
                 "comparemania",
                 "comparemania_promos",
@@ -4545,5 +4653,87 @@ mod tests {
             None
         );
         assert_eq!(u("https://example.com/?q=cats", "q"), None);
+    }
+
+    /// The board's own post, not the sidebar coupon that the same data holds before it.
+    #[test]
+    fn a_deal_page_reads_its_own_offer() {
+        let sites = Sites::built_in().unwrap();
+        let read = |id: &str, url: &str, html: &str| {
+            let site = sites.iter().find(|s| s.id == id).unwrap();
+            site.product(&crate::page::Page::from_html(url, html))
+                .unwrap()
+        };
+        let data = concat!(
+            r#"{"serverCoupons":[{"storeName":"Outra","couponCode":"OUTRA10","offerCoupon":"NAO"}],"#,
+            r#""serverOffer":{"offerPrice":199.9,"offerOldPrice":250,"offerCoupon":"","storeName":"KaBuM!","#,
+            r#""offerPublished":"2026-12-23T11:03:08-0300","offerStatusName":"FINISHED"}}"#,
+        );
+        let item = read(
+            "promobit",
+            "https://www.promobit.com.br/oferta/exemplo-1/",
+            &format!(r#"<h1>Exemplo</h1><script id="__NEXT_DATA__">{data}</script>"#),
+        );
+        let at = |k: &str| item.get(k).map(String::as_str);
+        assert_eq!(at("price"), Some("199.9"));
+        assert_eq!(at("seller"), Some("KaBuM!"));
+        assert_eq!(at("coupon"), None, "{item:?}");
+        assert_eq!(at("availability"), Some("FINISHED"));
+        assert_eq!(at("posted"), Some("2026-12-23T11:03:08-0300"));
+
+        let props =
+            r#"{&quot;price&quot;:[0,363.15],&quot;couponCode&quot;:[0,&quot;CUPOM5&quot;]}"#;
+        let item = read(
+            "pelando",
+            "https://www.pelando.com.br/d/exemplo",
+            &format!(
+                r#"<body data-deal-store-name="Amazon" data-deal-temperature="230" data-deal-status="active"><h1>Exemplo</h1><time datetime="2027-01-01T10:00:00Z">1/1</time><astro-island component-export="DealAlertAction" props="{props}"></astro-island></body>"#
+            ),
+        );
+        let at = |k: &str| item.get(k).map(String::as_str);
+        assert_eq!(
+            (at("price"), at("coupon")),
+            (Some("363.15"), Some("CUPOM5"))
+        );
+        assert_eq!((at("seller"), at("votes")), (Some("Amazon"), Some("230")));
+        assert_eq!(at("availability"), None);
+    }
+
+    #[test]
+    fn a_price_history_is_read_from_the_pages_data() {
+        let sites = Sites::built_in().unwrap();
+        let url = Url::parse("https://www.zoom.com.br/fritadeira/exemplo").unwrap();
+        let site = sites.owner(&url).unwrap();
+        let html = concat!(
+            r#"<script id="__NEXT_DATA__">{"priceHistory":{"priceHistory":{"123":{"days":["#,
+            r#"{"date":"2026-12-01","price":313.78499999999997},{"date":"2026-12-02","price":299}]}}}}</script>"#,
+        );
+        let h = site
+            .price_history(&crate::page::Page::from_html(url.as_str(), html))
+            .unwrap();
+        assert_eq!((h.lowest, h.highest, h.days), (299.0, 313.78, 2));
+        assert!(h.note.is_some());
+    }
+
+    #[test]
+    fn a_price_history_names_data_and_reads_date_and_price() {
+        let entry = |history: &str| {
+            let json = format!(
+                r#"{{"entries": [{{"id": "a", "name": "A", "kind": "site", "url": "https://a.test/?q={{query}}", "each": "li", "price_history": {history}}}]}}"#
+            );
+            Sites::parse(&json).map(|_| ())
+        };
+        let fields = r#""fields": {"date": "/d", "price": "/p"}"#;
+        assert!(
+            entry(&format!(
+                r#"{{"each": {{"script": "x=", "pointer": "/a"}}, {fields}}}"#
+            ))
+            .is_ok()
+        );
+        assert!(entry(&format!(r#"{{"each": "li", {fields}}}"#)).is_err());
+        assert!(
+            entry(r#"{"each": {"script": "x=", "pointer": "/a"}, "fields": {"date": "/d"}}"#)
+                .is_err()
+        );
     }
 }

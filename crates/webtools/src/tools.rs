@@ -407,6 +407,8 @@ struct Rendered {
     doc: markdown::Doc,
     /// The schema.org products the page describes, and how many there are.
     products: (Vec<Product>, usize),
+    /// A product page's record of its price on each day.
+    history: Option<items::PriceHistory>,
     /// The entries of its schema.org lists, and how many there are.
     listed: (Vec<Hit>, usize),
 }
@@ -926,6 +928,10 @@ pub struct Fetched {
     /// no `products`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_total: Option<usize>,
+    /// The product's price on each of the days the page keeps, summed up, on a product page of
+    /// a site whose definition reads it. In the first part only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_history: Option<items::PriceHistory>,
     /// How the pages were loaded.
     pub via: Loaded,
     /// Something to know about this run, said once.
@@ -3224,6 +3230,7 @@ impl<B: Browse> Web<B> {
                 }
                 _ => (Vec::new(), None),
             };
+            let price_history = r.history.clone().filter(|_| start_index == 0);
             // A page sets both, as long as it likes.
             Ok(Fetched {
                 url: crate::page::address(&r.url, URL_MAX),
@@ -3234,6 +3241,7 @@ impl<B: Browse> Web<B> {
                 total_length: total,
                 products,
                 products_total,
+                price_history,
                 via: self.loaded().await,
                 warnings: self.warnings(),
             })
@@ -3378,14 +3386,19 @@ impl<B: Browse> Web<B> {
         };
         let (described, listed) = sites::described(&page);
         let site = self.sites.product_page(&page.url);
-        // A store's product page that says nothing in schema.org is read with its definition.
-        let products = match site {
-            Some(s) if described.is_empty() => {
-                let found = s.product(&page).into_iter().collect();
-                items::products(found, &s.id, s.style_of(false))
-            }
-            _ => items::products(described, page.host(), Default::default()),
+        // A store's product page is read with its definition, which says where each value is;
+        // with none, or when it reads no product with a price or stock, by its schema.org.
+        let defined = site.and_then(|s| {
+            let item = s.product(&page)?;
+            let whole = item.contains_key("title")
+                && (item.contains_key("price") || item.contains_key("availability"));
+            (whole || described.is_empty()).then_some((s, item))
+        });
+        let products = match defined {
+            Some((s, item)) => items::products(vec![item], &s.id, s.style_of(false)),
+            None => items::products(described, page.host(), Default::default()),
         };
+        let history = (self.sites.owner(&page.url)).and_then(|s| s.price_history(&page));
         // Every variant, in place of the one the page describes.
         let products = match site {
             Some(s) => self.variants(s, (url, capture), &page, products),
@@ -3402,6 +3415,7 @@ impl<B: Browse> Web<B> {
         };
         Ok(Rendered {
             products,
+            history,
             listed: items::hits(listed),
             url: page.url,
             content_type: page.content_type,
@@ -3440,6 +3454,7 @@ impl<B: Browse> Web<B> {
                         hollow: false,
                     },
                     products: (Vec::new(), 0),
+                    history: None,
                     listed: items::hits(items),
                 })
             }),
@@ -3463,7 +3478,10 @@ impl<B: Browse> Web<B> {
                 .or_else(|| {
                     let home = home(site).ok()?;
                     let host = home.host_str().unwrap_or_default();
-                    self.sites.of(Kind::Site).find(|s| serves(s, host))
+                    // A results host another tool searches stays that tool's: a `site` entry
+                    // there searches something else, and is named by its id.
+                    let mut sites = self.sites.of(Kind::Site);
+                    sites.find(|s| serves(s, host) && !self.searched_by_another(s))
                 });
             let (name, template) = match defined {
                 Some(s) => (s.id.clone(), String::new()),
@@ -3591,6 +3609,12 @@ impl<B: Browse> Web<B> {
         .await
     }
 
+    /// Whether a store or engine definition searches the same results host as `site`.
+    fn searched_by_another(&self, site: &Site) -> bool {
+        (self.sites.of(Kind::Search).chain(self.sites.of(Kind::Shop)))
+            .any(|other| other.host() == site.host())
+    }
+
     /// A [`Code::WrongTool`] failure for a site that another tool reads with its definition: the
     /// one whose id is `site`, or else an engine or a store whose results host is the host of
     /// `site`, or whose results host's domain is, bare or with `www.`.
@@ -3714,6 +3738,7 @@ impl<B: Browse> Web<B> {
                         let more = total > per_store;
                         for p in &mut found {
                             p.loose = !sites::holds_every_word(&p.title, query);
+                            p.by_seller = s.sold_by == sites::SoldBy::Seller;
                         }
                         let matching = found.iter().filter(|p| !p.related).count();
                         // A store's matches before the other products it shows, and by price, titles
@@ -3776,6 +3801,7 @@ impl<B: Browse> Web<B> {
                     hollow: false,
                 },
                 products: (Vec::new(), 0),
+                history: None,
                 listed: items::hits(items),
             })
         };
@@ -4256,8 +4282,34 @@ impl Fetched {
             out += ":\n\n";
             out += &products_markdown(&self.products, 1);
         }
+        if let Some(h) = &self.price_history {
+            out += &history_markdown(h);
+        }
         out
     }
+}
+
+/// A price history as a short block under a page's products.
+fn history_markdown(h: &items::PriceHistory) -> String {
+    let (from, to, days) = (net(&h.from), net(&h.to), h.days);
+    let (now, low, low_on) = (h.latest, h.lowest, net(&h.lowest_on));
+    let mut out = format!(
+        "\n\nPrice history, {from} to {to} ({days} days): now {now:.2}, lowest {low:.2} \
+         ({low_on}), usual {:.2}, highest {:.2}.",
+        h.usual, h.highest
+    );
+    let lows: Vec<String> = h
+        .lows
+        .iter()
+        .map(|l| format!("{} {:.2}", net(&l.date), l.price))
+        .collect();
+    if !lows.is_empty() {
+        out += &format!("\nLows: {}.", lows.join(", "));
+    }
+    if let Some(note) = &h.note {
+        out += &format!("\n{}", net(note));
+    }
+    out
 }
 
 /// The first `n` of `list`, and its total.
@@ -4472,6 +4524,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         }
         facts.extend(p.shipping.as_deref().map(net));
         facts.extend(p.installments.as_deref().map(net));
+        facts.extend(p.coupon.as_deref().map(|c| format!("coupon {}", net(c))));
+        facts.extend(p.posted.as_deref().map(|d| format!("posted {}", net(d))));
+        facts.extend(p.votes.map(|v| format!("{v} votes")));
         if p.sponsored {
             facts.push("sponsored".into());
         }
@@ -4910,6 +4965,7 @@ pub(crate) mod tests {
                 total_length: 4,
                 products: Vec::new(),
                 products_total: None,
+                price_history: None,
                 warnings: vec![long()],
             },
             Shopped {
@@ -11831,6 +11887,11 @@ pub(crate) mod tests {
             (
                 "https://www.google.com/",
                 r#"Call `search` with `query: "ssd"` and `engine: "google"`."#,
+            ),
+            // A store whose host another entry, its coupons, shares.
+            (
+                "pelando.com.br",
+                r#"Call `search_products` with `query: "ssd"` and `sources: ["pelando"]`."#,
             ),
         ] {
             let e = w.search_site(site, "ssd", 1).await.err().unwrap();

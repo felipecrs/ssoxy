@@ -120,6 +120,16 @@ pub struct Product {
     pub shipping: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installments: Option<String>,
+    /// A coupon code the listing gives for this price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupon: Option<String>,
+    /// When a deal board's post of this price went up: a date, or the site's words ("4 dias
+    /// atrás").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posted: Option<String>,
+    /// A deal board's score of the post: its likes less its dislikes, or its "temperature".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub votes: Option<i64>,
     /// A paid placement.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sponsored: bool,
@@ -130,6 +140,10 @@ pub struct Product {
     /// across stores, for its sort by price.
     #[serde(skip)]
     pub loose: bool,
+    /// The store lists what others sell (`sold_by: seller`), so `seller` says where the price
+    /// is, and stays in a brief answer.
+    #[serde(skip)]
+    pub by_seller: bool,
 }
 
 /// Why a product comes without a price: `out_of_stock` (the store says it can't be bought now),
@@ -286,7 +300,8 @@ pub struct Place {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Detail {
-    /// What compares products: title, price, store, URL, rating, reviews, sponsored.
+    /// What compares products: title, price, store, URL, rating, reviews, sponsored, and the
+    /// seller of a store that lists others' offers.
     #[default]
     Brief,
     /// Also the seller, brand, units sold, shipping and installments, as each store's results
@@ -301,7 +316,9 @@ pub enum Detail {
 impl Product {
     /// Keeps only what [`Detail::Brief`] returns.
     pub fn brief(&mut self) {
-        self.seller = None;
+        if !self.by_seller {
+            self.seller = None;
+        }
         self.brand = None;
         self.sold = None;
         self.shipping = None;
@@ -449,14 +466,16 @@ pub struct Promo {
     pub url: String,
 }
 
-/// The first [`ITEMS_MAX`] results with a title and a URL, each URL once, and how many there
-/// are in all.
+/// The first [`ITEMS_MAX`] results with a title and a URL, each `id` (or else URL) once, and how
+/// many there are in all. Results that share a page, such as a store's coupons, each need an
+/// `id`.
 pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
     let mut out: Vec<Hit> = Vec::new();
     let mut seen = HashSet::new();
     for i in items {
         let Some(url) = listed(&i) else { continue };
-        if !seen.insert(url) || out.len() == ITEMS_MAX {
+        let key = i.get("id").cloned().unwrap_or(url);
+        if !seen.insert(key) || out.len() == ITEMS_MAX {
             continue;
         }
         let mut i = capped(i);
@@ -464,6 +483,7 @@ pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
             continue;
         };
         let snippet = i.remove("snippet");
+        i.remove("id");
         out.push(Hit {
             title,
             url,
@@ -603,9 +623,108 @@ fn product(i: Item, store: &str, how: dom::Style) -> Option<Product> {
         sold: i.get("sold").and_then(|t| dom::count(t, how)),
         shipping: i.remove("shipping"),
         installments: i.remove("installments"),
+        coupon: i.remove("coupon"),
+        posted: i.remove("posted").map(date_only),
+        votes: i.get("votes").and_then(|t| votes(t)),
         sponsored: i.contains_key("sponsored"),
         related: i.contains_key("related"),
         loose: false,
+        by_seller: false,
+    })
+}
+
+/// A timestamp ("2027-01-01T22:58:52Z") as its date; anything else as it is.
+fn date_only(text: String) -> String {
+    match text.split_once('T') {
+        Some((date, _)) if date.parse::<jiff::civil::Date>().is_ok() => date.to_owned(),
+        _ => text,
+    }
+}
+
+/// A score such as "-5" or "218°".
+fn votes(text: &str) -> Option<i64> {
+    let n: f64 = text.trim().trim_end_matches('°').trim().parse().ok()?;
+    n.is_finite().then_some(n.round() as i64)
+}
+
+/// A product's price over the days a site recorded it.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct PriceHistory {
+    /// The first and last days recorded.
+    pub from: String,
+    pub to: String,
+    /// How many days have a price.
+    pub days: u32,
+    /// The price on `to`, in the product's currency.
+    pub latest: f64,
+    pub lowest: f64,
+    /// The last day at `lowest`.
+    pub lowest_on: String,
+    pub highest: f64,
+    /// The median of the days.
+    pub usual: f64,
+    /// The lowest price of each week (or longer, so that there are at most twelve), by its day.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lows: Vec<Low>,
+    /// What the history leaves out, as the site's definition says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Low {
+    pub date: String,
+    pub price: f64,
+}
+
+/// The most entries [`PriceHistory::lows`] lists.
+const LOWS: usize = 12;
+
+/// `days`, each a date and a price, as a [`PriceHistory`]: `None` with no day of a date and a
+/// price above 0. A date's lowest price stands for it.
+pub fn price_history(days: Vec<(String, f64)>, note: Option<String>) -> Option<PriceHistory> {
+    let cents = |x: f64| (x * 100.0).round() / 100.0;
+    let mut by_day = std::collections::BTreeMap::new();
+    for (date, price) in days {
+        let date = date_only(date);
+        if date.parse::<jiff::civil::Date>().is_ok() && price.is_finite() && price > 0.0 {
+            let price = cents(price);
+            let at = by_day.entry(date).or_insert(price);
+            *at = at.min(price);
+        }
+    }
+    let days: Vec<(String, f64)> = by_day.into_iter().collect();
+    let (first, last) = (days.first()?.clone(), days.last()?.clone());
+    // Of equal prices, the latest day: `min_by` keeps the first it sees, which `rev` makes that.
+    let low = |of: &[(String, f64)]| of.iter().rev().min_by(|a, b| a.1.total_cmp(&b.1)).cloned();
+    let (lowest_on, lowest) = low(&days)?;
+    let mut prices: Vec<f64> = days.iter().map(|d| d.1).collect();
+    prices.sort_by(f64::total_cmp);
+    let mid = prices.len() / 2;
+    let usual = match prices.len() % 2 {
+        0 => cents((prices[mid - 1] + prices[mid]) / 2.0),
+        _ => prices[mid],
+    };
+    // Weeks counted back from the last day, so that the latest one is whole.
+    let week = match days.len() <= LOWS {
+        true => 1,
+        false => days.len().div_ceil(LOWS).max(7),
+    };
+    let mut lows: Vec<Low> = (days.rchunks(week).filter_map(low))
+        .map(|(date, price)| Low { date, price })
+        .collect();
+    lows.reverse();
+    Some(PriceHistory {
+        from: first.0,
+        to: last.0,
+        days: u32::try_from(days.len()).unwrap_or(u32::MAX),
+        latest: last.1,
+        lowest,
+        lowest_on,
+        highest: *prices.last()?,
+        usual,
+        lows,
+        note,
     })
 }
 
@@ -2227,5 +2346,103 @@ mod tests {
             prices("R$ 189,99", "", "R$ 241,05"),
             (pix, None, Some(241.05))
         );
+    }
+
+    /// A deal board's posts carry what a store's results don't: when, how voted and whether it
+    /// ran out.
+    #[test]
+    fn pelando_deals() {
+        let url = "https://www.pelando.com.br/busca/air%20fryer";
+        let found = shop("pelando", "pelando.html", url, "air fryer");
+        // The discussion post isn't one.
+        assert_eq!(found.len(), 6, "{found:#?}");
+        let (first, out) = (&found[0], &found[1]);
+        assert_eq!(first.price, Some(199.9));
+        assert_eq!(first.posted.as_deref(), Some("2026-12-20"));
+        assert_eq!(
+            (first.votes, first.availability.as_deref()),
+            (Some(100), None)
+        );
+        assert_eq!(first.seller.as_deref(), Some("KaBuM!"));
+        assert_eq!(out.availability.as_deref(), Some("expired"));
+        assert_eq!((out.votes, out.price), (Some(70), Some(398.05)));
+    }
+
+    #[test]
+    fn promobit_deals() {
+        let url = "https://www.promobit.com.br/buscar/?q=notebook";
+        let found = shop("promobit", "promobit.html", url, "notebook");
+        // Three on and one expired; the featured offer is neither.
+        assert_eq!(found.len(), 4, "{found:#?}");
+        let (first, last) = (&found[0], &found[3]);
+        assert_eq!((first.price, first.was_price), (Some(2799.0), Some(3299.0)));
+        assert_eq!(
+            (first.seller.as_deref(), first.votes),
+            (Some("kabum.com.br"), Some(12))
+        );
+        assert_eq!((found[1].was_price, found[1].votes), (None, Some(-1)));
+        assert_eq!(first.availability, None);
+        assert_eq!(last.availability.as_deref(), Some("expired"));
+        assert_eq!(last.posted.as_deref(), Some("Há 2 sem"));
+    }
+
+    /// A store's coupons can all link to the store's page: their ids tell them apart.
+    #[test]
+    fn coupons_of_one_page_are_each_kept() {
+        let (items, _) = read(
+            Kind::Site,
+            "promobit_store_coupons",
+            "promobit-coupons.html",
+            "https://www.promobit.com.br/cupons/loja/exemplo/",
+            "exemplo",
+        );
+        let (found, total) = hits(items);
+        assert_eq!((found.len(), total), (6, 6), "{found:#?}");
+        assert_eq!(found[0].fields["code"], "EXEMPLO1");
+        assert!(!found[0].fields.contains_key("id"), "{found:#?}");
+    }
+
+    #[test]
+    fn a_brief_deal_still_names_its_seller() {
+        let deal = |by_seller| {
+            let mut p = Product {
+                seller: Some("Amazon".into()),
+                brand: Some("Exemplo".into()),
+                by_seller,
+                ..Default::default()
+            };
+            p.brief();
+            (p.seller, p.brand)
+        };
+        assert_eq!(deal(true), (Some("Amazon".into()), None));
+        assert_eq!(deal(false), (None, None));
+    }
+
+    #[test]
+    fn a_price_history_says_the_lowest_the_usual_and_the_latest() {
+        let day = |d: u32, price| (format!("2026-12-{d:02}"), price);
+        let mut days: Vec<_> = (1..=28).map(|d| day(d, 100.0)).collect();
+        days[3].1 = 79.99;
+        days[27].1 = 79.99;
+        // The same day twice keeps its lowest; a row with no date or price is none.
+        days.push(("2026-12-28T10:00:00Z".into(), 90.0));
+        days.push(("soon".into(), 1.0));
+        days.push(day(29, 0.0));
+        let h = price_history(days, None).unwrap();
+        assert_eq!(
+            (h.from.as_str(), h.to.as_str(), h.days),
+            ("2026-12-01", "2026-12-28", 28)
+        );
+        assert_eq!(
+            (h.latest, h.lowest, h.highest, h.usual),
+            (79.99, 79.99, 100.0, 100.0)
+        );
+        // The latest day it was that low.
+        assert_eq!(h.lowest_on, "2026-12-28");
+        // Four weeks, counted back from the last day.
+        let lows: Vec<_> = h.lows.iter().map(|l| (l.date.as_str(), l.price)).collect();
+        assert_eq!(lows.len(), 4, "{lows:?}");
+        assert_eq!(lows[3], ("2026-12-28", 79.99));
+        assert!(price_history(Vec::new(), None).is_none());
     }
 }

@@ -585,9 +585,9 @@ mod tests {
         let got = w.shop_at("air fryer", &gs, Sort::Relevance, 3, true, Detail::Brief);
         let got = got.await.unwrap();
         assert_eq!(got.products.len(), 3);
-        // Priced at their sellers, then brief: no `seller` left, the price after it kept.
+        // Priced at their sellers, then brief: the `seller`, the store the price is at, stays.
         for p in &got.products {
-            assert_eq!(p.seller, None);
+            assert!(p.seller.is_some(), "{p:?}");
             let price = p.price.unwrap();
             let after = (price * 98.0).round() / 100.0;
             assert_eq!(p.effective_price, Some(after), "{p:?}");
