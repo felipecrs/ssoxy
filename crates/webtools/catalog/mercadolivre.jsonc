@@ -74,7 +74,7 @@
         // Catalog pages, and a single listing's own (`produto.mercadolivre.com.br/MLB-123-…`).
         "paths": ["/p", "/up", "/MLB-*"],
         "fields": {
-          "shipping": { "css": ".ui-pdp-container__col li", "words": true, "matches": "^(Chega(?:rá)? (?:grátis )?(?:entre|hoje|amanhã|sábado|domingo|segunda|terça|quarta|quinta|sexta|em |na |no dia |a partir).*?)(?: Mais detalhes.*)?$" }
+          "shipping": { "css": ".ui-pdp-container__col li", "words": true, "matches": "^(Chega(?:rá)? [^°]*?(?:\\d/(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)|\\d dias?\\b|hoje|amanhã|sábado|domingo|segunda|terça|quarta|quinta|sexta).*?)(?: Mais detalhes.*)?$" }
         }
       },
       "actions": {

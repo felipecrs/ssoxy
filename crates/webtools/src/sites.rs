@@ -431,9 +431,8 @@ impl ProductPage {
     fn at(&self, path: &str) -> bool {
         self.paths.iter().any(|m| match m.strip_suffix('*') {
             Some(start) => {
-                let start = start.trim_start_matches('/').to_ascii_lowercase();
-                let mut segments = path.split('/');
-                segments.any(|s| s.to_ascii_lowercase().starts_with(&start))
+                let start = format!("/{}", start.trim_start_matches('/')).to_ascii_lowercase();
+                path.to_ascii_lowercase().contains(&start)
             }
             None => crate::page::at_path(m, path),
         })
