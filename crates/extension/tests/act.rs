@@ -625,12 +625,14 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   // A tab the user adds to the group from the tab strip during the click is theirs: it stays.
   await pause(500);
   const g = (await chrome.tabs.get(tab)).groupId;
-  const added = await chrome.tabs.create({ url: "BASE/page", active: false });
-  await chrome.tabs.group({ groupId: g, tabIds: added.id });
+  // Between two of the group's tabs, so it is in the group as it opens.
+  const other = await chrome.tabs.create({ url: "BASE/page", active: false });
+  await chrome.tabs.group({ groupId: g, tabIds: other.id });
+  const added = await chrome.tabs.create({ url: "BASE/page", index: (await chrome.tabs.get(other.id)).index, active: false });
   out.addedGrouped = (await chrome.tabs.get(added.id)).groupId === g;
   out.hang = await hanging;
   out.added = await exists(added.id);
-  await chrome.tabs.remove(added.id);
+  await chrome.tabs.remove([added.id, other.id]);
   // Its jump came 1.5 s after it loaded, while the click waited 5 s for an address.
   await pause(500);
   await chrome.tabs.remove(user.id);
@@ -1432,21 +1434,45 @@ async fn a_read_leaves_the_users_tabs_where_they_are() {
       await pause(5);
     }
   })();
+  let groupsMadeByReads = 0;
+  const counted = () => groupsMadeByReads++;
+  chrome.tabGroups.onCreated.addListener(counted);
   const reads = [await readPage("BASE/page", {})];
   reads.push(...(await Promise.all([1, 2, 3].map(() => readPage("BASE/page", {})))));
   stop = true;
   await sampler;
-  const groupsAfterReads = (await chrome.tabGroups.query({})).length;
+  chrome.tabGroups.onCreated.removeListener(counted);
   const run = await act({ op: "open", scope: ["127.0.0.1"] });
   const during = (await chrome.tabGroups.query({})).map((g) => g.title);
   const tabsDuring = await chrome.tabs.query({ windowId: win });
   const last = tabsDuring.at(-1).id === run.tab;
   await act({ op: "close", run: run.run });
+  // A group the user renamed, or took to another window, is theirs from then on.
+  const groupOf = async (r) => (await chrome.tabs.get(r.tab)).groupId;
+  const open = () => act({ op: "open", scope: ["127.0.0.1"] });
+  const first = await open();
+  const renamed = await groupOf(first);
+  await chrome.tabGroups.update(renamed, { title: "Work" });
+  const second = await open();
+  const rejoined = (await groupOf(second)) === renamed;
+  const away = await chrome.windows.create({ focused: false });
+  await chrome.tabGroups.move(await groupOf(second), { windowId: away.id, index: -1 });
+  const third = await open();
+  const followed = (await chrome.tabs.get(third.tab)).windowId === away.id;
+  for (const r of [first, second, third]) await act({ op: "close", run: r.run });
+  await chrome.windows.remove(away.id);
+  // The page a version before ADR 0112 left in its group goes on an update.
+  const old = await chrome.tabs.create({ url: chrome.runtime.getURL("group.html"), active: false });
+  await updated();
+  const oldLeft = await exists(old.id);
   return {
+    rejoined,
+    followed,
+    oldLeft,
     read: reads.every((r) => r.page?.html?.includes("<main>page</main>")),
     moved: moved.size,
     leftOver: (await chrome.tabs.query({ windowId: win })).length - mine.length,
-    groupsAfterReads,
+    groupsMadeByReads,
     during,
     last,
     groupsAfterRun: (await chrome.tabGroups.query({})).length,
@@ -1456,7 +1482,7 @@ async fn a_read_leaves_the_users_tabs_where_they_are() {
         .await;
     assert_eq!(
         out,
-        json!({ "read": true, "moved": 0, "leftOver": 0, "groupsAfterReads": 0, "during": ["ssoxy"], "last": true, "groupsAfterRun": 0 })
+        json!({ "read": true, "moved": 0, "leftOver": 0, "groupsMadeByReads": 0, "during": ["ssoxy"], "last": true, "groupsAfterRun": 0, "rejoined": false, "followed": false, "oldLeft": false })
     );
 }
 
