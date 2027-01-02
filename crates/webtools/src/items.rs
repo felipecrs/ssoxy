@@ -2395,17 +2395,23 @@ mod tests {
     /// A store's coupons can all link to the store's page: their ids tell them apart.
     #[test]
     fn coupons_of_one_page_are_each_kept() {
-        let (items, _) = read(
-            Kind::Site,
+        let coupons = |id, fixture, url| hits(read(Kind::Site, id, fixture, url, "exemplo").0);
+        let (found, total) = coupons(
             "promobit_store_coupons",
             "promobit-coupons.html",
             "https://www.promobit.com.br/cupons/loja/exemplo/",
-            "exemplo",
         );
-        let (found, total) = hits(items);
         assert_eq!((found.len(), total), (6, 6), "{found:#?}");
         assert_eq!(found[0].fields["code"], "EXEMPLO1");
         assert_eq!(found[0].fields["id"], "101");
+        // Pelando's last two coupons link to one post.
+        let (found, total) = coupons(
+            "pelando_store_coupons",
+            "pelando-coupons.html",
+            "https://www.pelando.com.br/cupons-de-descontos/exemplo",
+        );
+        assert_eq!((found.len(), total), (7, 7), "{found:#?}");
+        assert_eq!(found[5].url, found[6].url);
     }
 
     #[test]

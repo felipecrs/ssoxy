@@ -33,8 +33,10 @@
         "rating": { "words": true, "matches": " ([0-5](?:[.,]\\d)?) \\(\\d+\\) Via " },
         "reviews": { "words": true, "matches": " \\((\\d+)\\) Via " }
       },
+      // The data keeps histories by product id: only the one of the page's own product is read.
       "price_history": {
-        "each": { "script": "\"priceHistory\":\\{\"\\d+\":", "pointer": "/days" },
+        "data": { "css": "script#__NEXT_DATA__", "pointer": "/props" },
+        "days": "/initialReduxState/priceHistory/priceHistory/{/pageProps/page/productID}/days",
         "fields": { "date": "/date", "price": "/price" },
         "note": "Zoom's history of the lowest price among its stores; Amazon's offers aren't in it."
       }

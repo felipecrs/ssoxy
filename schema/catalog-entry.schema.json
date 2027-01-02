@@ -715,6 +715,32 @@
       ],
       "type": "object"
     },
+    "PageData": {
+      "additionalProperties": false,
+      "description": "One object of the JSON an element of a page holds.",
+      "properties": {
+        "attr": {
+          "description": "Its attribute that holds it; its text without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "css": {
+          "description": "The element that holds the JSON.",
+          "type": "string"
+        },
+        "pointer": {
+          "description": "The JSON Pointer of the object.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "css",
+        "pointer"
+      ],
+      "type": "object"
+    },
     "PageList": {
       "properties": {
         "distinct": {
@@ -935,13 +961,17 @@
       "additionalProperties": false,
       "description": "A product's price on each day, which a page of the site keeps as data (docs/adr/0113).",
       "properties": {
-        "each": {
+        "data": {
           "allOf": [
             {
-              "$ref": "#/definitions/Items"
+              "$ref": "#/definitions/PageData"
             }
           ],
-          "description": "The array of days: `{\"script\": ...}` or `{\"css\": ..., \"attr\": ...}`, as a results `each`."
+          "description": "The object of the page's data that holds the days."
+        },
+        "days": {
+          "description": "The array of days, by a JSON Pointer under that object. A `{/pointer}` in it stands for the value there, such as the page's product id where the data keeps histories by id, so that no other product's history is read.",
+          "type": "string"
         },
         "fields": {
           "additionalProperties": {
@@ -960,34 +990,9 @@
         }
       },
       "required": [
-        "each",
+        "data",
+        "days",
         "fields"
-      ],
-      "type": "object"
-    },
-    "ProductData": {
-      "additionalProperties": false,
-      "description": "Where a product page holds its own product as data.",
-      "properties": {
-        "attr": {
-          "description": "Its attribute that holds it; its text without one.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "css": {
-          "description": "The element that holds the JSON.",
-          "type": "string"
-        },
-        "pointer": {
-          "description": "The JSON Pointer of the product's object.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "css",
-        "pointer"
       ],
       "type": "object"
     },
@@ -1009,7 +1014,7 @@
         "data": {
           "anyOf": [
             {
-              "$ref": "#/definitions/ProductData"
+              "$ref": "#/definitions/PageData"
             },
             {
               "type": "null"

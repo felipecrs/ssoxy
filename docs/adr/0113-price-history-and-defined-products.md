@@ -21,19 +21,22 @@ An agent that shops asks whether a price is good, which takes past prices. Check
 
 ## Decision
 
-- A site entry may have `price_history`: `each` names the data (a `script`, as results' `each`
-  does, or an element's attribute), `fields` read each day's `date` and `price`, and `note` says
+- A site entry may have `price_history`: `data` names the object of the page's data that holds
+  the days, `days` the array under it, `fields` read each day's `date` and `price`, and `note` says
   what it leaves out. `fetch` sums it up (first and last day, latest, lowest and its day, highest,
   median, and the lowest of each week, twelve at most) on any page of the site that holds it. The
   days themselves are not answered: 40 rows would tell an agent what seven numbers do.
+- A `{/pointer}` in `days` is a value of that data. Zoom keys its histories by product id, and
+  taking whichever one had days read another product's where the page's own had none.
 - It is on the entry, not under `product`: Zoom's product URLs share no path segment that
   `product.paths` could mark, and the data itself says whether a page is a product's.
-- `each` may be `{ "css", "attr", "pointer" }`, JSON held in an element's attribute, beside a
-  `script`.
-- A definition's `product` is the one `fetch` answers when it has a title and a price ssoxy can
-  read, or when schema.org's has no price. Before, schema.org always won and `product` only filled
-  an empty page. A definition is written for the site and checked against it; schema.org is what
-  the site tells search engines. A definition that read no price must not take a good one away.
+- A results' `each` may be `{ "css", "attr", "pointer" }`, JSON held in an element's attribute,
+  beside a `script`.
+- A definition's `product` is the one `fetch` answers where schema.org describes no product, as
+  before. Where it does, only a definition with `product.data` takes its place: when its product
+  has a price or says it expired, or schema.org's has no price. Letting every definition win
+  collapsed a page's variants into the one its elements showed. A deal's own object is another
+  matter: Promobit's and Pelando's schema.org say less than the post, and lose that it expired.
 - `product.data` (`css`, `attr`, `pointer`) names one object of the JSON an element holds, and
   `fields` read only that. Regular expressions over the whole of that JSON did not hold: where an
   offer's own value was `null` or escaped, the match ran on into the related offers after it, and
@@ -45,9 +48,8 @@ An agent that shops asks whether a price is good, which takes past prices. Check
 
 ## Consequences
 
-- A user's `product` definition that reads a title and a price now replaces schema.org's product
-  on its pages, brand and rating included. Write those fields too, or leave the price out to keep
-  schema.org's.
+- A `product.data` definition answers with one product: its page's schema.org variants, brand and
+  rating are not merged into it.
 - A page whose data moved has no product by `product.data`, and falls back to schema.org.
 - A history the page draws from a request, or only after a click, is not read. `capture` and
   `page_request` are where that would go.

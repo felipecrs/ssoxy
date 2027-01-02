@@ -76,6 +76,8 @@
       "fields": {
         "title": "h2, h3",
         "url": { "css": "a[href*='/d/']", "attr": "href" },
+        // Two coupons may link to one post.
+        "id": { "css": "a[data-coupon-id]", "attr": "data-coupon-id" },
         "code": { "css": "[data-copy-code]", "attr": "data-copy-code" },
         "status": { "css": "a[data-coupon-id]", "attr": "data-status" },
         "valid_until": { "css": "*", "leaves": true, "matches": "^Válido até (.+)$" }

@@ -396,7 +396,7 @@ pub struct ProductPage {
     /// `fields` then read that object, as they read a result of data, so no value comes from
     /// another product's. A page without it has no product by this definition.
     #[serde(default)]
-    data: Option<ProductData>,
+    data: Option<PageData>,
     /// How to read each field of the product, under the page. Its URL is the page's.
     #[serde(default)]
     fields: BTreeMap<String, Rules>,
@@ -414,16 +414,22 @@ pub struct ProductPage {
     pub drop: Vec<String>,
 }
 
-/// Where a product page holds its own product as data.
+/// One object of the JSON an element of a page holds.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-pub struct ProductData {
+pub struct PageData {
     /// The element that holds the JSON.
     css: String,
     /// Its attribute that holds it; its text without one.
     attr: Option<String>,
-    /// The JSON Pointer of the product's object.
+    /// The JSON Pointer of the object.
     pointer: String,
+}
+
+impl PageData {
+    fn read(&self, doc: &Document) -> Option<Value> {
+        embedded::object(doc, &self.css, self.attr.as_deref(), &self.pointer)
+    }
 }
 
 impl ProductPage {
@@ -443,8 +449,12 @@ impl ProductPage {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct PriceSeries {
-    /// The array of days: `{"script": ...}` or `{"css": ..., "attr": ...}`, as a results `each`.
-    each: Items,
+    /// The object of the page's data that holds the days.
+    data: PageData,
+    /// The array of days, by a JSON Pointer under that object. A `{/pointer}` in it stands for
+    /// the value there, such as the page's product id where the data keeps histories by id, so
+    /// that no other product's history is read.
+    days: String,
     /// `date` (a date or a timestamp) and `price` of one day, as pointers.
     fields: BTreeMap<String, Rules>,
     /// What the history leaves out, such as one store's offers: given with it.
@@ -1646,6 +1656,16 @@ impl Sites {
             .join(", ")
     }
 
+    /// The ids of the stores whose results are other sellers' offers (`sold_by: seller`), each
+    /// naming its `seller`.
+    pub fn reseller_ids(&self) -> String {
+        self.of(Kind::Shop)
+            .filter(|s| s.sold_by == SoldBy::Seller)
+            .map(|s| format!("`{}`", s.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Every site, in order.
     pub fn iter(&self) -> impl Iterator<Item = &Site> {
         self.0.iter()
@@ -1889,6 +1909,13 @@ impl Site {
                 .map(|_| ())
                 .map_err(|e| anyhow!("{s:?}: {e:?}"))
         };
+        let page_data = |d: &PageData| -> Result<()> {
+            css(&d.css)?;
+            if !d.pointer.starts_with('/') {
+                bail!("`pointer` is a JSON Pointer: it starts with `/`");
+            }
+            Ok(())
+        };
         if let Some(w) = &self.ready {
             css(w).context("ready")?;
         }
@@ -1944,12 +1971,13 @@ impl Site {
             }
         }
         if let Some(h) = &self.price_history {
-            match &h.each {
-                Items::Script { .. } => {}
-                Items::Attr { css: s, .. } => css(s).context("price_history.each")?,
-                Items::Css(_) | Items::Schema(_) => {
-                    bail!("`price_history.each` names data: a `script` or an `attr`")
-                }
+            page_data(&h.data).context("price_history.data")?;
+            let pointer = |p: &str| p.starts_with('/');
+            if !pointer(&h.days) || !keys(&h.days).all(|k| k.is_some_and(pointer)) {
+                bail!(
+                    "`price_history.days` is a JSON Pointer, in which `{{/pointer}}` stands for a \
+                     value of the data"
+                );
             }
             if !["date", "price"].iter().all(|f| h.fields.contains_key(*f)) {
                 bail!("`price_history.fields` reads `date` and `price`");
@@ -1977,10 +2005,7 @@ impl Site {
                 bail!("`product` says how to read it: give `fields` or `capture`");
             }
             if let Some(d) = &product.data {
-                css(&d.css).context("product.data")?;
-                if !d.pointer.starts_with('/') {
-                    bail!("`product.data.pointer` is a JSON Pointer: it starts with `/`");
-                }
+                page_data(d).context("product.data")?;
             }
             for d in &product.drop {
                 css(d).context("product.drop")?;
@@ -1988,7 +2013,8 @@ impl Site {
         }
         // Result fields read elements when the results are elements, else JSON paths. Page
         // fields read the data the results come from, when they come from a script's data, else
-        // the page's elements; product page fields always read its elements.
+        // the page's elements; product page fields read its elements, or the object that
+        // `product.data` names.
         let element = matches!(self.each, Some(Items::Css(_)));
         // The third: a request's results, which have a whole answer to `lookup` in.
         let requested = (requests.into_iter())
@@ -2549,26 +2575,29 @@ impl Site {
     pub fn price_history(&self, page: &Page) -> Option<crate::items::PriceHistory> {
         let def = self.price_history.as_ref()?;
         let doc = Document::from(page.html.as_str());
-        let (data, pointer) = def.each.data(&doc)?.ok()?;
+        let data = def.data.read(&doc)?;
         let ctx = Ctx {
             query: "",
             whole: None,
             caches: Default::default(),
         };
-        let days = lookup(&data, pointer)?
-            .as_array()?
-            .iter()
-            .filter_map(|day| {
-                let read = |k: &str| def.fields.get(k)?.on_json(day, &ctx);
-                let price = dom::money(&read("price")?, self.style_of(true))?.0;
-                Some((read("date")?, price))
-            });
+        let at = fill(&def.days, &ctx, |k| text(lookup(&data, k)?))?;
+        let days = lookup(&data, &at)?.as_array()?.iter().filter_map(|day| {
+            let read = |k: &str| def.fields.get(k)?.on_json(day, &ctx);
+            let price = dom::money(&read("price")?, self.style_of(true))?.0;
+            Some((read("date")?, price))
+        });
         crate::items::price_history(days.collect(), def.note.clone())
+    }
+
+    /// Whether [`Site::product`] reads the page's own object, by `product.data`.
+    pub fn reads_own_data(&self) -> bool {
+        self.product.as_ref().is_some_and(|p| p.data.is_some())
     }
 
     /// How the values [`Site::product`] reads write numbers: as JSON does from `product.data`.
     pub fn product_style(&self) -> dom::Style<'_> {
-        self.style_of(self.product.as_ref().is_some_and(|p| p.data.is_some()))
+        self.style_of(self.reads_own_data())
     }
 
     /// The product on `page`, one of its product pages, read with its `product` fields.
@@ -2582,12 +2611,7 @@ impl Site {
         };
         let root = doc.root();
         let data = match &def.data {
-            Some(d) => Some(embedded::object(
-                &doc,
-                &d.css,
-                d.attr.as_deref(),
-                &d.pointer,
-            )?),
+            Some(d) => Some(d.read(&doc)?),
             None => None,
         };
         let mut item: Item = (def.fields.iter())
@@ -4771,19 +4795,26 @@ mod tests {
     }
 
     #[test]
-    fn a_price_history_is_read_from_the_pages_data() {
+    fn a_price_history_is_the_pages_own_products() {
         let sites = Sites::built_in().unwrap();
         let url = Url::parse("https://www.zoom.com.br/fritadeira/exemplo").unwrap();
         let site = sites.owner(&url).unwrap();
-        let html = concat!(
-            r#"<script id="__NEXT_DATA__">{"priceHistory":{"priceHistory":{"123":{"days":["#,
-            r#"{"date":"2026-12-01","price":313.78499999999997},{"date":"2026-12-02","price":299}]}}}}</script>"#,
-        );
-        let h = site
-            .price_history(&crate::page::Page::from_html(url.as_str(), html))
-            .unwrap();
+        let history = |own: &str| {
+            let html = format!(
+                r#"<script id="__NEXT_DATA__">{{"props":{{"pageProps":{{"page":{{"productID":"123"}}}},
+                "initialReduxState":{{"priceHistory":{{"priceHistory":{{"123":{{"days":[{own}]}},
+                "9":{{"days":[{{"date":"2026-12-01","price":1}}]}}}}}}}}}}}}</script>"#
+            );
+            site.price_history(&crate::page::Page::from_html(url.as_str(), html))
+        };
+        let h = history(
+            r#"{"date":"2026-12-01","price":313.78499999999997},{"date":"2026-12-02","price":299}"#,
+        )
+        .unwrap();
         assert_eq!((h.lowest, h.highest, h.days), (299.0, 313.78, 2));
         assert!(h.note.is_some());
+        // With no day of its own, another product's history is not this page's.
+        assert_eq!(history(""), None);
     }
 
     #[test]
@@ -4794,17 +4825,15 @@ mod tests {
             );
             Sites::parse(&json).map(|_| ())
         };
-        let fields = r#""fields": {"date": "/d", "price": "/p"}"#;
-        assert!(
+        let read = |days: &str, fields: &str| {
             entry(&format!(
-                r#"{{"each": {{"script": "x=", "pointer": "/a"}}, {fields}}}"#
+                r##"{{"data": {{"css": "#d", "pointer": "/a"}}, "days": "{days}", "fields": {{{fields}}}}}"##
             ))
-            .is_ok()
-        );
-        assert!(entry(&format!(r#"{{"each": "li", {fields}}}"#)).is_err());
-        assert!(
-            entry(r#"{"each": {"script": "x=", "pointer": "/a"}, "fields": {"date": "/d"}}"#)
-                .is_err()
-        );
+        };
+        let both = r#""date": "/d", "price": "/p""#;
+        assert!(read("/h/{/id}/days", both).is_ok());
+        assert!(read("h", both).is_err());
+        assert!(read("/h/{id}", both).is_err());
+        assert!(read("/h", r#""date": "/d""#).is_err());
     }
 }

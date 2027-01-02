@@ -59,7 +59,7 @@ night's price without them. A price that includes them without saying how much, 
 do, earns it on the whole price, so its `amount` may be higher than what's paid.
 
 The seller is a product's store (or its `seller`, for a store whose catalog entry says
-[`sold_by: seller`](/web/sites/), as Google Shopping's does), a flight's `provider` or else its
+[`sold_by: seller`](/web/sites/), as Google Shopping's, Zoom's and the deal boards' do), a flight's `provider` or else its
 airline, and each offer a stay's place page lists (`offers`) by its provider. A stay's own price
 is priced only when its site names who sells it (`provider`), as Booking.com's does. Each seller costs a page load or a few on the cashback site, one
 seller at a time, and a call looks up at most six, those with the most results first; `warnings`

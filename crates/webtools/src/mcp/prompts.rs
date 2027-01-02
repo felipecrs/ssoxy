@@ -58,10 +58,12 @@ impl<B: Acts + 'static> Server<B> {
              then keep the result's `price`, which a buyer pays by PIX. Skip this for Google \
              Shopping offers: their link opens Google's own page, so keep their price.\n\
              4. Call `search_cashback` for the stores of the three cheapest offers left, with each \
-             store's id as `store`, or for a Google Shopping offer, its `seller`.\n\
+             store's id as `store`, or, for an offer of a store that lists others' offers ({}), \
+             its `seller`.\n\
              5. Answer with a table, cheapest first: store, product, price, shipping, seller, \
              cashback and link. Then say which stores or pages failed and why.",
             serde_json::json!(product),
+            sites.reseller_ids(),
         );
         Ok(
             GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
@@ -194,10 +196,11 @@ mod tests {
             text.contains("unless that is the result's `card_price`"),
             "{text}"
         );
-        assert!(
-            text.contains("Google Shopping offer, its `seller`"),
-            "{text}"
-        );
+        // The cashback of a store that lists others' offers is looked up by who sells.
+        for reseller in ["`google_shopping`", "`pelando`", "`zoom`"] {
+            assert!(text.contains(reseller), "{reseller}: {text}");
+        }
+        assert!(text.contains("), its `seller`"), "{text}");
         let all = server.compare_prices(args(None)).await.unwrap();
         assert!(!serde_json::to_string(&all).unwrap().contains("stores:"));
         let e = server.compare_prices(args(Some("nope"))).await.unwrap_err();

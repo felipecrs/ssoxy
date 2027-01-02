@@ -3396,13 +3396,19 @@ impl<B: Browse> Web<B> {
         {
             one.entry("shipping".into()).or_insert(shipping.clone());
         }
-        // The definition says where each value of its store's page is, so its product is the one
-        // answered when it has a price, or schema.org's has none (docs/adr/0113).
-        let priced = |p: &(Vec<Product>, usize)| p.0.iter().any(|p| p.price.is_some());
+        // A store's product page that says nothing in schema.org is read with its definition. One
+        // that reads the page's own object (`product.data`) is answered over schema.org's too
+        // when it has a price or says the price is gone, or schema.org has none (docs/adr/0113).
+        let none_described = described.is_empty();
+        let priced = |p: &[Product]| p.iter().any(|p| p.price.is_some());
         let schema = items::products(described, page.host(), Default::default());
         let products = own
+            .filter(|(s, _)| none_described || s.reads_own_data())
             .map(|(s, item)| items::products(vec![item], &s.id, s.product_style()))
-            .filter(|own| !own.0.is_empty() && (priced(own) || !priced(&schema)))
+            .filter(|(own, _)| {
+                let says = priced(own) || own.iter().any(Product::expired) || !priced(&schema.0);
+                !own.is_empty() && (none_described || says)
+            })
             .unwrap_or(schema);
         let history = (self.sites.owner(&page.url)).and_then(|s| s.price_history(&page));
         // Every variant, in place of the one the page describes.
@@ -6528,6 +6534,30 @@ pub(crate) mod tests {
         assert_eq!(titles, ["JBL Grip", "Arandela JBL 6co3r+"]);
     }
 
+    /// An expired deal's price is gone: by price, it takes no place in a store's cut from one
+    /// still on.
+    #[tokio::test]
+    async fn by_price_a_stores_cut_keeps_the_deals_still_on() {
+        let deal = |slug: &str, price: u32, status: &str| {
+            format!(
+                r#"[0,{{"title":[0,"Fritadeira {slug}"],"kind":[0,"promotion"],
+                "slug":[0,"{slug}"],"price":[0,{price}],"status":[0,"{status}"]}}]"#
+            )
+        };
+        let html = format!(
+            r#"<astro-island component-export="SearchFeedContent"
+            props='{{"initialData":[0,{{"deals":[0,{{"deals":[1,[{},{}]]}}]}}]}}'></astro-island>"#,
+            deal("gone", 10, "expired"),
+            deal("on", 20, "active"),
+        );
+        let url = "https://www.pelando.com.br/busca/fritadeira";
+        let w = web(vec![("www.pelando.com.br", Page::from_html(url, html))]);
+        let stores = ["pelando".to_owned()];
+        let got = w.shop("fritadeira", &stores, Sort::Price, 1).await.unwrap();
+        let titles: Vec<_> = got.products.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["Fritadeira on"]);
+    }
+
     #[tokio::test]
     async fn a_search_reads_the_pages_own_request_and_warns_when_the_browser_cannot() {
         let json = std::fs::read_to_string(format!(
@@ -9075,43 +9105,71 @@ pub(crate) mod tests {
         assert!(f.agent.unwrap().contains("another source"));
     }
 
-    /// A definition says where each value is, so its product is the one answered over
-    /// schema.org's, but not when it read no price and schema.org did.
+    /// A definition that reads the page's own object answers over schema.org's product when it
+    /// has a price or says the price is gone. One that reads elements only fills a page that
+    /// schema.org says nothing of.
     #[tokio::test]
-    async fn a_definitions_product_wins_over_schema_orgs_only_with_a_price() {
+    async fn only_a_definition_of_the_pages_own_object_wins_over_schema_org() {
         let url = "https://www.pelando.com.br/d/exemplo";
-        for (price, read, availability) in
-            [("199.9", 199.9, Some("expired")), ("null", 500.0, None)]
-        {
+        for (price, status, read, availability) in [
+            ("199.9", "active", Some(199.9), None),
+            ("null", "expired", None, Some("expired")),
+            ("0", "expired", None, Some("expired")),
+            ("null", "active", Some(500.0), None),
+        ] {
             let html = format!(
                 r#"<script type="application/ld+json">{{"@type": "Product", "name": "Air fryer",
                     "offers": {{"price": "500", "priceCurrency": "BRL"}}}}</script><h1>Air fryer</h1>
                     <astro-island component-export="DealAlertAction" props='{{"deal": [0, {{
-                    "title": [0, "Air fryer"], "price": [0, {price}], "status": [0, "expired"]}}]}}'>
+                    "title": [0, "Air fryer"], "price": [0, {price}], "status": [0, "{status}"]}}]}}'>
                     </astro-island>"#
             );
             let w = web(vec![("www.pelando.com.br", Page::from_html(url, html))]);
             let got = w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
             let [product] = got.products.as_slice() else {
-                panic!("{price}: {:?}", got.products);
+                panic!("{price} {status}: {:?}", got.products);
             };
-            assert_eq!(product.price, Some(read), "{price}");
-            assert_eq!(product.availability.as_deref(), availability, "{price}");
+            assert_eq!(product.price, read, "{price} {status}");
+            assert_eq!(
+                product.availability.as_deref(),
+                availability,
+                "{price} {status}"
+            );
         }
+
+        let url = "https://www.amazon.com.br/dp/B000000000";
+        let html = r#"<script type="application/ld+json">[
+            {"@type": "Product", "name": "Split 9000", "url": "/dp/A",
+             "offers": {"price": "100", "priceCurrency": "BRL"}},
+            {"@type": "Product", "name": "Split 12000", "url": "/dp/B",
+             "offers": {"price": "200", "priceCurrency": "BRL"}}]</script>
+            <h1 id="productTitle">Split 9000</h1>
+            <div class="priceToPay"><span class="a-offscreen">R$ 90,00</span></div>"#;
+        let w = web(vec![("www.amazon.com.br", Page::from_html(url, html))]);
+        let got = w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
+        let read: Vec<_> = (got.products.iter())
+            .map(|p| (p.price, p.store.as_str()))
+            .collect();
+        let store = "www.amazon.com.br";
+        assert_eq!(read, [(Some(100.0), store), (Some(200.0), store)]);
     }
 
     #[tokio::test]
     async fn fetch_sums_up_a_pages_price_history_in_its_first_part() {
         let url = "https://www.zoom.com.br/fritadeira/exemplo";
         let html = concat!(
+            r#"<script type="application/ld+json">{"@type": "Product", "name": "Air fryer","#,
+            r#""offers": {"price": "250", "priceCurrency": "BRL"}}</script>"#,
             r#"<h1>Air fryer</h1><p>A page long enough to come in two parts.</p>"#,
-            r#"<script id="__NEXT_DATA__">{"priceHistory":{"13":{"days":["#,
-            r#"{"date":"2026-12-01","price":300},{"date":"2026-12-02","price":250}]}}}</script>"#,
+            r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"page":{"productID":"13"}},"#,
+            r#""initialReduxState":{"priceHistory":{"priceHistory":{"13":{"days":["#,
+            r#"{"date":"2026-12-01","price":300},{"date":"2026-12-02","price":250}]}}}}}}</script>"#,
         );
         let w = web(vec![("www.zoom.com.br", Page::from_html(url, html))]);
         let first = w.fetch(url, Extract::Auto, 0, 20).await.unwrap();
         let history = first.price_history.as_ref().unwrap();
         assert_eq!((history.lowest, history.days), (250.0, 2));
+        assert_eq!(first.products[0].price, Some(250.0));
         assert!(first.markdown().contains("Price history, 2026-12-01"));
         let next = first.next_start_index.unwrap();
         let rest = w.fetch(url, Extract::Auto, next, 1000).await.unwrap();
