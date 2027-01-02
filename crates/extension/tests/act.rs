@@ -1297,6 +1297,50 @@ async fn a_tab_that_leaves_while_it_is_read_is_a_hop() {
     assert_eq!(out, json!({ "escaped": true }), "{out:#}");
 }
 
+/// A hop through a host the user didn't allow and back while the tab is read: the script fails on
+/// that host's page, though the way back already shows in the tab, so no hop is seen.
+#[tokio::test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+async fn a_read_goes_on_after_a_hop_that_comes_straight_back() {
+    let Some(lab) = start().await else { return };
+    let out = lab
+        .run(
+            r##"
+  const exec = chrome.scripting.executeScript;
+  let hopped = false;
+  chrome.scripting.executeScript = async (spec) => {
+    if (hopped || spec.func.name !== "snapshot") return exec.call(chrome.scripting, spec);
+    hopped = true;
+    const id = spec.target.tabId;
+    await chrome.tabs.update(id, { url: "OTHER/page" });
+    while ((await chrome.tabs.get(id)).url !== undefined) await sleep(20);
+    // On its way back, with the other host's document still the tab's: Chrome refuses the script.
+    await chrome.tabs.update(id, { url: "BASE/late?2000" });
+    return exec.call(chrome.scripting, spec);
+  };
+  const r = await readPage("BASE/page", { scope: ["127.0.0.1", "localhost"] });
+  // With no scope there is nothing to wait for: it says why at once.
+  chrome.scripting.executeScript = async (spec) => {
+    if (spec.func.name !== "snapshot") return exec.call(chrome.scripting, spec);
+    throw new Error("Cannot access contents of the page. Extension manifest must request permission.");
+  };
+  const refused = await readPage("BASE/page", {});
+  chrome.scripting.executeScript = exec;
+  return {
+    hopped,
+    read: r.page ? new URL(r.page.url).pathname : r.error,
+    why: refused.error.includes("isn't allowed to read"),
+  };
+"##,
+        )
+        .await;
+    assert_eq!(
+        out,
+        json!({ "hopped": true, "read": "/late", "why": true }),
+        "{out:#}"
+    );
+}
+
 /// ADR 0043: `open` takes the run's id from the host, so a `close` ends a run whose answer was
 /// lost (even one still opening), and `hold` frees a tab's rule for the user and keeps it for the
 /// kept-tab ops until the next load or click guards it again.
