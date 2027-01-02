@@ -2901,9 +2901,11 @@ pub(crate) fn holds_every_word(title: &str, query: &str) -> bool {
 }
 
 /// Whether `word` is the digits of `number` with a unit of two letters or more: one letter is
-/// likelier a model's, as in "iPhone 6s".
+/// likelier a model's, as in "iPhone 6s". Three digits or more: a shorter number is likelier
+/// another size than the one with the unit, as a "60Hz" TV of 43 inches for "tv 60".
 fn with_unit(word: &str, number: &str) -> bool {
-    number.chars().all(|c| c.is_ascii_digit())
+    number.len() > 2
+        && number.chars().all(|c| c.is_ascii_digit())
         && word.strip_prefix(number).is_some_and(|unit| {
             unit.chars().nth(1).is_some() && unit.chars().all(char::is_alphabetic)
         })
@@ -4488,6 +4490,7 @@ mod tests {
             ("iPhone 6s", "iphone 6", false),
             ("Ar Condicionado 12000BTU/h", "ar condicionado 1200", false),
             ("SSD 120GB", "ssd 12", false),
+            ("Smart TV 43 Polegadas 4K 60Hz", "smart tv 60", false),
         ];
         for (title, query, held) in cases {
             assert_eq!(holds_every_word(title, query), held, "{title} / {query}");
