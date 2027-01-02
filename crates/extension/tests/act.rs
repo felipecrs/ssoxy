@@ -187,6 +187,8 @@ fn lab() -> (u16, Hits) {
                         "<button id=open onclick=\"window.open('{base}/page?new')\">Open</button>\
                          <button id=later onclick=\"const w = window.open(''); setTimeout(() => w.location.href = '{base}/page?later', 100)\">Later</button>\
                          <a id=link target=_blank href='{base}/page?link'>Link</a>\
+                         <svg width=100 height=30><a id=svg target=_blank href='?svg'><text y=20>Chart</text></a></svg>\
+                         <svg width=100 height=30><a id=nowhere target=_blank><text y=20>Nowhere</text></a></svg><base href='{base}/page'>\
                          <button id=out onclick=\"window.open('{other}/secret?open')\">Out</button>"
                     ),
                     // Its own listener stops the click before the hook sees it.
@@ -637,7 +639,7 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
   await pause(500);
   await chrome.tabs.remove(user.id);
   await at("BASE/opener");
-  for (const [id, text] of [["open", "Open"], ["later", "Later"], ["link", "Link"]]) {
+  for (const [id, text] of [["open", "Open"], ["later", "Later"], ["link", "Link"], ["svg", "Chart Chart"]]) {
     const c = await click(`#${id}`, text);
     if (!c.opened) {
       out[id] = c;
@@ -646,6 +648,7 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
     const page = (await act({ op: "read", run, tab: c.opened, challenge: "" })).page;
     out[id] = { url: page?.url ?? c, guarded: (await rules()).includes(c.opened + 1000), group: (await chrome.tabs.get(c.opened)).groupId !== -1 };
   }
+  out.nowhere = await click("#nowhere", "Nowhere Nowhere");
   out.out = await click("#out", "Out");
   const tabs = (await chrome.tabs.query({})).length;
   await at("BASE/sneaky");
@@ -696,7 +699,13 @@ async fn clicks_land_refuse_what_changed_and_open_tabs_guarded() {
     assert_eq!(out["hang"], json!({ "opened": null }), "{out:#}");
     assert_eq!(out["addedGrouped"], true, "{out:#}");
     assert_eq!(out["added"], true, "{out:#}");
-    for (id, query) in [("open", "new"), ("later", "later"), ("link", "link")] {
+    assert_eq!(out["nowhere"], json!({ "opened": null }), "{out:#}");
+    for (id, query) in [
+        ("open", "new"),
+        ("later", "later"),
+        ("link", "link"),
+        ("svg", "svg"),
+    ] {
         assert_eq!(
             out[id],
             json!({ "url": format!("{base}/page?{query}"), "guarded": true, "group": true }),
