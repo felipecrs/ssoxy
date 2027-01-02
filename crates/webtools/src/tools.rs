@@ -9024,7 +9024,9 @@ pub(crate) mod tests {
         let html = r#"<script type="application/ld+json">{"@type": "Product", "name": "Split",
             "offers": {"price": "2849", "priceCurrency": "BRL"}}</script>
             <div class="ui-pdp-container__col"><ul><li>Compra Garantida</li>
-            <li>Chega de calor no verão</li></ul><ul><li>
+            <li>Chega de calor no verão</li><li>Chega a 300 Mbps</li>
+            <li>Chega em 200 °C em 3 minutos</li><li>Chega na temperatura ideal em segundos</li>
+            </ul><ul><li>
             <span>Chegará entre 10 e 12/fev</span><a href="/x">Mais detalhes e formas de entrega</a>
             </li></ul></div>"#;
         for url in [
