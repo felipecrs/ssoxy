@@ -154,7 +154,7 @@ const POLL: Duration = ssoxy_core::allow::POLL;
 /// own: a link shortener, a tracker, then the page.
 const MAX_HOPS: usize = 5;
 /// How often it tells the MCP host it's still waiting, when the host asked to hear.
-const TICK: Duration = Duration::from_secs(10);
+pub(crate) const TICK: Duration = Duration::from_secs(10);
 /// The most products `fetch` lists from a page, which may describe hundreds; it says how many.
 const PRODUCTS: usize = 10;
 /// The most results or products `search` and `search_site` list per `page`: an engine's first

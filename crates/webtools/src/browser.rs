@@ -28,7 +28,7 @@
 use crate::failure::{Code, Failure};
 use crate::page::{Marks, Page, Picture, Tier};
 use crate::quiet::Landing;
-use crate::tools::{ANSWER_WITHIN, Pending, answer_by};
+use crate::tools::{ANSWER_WITHIN, PROGRESS, Pending, TICK, answer_by};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
@@ -1082,13 +1082,24 @@ impl Browser {
                     if load.give_way {
                         return Err(crate::pace::Rested.into());
                     }
-                    let (until, _) = behind.get_or_insert_with(|| {
+                    let (until, told, _) = behind.get_or_insert_with(|| {
                         let full = tokio::time::Instant::now() + ANSWER_WITHIN;
                         let until = answer_by().map_or(full, |at| full.min(at));
-                        (until, Pending::new(Code::NeedsUser))
+                        (
+                            until,
+                            None::<tokio::time::Instant>,
+                            Pending::new(Code::NeedsUser),
+                        )
                     });
                     if tokio::time::Instant::now() >= *until {
                         return Err(check_waits(host).into());
+                    }
+                    // Said as any wait for the user is: a call that can be a task becomes one
+                    // by it (ADR 0108), and its host doesn't give it up.
+                    if told.is_none_or(|at| at.elapsed() >= TICK) {
+                        *told = Some(tokio::time::Instant::now());
+                        let what = format!("Waiting for the user to answer a bot check on {host}");
+                        let _ = PROGRESS.try_with(|p| p(&what));
                     }
                 }
                 tokio::time::sleep(crate::pace::LOOK).await;
@@ -1391,16 +1402,15 @@ impl Slot {
 /// The failure of a load that gave up behind another's bot check of `host` (ADR 0111).
 fn check_waits(host: &str) -> Failure {
     let message = format!(
-        "a bot check on {host} waits for the user's answer, brought up by another ssoxy call, so \
-         this one opened no tab of its own"
+        "another ssoxy call brought up a bot check on {host} that has no answer yet, so this one \
+         opened no tab of its own"
     );
     Failure::needs_user(Reason::Captcha, message)
         .host(host)
-        .agent(
-            "Ask the user (see `user`), then call again. Leave this host alone until they answer.",
-        )
+        .agent("Ask the user (see `user`), then call again.")
         .user(format!(
-            "answer the bot check on {host} in your browser, then ask again."
+            "answer the bot check on {host} in your browser if its tab is still open, then ask \
+             again."
         ))
 }
 
@@ -3296,9 +3306,15 @@ pub(crate) mod tests {
         let theirs = || Asking::start(dir.path(), "a.example").unwrap();
 
         let asking = theirs();
-        let mut ours = Box::pin(b.slot("a.example", &load));
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&said);
+        let progress: crate::tools::Progress =
+            Arc::new(move |what: &str| into.lock().unwrap().push(what.to_owned()));
+        let mut ours = Box::pin(PROGRESS.scope(progress, b.slot("a.example", &load)));
         assert!(tokio::time::timeout(soon, &mut ours).await.is_err());
         assert_eq!(b.tabs.available_permits(), TABS, "it holds no tab");
+        // Which makes a call that can be a task one.
+        assert_eq!(said.lock().unwrap().len(), 1);
         // A search with somewhere else to go goes there at once.
         let gives_way = Load {
             give_way: true,
