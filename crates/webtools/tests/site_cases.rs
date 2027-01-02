@@ -30,6 +30,11 @@ const FIXTURES: &[(&str, &str)] = &[
     ("google_flights", "google-flights.html"),
     ("comparemania_promos", "comparemania-promos.html"),
     ("github", "github.html"),
+    ("pelando", "pelando.html"),
+    ("pelando_store_coupons", "pelando-coupons.html"),
+    ("promobit", "promobit.html"),
+    ("promobit_store_coupons", "promobit-coupons.html"),
+    ("zoom", "zoom.html"),
 ];
 
 #[test]

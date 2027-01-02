@@ -1,0 +1,45 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+//
+// Zoom is a Brazilian price comparison site: each result is a product with the lowest price the
+// stores ask, and who asks it. It is out of the default searches, which read the stores
+// themselves; name it (`sources: ["zoom"]`) to see the lowest price a comparison found.
+//
+// A product's page keeps the lowest price of each of the last 40 days as data, which ssoxy reads
+// as `price_history`; its longer periods (3, 6 and 12 months) come from another host and aren't
+// read. Zoom says Amazon's offers aren't in that history. Buscapé lists the same products with
+// the same prices and ratings, so it has no entry of its own. Seen 2027-01-02.
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "zoom",
+      "name": "Zoom",
+      "kind": "shop",
+      "sold_by": "seller",
+      "default": false,
+      "currency": "BRL",
+      "decimal": ",",
+      "test": { "query": "air fryer", "min": 8, "fields": ["title", "url", "price", "seller"] },
+      "url": "https://www.zoom.com.br/search?q={query}",
+      "ready": "a:has(h2)",
+      "each": "a:has(h2)",
+      "fields": {
+        "title": "h2",
+        "url": { "attr": "href", "strip_query": true },
+        // "Via Amazon R$ 354,90": the store with the lowest price, and that price.
+        "price": { "words": true, "matches": "Via .*?(R\\$ ?[\\d.]+(?:,\\d\\d)?)" },
+        "seller": { "css": "*", "leaves": true, "words": true, "matches": "^Via (.+)$" },
+        "installments": { "words": true, "matches": "(\\d+x de R\\$ ?[\\d.,]+(?: sem juros)?)" },
+        "rating": { "words": true, "matches": " ([0-5](?:[.,]\\d)?) \\(\\d+\\) Via " },
+        "reviews": { "words": true, "matches": " \\((\\d+)\\) Via " }
+      },
+      // The data keeps histories by product id: only the one of the page's own product is read.
+      "price_history": {
+        "data": { "css": "script#__NEXT_DATA__", "pointer": "/props" },
+        "days": "/initialReduxState/priceHistory/priceHistory/{/pageProps/page/productID}/days",
+        "fields": { "date": "/date", "price": "/price" },
+        "note": "Zoom's history of the lowest price among its stores; Amazon's offers aren't in it."
+      }
+    }
+  ]
+}

@@ -47,6 +47,46 @@ pub fn data(doc: &Document, pattern: &Regex, path: &str) -> Result<Value, Unread
     empty
 }
 
+/// The data an attribute `attr` of an element `css` matches holds as JSON (as Astro's
+/// `astro-island` keeps its props), with an array at the JSON Pointer `path`: as [`data`] does
+/// for scripts, a list with entries wins over an empty one.
+pub fn attribute(doc: &Document, css: &str, attr: &str, path: &str) -> Result<Value, Unread> {
+    let mut empty = Err(Unread::Missing);
+    let nodes = doc
+        .try_select(css)
+        .map_or_else(Vec::new, |s| s.nodes().to_vec());
+    for node in nodes {
+        let Some(got) = node
+            .attr(attr)
+            .and_then(|v| serde_json::from_str::<Value>(&v).ok())
+        else {
+            continue;
+        };
+        match crate::sites::lookup(&got, path).and_then(Value::as_array) {
+            Some(all) if !all.is_empty() => return Ok(got),
+            Some(_) => empty = Ok(got),
+            None => {}
+        }
+    }
+    empty
+}
+
+/// The object at the JSON Pointer `path` in the JSON that an element `css` matches holds, in its
+/// attribute `attr`, or else as its text.
+pub fn object(doc: &Document, css: &str, attr: Option<&str>, path: &str) -> Option<Value> {
+    let selected = doc.try_select(css)?;
+    selected.nodes().iter().find_map(|node| {
+        let raw = match attr {
+            Some(attr) => node.attr(attr)?,
+            None => node.text(),
+        };
+        let got: Value = serde_json::from_str(&raw).ok()?;
+        crate::sites::lookup(&got, path)
+            .filter(|v| v.is_object())
+            .cloned()
+    })
+}
+
 /// Why a page's scripts gave no list.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unread {

@@ -399,9 +399,29 @@
             "pointer"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "attr": {
+              "type": "string"
+            },
+            "css": {
+              "type": "string"
+            },
+            "pointer": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "css",
+            "attr",
+            "pointer"
+          ],
+          "type": "object"
         }
       ],
-      "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, or `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON)."
+      "description": "The results on the page: a CSS selector, `{\"schema\": \"Product\"}` for the schema.org items of a type, `{\"script\": pattern, \"pointer\": to the array}` for the JSON one of the page's scripts holds (the pattern's first group, or the whole match, is the JSON), or `{\"css\": selector, \"attr\": name, \"pointer\": to the array}` for the JSON an element's attribute holds."
     },
     "Kind": {
       "description": "Which tool a site serves.",
@@ -695,6 +715,32 @@
       ],
       "type": "object"
     },
+    "PageData": {
+      "additionalProperties": false,
+      "description": "One object of the JSON an element of a page holds.",
+      "properties": {
+        "attr": {
+          "description": "Its attribute that holds it; its text without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "css": {
+          "description": "The element that holds the JSON.",
+          "type": "string"
+        },
+        "pointer": {
+          "description": "The JSON Pointer of the object.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "css",
+        "pointer"
+      ],
+      "type": "object"
+    },
     "PageList": {
       "properties": {
         "distinct": {
@@ -911,6 +957,45 @@
       ],
       "type": "object"
     },
+    "PriceSeries": {
+      "additionalProperties": false,
+      "description": "A product's price on each day, which a page of the site keeps as data (docs/adr/0113).",
+      "properties": {
+        "data": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/PageData"
+            }
+          ],
+          "description": "The object of the page's data that holds the days."
+        },
+        "days": {
+          "description": "The array of days, by a JSON Pointer under that object. A `{/pointer}` in it stands for the value there, such as the page's product id where the data keeps histories by id, so that no other product's history is read.",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Rules"
+          },
+          "description": "`date` (a date or a timestamp) and `price` of one day, as pointers.",
+          "type": "object"
+        },
+        "note": {
+          "default": null,
+          "description": "What the history leaves out, such as one store's offers: given with it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data",
+        "days",
+        "fields"
+      ],
+      "type": "object"
+    },
     "ProductPage": {
       "additionalProperties": false,
       "description": "A site's product pages: where they are, and how to read their product.",
@@ -925,6 +1010,17 @@
             }
           ],
           "description": "The product's variants, each with its price and stock, from the answer to a request the page itself makes with a script (JSONP), for a page that only draws the selected one (docs/adr/0110-record-the-pages-own-script-request.md). `path` is what that script's address ends with, on any host; the answer is what it hands its `callback`. `fields` read each variant as a `page_request`'s do: `url`, `title`, `price`, `currency`, `variant` (its option names), `stock` (how many are left) and `id`. Prices are read as the site writes them. Only the ssoxy extension can: elsewhere `products` lists what the page describes."
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PageData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The page's own product as data it holds, such as one object of its `__NEXT_DATA__`: `fields` then read that object, as they read a result of data, so no value comes from another product's. A page without it has no product by this definition."
         },
         "drop": {
           "default": [],
@@ -1372,6 +1468,17 @@
             }
           ],
           "description": "For a `stay`: how to read a place's own page, which a result's `url` opens."
+        },
+        "price_history": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PriceSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A product's price on each of the days, which one of its pages keeps as data, summed up in `fetch`'s `price_history` (docs/adr/0113)."
         },
         "private": {
           "default": [],

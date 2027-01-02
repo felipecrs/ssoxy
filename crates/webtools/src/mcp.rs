@@ -183,7 +183,8 @@ pub struct ProductArgs {
     #[serde(default = "per_store")]
     #[schemars(range(min = 1))]
     pub per_source: usize,
-    /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, brand, units
+    /// `brief`: title, price, store, URL, rating, reviews, and the `seller` where the store
+    /// lists others' offers. `full` adds seller, brand, units
     /// sold, shipping and installments.
     #[serde(default)]
     pub detail: Detail,
@@ -670,9 +671,13 @@ impl<B: Acts + 'static> Server<B> {
                 "search_products",
                 format!(
                     "Search stores for a product and compare offers side by side: {} by \
-                     default. Stores (`sources`): {}. Reads each store's first results page.",
+                     default. Stores (`sources`): {}. Reads each store's first results page. \
+                     Those that list others' offers ({}) also give who sells (`seller`), and a \
+                     deal board's post its day (`posted`), `votes` and whether it ran out \
+                     (`availability`: `expired`). `fetch` a deal's page for its coupon.",
                     sites.names(Kind::Shop),
-                    sites.ids(Kind::Shop)
+                    sites.ids(Kind::Shop),
+                    sites.reseller_ids()
                 ),
             ),
             (
@@ -823,7 +828,8 @@ impl<B: Acts + 'static> Server<B> {
                        `start_index` set to the last answer's `next_start_index`. On a store's \
                        product page, `products` gives \
                        its price and availability, when the page describes them, each variant \
-                       apart where it lists them. A page that \
+                       apart where it lists them, and `price_history` its price on past days, \
+                       where the page keeps it. A page that \
                        shows no text fails as `empty_page`.",
         annotations(
             title = "Fetch a page",

@@ -1,0 +1,87 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+//
+// Pelando is a Brazilian deal board: people post a price they found at a store, others vote it
+// warmer or colder, and it is closed once the price is gone. A price here is what someone saw on
+// a day, not what the store asks now, so it stays out of searches and price comparisons unless
+// named (`sources: ["pelando"]`). It shows no price history: a search's posts, with their dates,
+// prices and whether they ran out, are the closest to one. Its price alert says "lowest price of
+// the last 90 days", but only to set up an alert, which ssoxy doesn't do.
+//
+// The search page (`/busca/<words>`) is an Astro island: its results are JSON in the island's
+// `props`, each value written as [type, value], so the pointers step through them (`/1/price/1`).
+// The cards it draws cut the cents off the price; the data has them. Seen 2027-01-02.
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "pelando",
+      "name": "Pelando",
+      "kind": "shop",
+      "sold_by": "seller",
+      "default": false,
+      "currency": "BRL",
+      "test": { "query": "air fryer", "min": 5, "fields": ["title", "url", "price", "posted"] },
+      "url": "https://www.pelando.com.br/busca/{query}",
+      "ready": "astro-island[component-export=SearchFeedContent]",
+      "each": {
+        "css": "astro-island[component-export=SearchFeedContent]",
+        "attr": "props",
+        "pointer": "/initialData/1/deals/1/deals/1"
+      },
+      "fields": {
+        "title": "/1/title/1",
+        // Deals and coupons, not the "discussion" posts of the same list.
+        "url": {
+          "template": "{/1/kind/1} https://www.pelando.com.br/d/{/1/slug/1}",
+          "matches": "^(?:promotion|coupon|group_buy) (.+)$"
+        },
+        "price": "/1/price/1",
+        "seller": "/1/store/1/name/1",
+        "posted": "/1/createdAt/1",
+        // Its "temperature".
+        "votes": "/1/temperature/1",
+        "availability": { "pointer": "/1/status/1", "matches": "^expired$" },
+        "shipping": {
+          "template": "Frete grátis={/1/freeShipping/1}",
+          "matches": "^(Frete grátis)=true$"
+        }
+      },
+      // A deal's own page: its data, in the island of its price alert button, holds the deal
+      // apart from the suggestions and alerts beside it. The store link is in the page's text.
+      "product": {
+        "paths": ["/d"],
+        "data": { "css": "astro-island[component-export=DealAlertAction]", "attr": "props", "pointer": "/deal/1" },
+        "fields": {
+          "title": "/title/1",
+          "price": "/price/1",
+          "coupon": "/couponCode/1",
+          "seller": "/store/1/name/1",
+          "votes": "/temperature/1",
+          "posted": "/createdAt/1",
+          "availability": { "pointer": "/status/1", "matches": "^expired$" }
+        }
+      }
+    },
+    // A store's coupons: `search_website` with this id and the store's name ("amazon",
+    // "mercado livre"). A code is listed where the page has one; most of the others say the
+    // discount is already in the link.
+    {
+      "id": "pelando_store_coupons",
+      "name": "Pelando coupons",
+      "kind": "site",
+      "test": { "query": "amazon", "min": 5, "fields": ["title", "url"] },
+      "url": "https://www.pelando.com.br/cupons-de-descontos/{query:ascii_slug}",
+      "ready": "a[data-coupon-id]",
+      "each": "article:has(a[data-coupon-id])",
+      "fields": {
+        "title": "h2, h3",
+        "url": { "css": "a[href*='/d/']", "attr": "href" },
+        // Two coupons may link to one post.
+        "id": { "css": "a[data-coupon-id]", "attr": "data-coupon-id" },
+        "code": { "css": "[data-copy-code]", "attr": "data-copy-code" },
+        "status": { "css": "a[data-coupon-id]", "attr": "data-status" },
+        "valid_until": { "css": "*", "leaves": true, "matches": "^Válido até (.+)$" }
+      }
+    }
+  ]
+}

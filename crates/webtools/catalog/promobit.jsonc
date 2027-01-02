@@ -1,0 +1,89 @@
+// A catalog entry for `ssoxy web`: https://ssoxy.felipecrs.com/web/sites/ has the format.
+//
+// Promobit is a Brazilian deal board: people post a price they found at a store, others like or
+// dislike it, and it is closed once the price is gone. A price here is what someone saw on a day,
+// not what the store asks now, so it stays out of searches and price comparisons unless named
+// (`sources: ["promobit"]`). It shows no price history: a search's posts, the expired ones too,
+// with their dates and prices, are the closest to one.
+//
+// It answered ssoxy's own request with HTTP 403 ("Acesso bloqueado"), so it loads only in your
+// browser. Seen 2027-01-02: the results are drawn by its scripts from another host
+// (`api.promobit.com.br`), which ssoxy can't replay, so the cards are read. An offer still on is a
+// card with a button to the store; an expired one is a link alone, under "Ofertas encerradas".
+{
+  "$schema": "https://ssoxy.felipecrs.com/schema/v0/catalog-entry.json",
+  "entries": [
+    {
+      "id": "promobit",
+      "name": "Promobit",
+      "kind": "shop",
+      "sold_by": "seller",
+      "default": false,
+      "currency": "BRL",
+      "browser": "user",
+      "test": { "query": "notebook", "min": 3, "fields": ["title", "url", "price", "posted"] },
+      "url": "https://www.promobit.com.br/buscar/?q={query}",
+      // The store button of an offer: the featured offers are drawn before the results are.
+      "ready": "main a[href*='/Redirect/to/']",
+      // The offers that are on, then the expired ones; the featured offers, picked for all, are
+      // neither.
+      "each": "main div:has(> div > div > div > a[href*='/Redirect/to/']), main a[href*='/oferta/']:not(:has(> img))",
+      "fields": {
+        "title": { "css": "img[alt]", "attr": "alt", "matches": "^(?:Imagem da oferta )?(.+)$" },
+        "url": [{ "css": "a[href*='/oferta/']", "attr": "href" }, { "attr": "href" }],
+        // The last price is the one to pay; one right before it is the price it came from.
+        "price": { "words": true, "matches": ".*(R\\$ ?[\\d.]+,\\d\\d)" },
+        "was_price": { "words": true, "matches": "(R\\$ ?[\\d.]+,\\d\\d) R\\$" },
+        "seller": { "words": true, "matches": " Oferta ([\\w-]+(?:\\.[\\w-]+)+) " },
+        // Likes less dislikes, right before "Oferta".
+        "votes": { "words": true, "matches": " (-?\\d+) Oferta " },
+        "posted": { "words": true, "matches": "Publicado (.+?) por " },
+        "shipping": { "words": true, "matches": "(Frete Grátis)" },
+        // Only a card that is a link itself has an `href` of its own: an expired one.
+        "availability": { "template": "expired {@href}", "matches": "^(expired) " }
+      },
+      // An offer's own page. Its data holds other offers, coupons and comments too, so the fields
+      // read `serverOffer` and nothing else. Its likes are left out: that object held 2 where the
+      // page showed 22.
+      "product": {
+        "paths": ["/oferta"],
+        "data": { "css": "script#__NEXT_DATA__", "pointer": "/props/pageProps/serverOffer" },
+        "fields": {
+          "title": "/offerTitle",
+          "price": "/offerPrice",
+          "was_price": "/offerOldPrice",
+          // Its coupon is "" when it has none.
+          "coupon": "/offerCoupon",
+          "seller": "/storeName",
+          "posted": "/offerPublished",
+          // `FINISHED` is what the search page lists under "Ofertas encerradas".
+          "availability": { "template": "expired {/offerStatusName}", "matches": "^(expired) FINISHED$" }
+        }
+      },
+      // The comment box shows who is signed in.
+      "private": ["div:has(> div [contenteditable]) > a[href]"]
+    },
+    // A store's coupons: `search_website` with this id and the store's name ("amazon",
+    // "kabum").
+    {
+      "id": "promobit_store_coupons",
+      "name": "Promobit coupons",
+      "kind": "site",
+      "browser": "user",
+      "test": { "query": "kabum", "min": 5, "fields": ["title", "url", "code"] },
+      "url": "https://www.promobit.com.br/cupons/loja/{query:ascii_slug}/",
+      "each": { "script": "\"serverCoupons\":", "pointer": "/coupons" },
+      // A coupon with no code puts its discount in the store link. Each links to the store's
+      // coupon page: its own button goes through Promobit's click counter.
+      "fields": {
+        "id": "/couponId",
+        "title": "/couponTitle",
+        "url": { "template": "https://www.promobit.com.br/cupons/loja/{/storeSlug}/" },
+        "code": "/couponCode",
+        "discount": "/couponDiscount",
+        "status": "/couponStatusName",
+        "valid_until": "/couponUntil"
+      }
+    }
+  ]
+}

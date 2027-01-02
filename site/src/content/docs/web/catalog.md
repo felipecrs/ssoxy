@@ -34,6 +34,9 @@ Tools: `search_products`, `ssoxy web products`.
 | [Shopee](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/shopee.jsonc) (`shopee`) | shopee.com.br | no | yes | works | 2026-12-30 |
 | [OLX](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/olx.jsonc) (`olx`) | www.olx.com.br | no | no | works | 2026-12-30 |
 | [Facebook Marketplace](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/facebook-marketplace.jsonc) (`facebook_marketplace`) | www.facebook.com | no | yes | works | 2026-12-30 |
+| [Pelando](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/pelando.jsonc) (`pelando`) | www.pelando.com.br | no | no | not checked yet | - |
+| [Promobit](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/promobit.jsonc) (`promobit`) | www.promobit.com.br | no | no | not checked yet | - |
+| [Zoom](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/zoom.jsonc) (`zoom`) | www.zoom.com.br | no | no | not checked yet | - |
 | [Google Shopping](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/google-shopping.jsonc) (`google_shopping`) | www.google.com | yes | no | works | 2026-12-30 |
 
 ## Places to stay
@@ -75,6 +78,8 @@ Tools: `search_website`, `ssoxy web website`.
 
 | Site | Host | By default | Needs sign-in | Status | Last checked |
 |------|------|------------|---------------|--------|--------------|
+| [Pelando coupons](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/pelando.jsonc) (`pelando_store_coupons`) | www.pelando.com.br | yes | no | not checked yet | - |
+| [Promobit coupons](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/promobit.jsonc) (`promobit_store_coupons`) | www.promobit.com.br | yes | no | not checked yet | - |
 | [Booking.com](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/booking.jsonc) (`booking`) | www.booking.com | yes | no | works | 2026-12-30 |
 | [GitHub](https://github.com/felipecrs/ssoxy/blob/master/crates/webtools/catalog/github.jsonc) (`github`) | github.com | yes | no | works | 2026-12-30 |
 
